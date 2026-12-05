@@ -136,8 +136,9 @@ starting at the fork point:
    `previousHash`, size, timestamp, hash matches contents, PoW meets the difficulty the prefix requires. These
    checks are cheap. They stop a peer from streaming endless junk: every block costs real work, and timestamps
    can't run ahead of the clock.
-2. When the download reaches the announced height, `replaceChain` runs the full validation (genesis, every
-   transaction and UTXO) and keeps the chain only if it is heavier than ours.
+2. When the download reaches the announced height, `replaceChain` checks the candidate is heavier, rewinds our UTXO
+   set to the fork point with per-block undo data (the outputs each block spent), and fully validates only the blocks
+   after the fork (#40).
 3. An invalid block aborts the sync with that peer. Unsolicited, stale or out-of-order batches are ignored. A new
    announcement from the peer resumes a stalled download by re-requesting the next batch.
 
@@ -148,9 +149,8 @@ with the connection closed.
 Measured (`test/integration/fork.test.ts`): a peer serving a fork 2 blocks below the node's tip is answered with
 one batch holding only the blocks after the fork point.
 
-Trade-offs, kept for simplicity: `replaceChain` still re-validates the whole candidate chain from genesis (only
-the download starts at the fork point); avoiding that would need per-block UTXO undo data. Downloads run one batch at a time per peer, and the downloaded chain
-is held in memory, like the node's own chain.
+Trade-offs, kept for simplicity: undo data lives in memory and is rebuilt by validating the stored chain on start.
+Downloads run one batch at a time per peer, and the downloaded chain is held in memory, like the node's own chain.
 
 ## Cold addresses (SLH-DSA-SHA2-128s, address version 02)
 
