@@ -328,9 +328,15 @@ const isValidTransactionStructure = (transaction: Transaction) => {
             .reduce((a, b) => (a && b), true)) {
         return false;
     }
+    if (hasDuplicates(transaction.txIns)) {
+        // Spending one output twice doubles its value in the sums. The block-level check alone let such a tx
+        // into the pool, where it made every block this node mined invalid.
+        console.log('transaction spends the same output twice');
+        return false;
+    }
 
     if (!(transaction.txOuts instanceof Array)) {
-        console.log('invalid txIns type in transaction');
+        console.log('invalid txOuts type in transaction');
         return false;
     }
 

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import _ from 'lodash';
 import { signHybrid } from '../../src/crypto.js';
-import { Transaction, UnspentTxOut } from '../../src/transaction.js';
+import { getTransactionId, signTxIn, Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
 import { alive, get, makeNode, post, sleep, startNode, TestNode, waitFor } from './helpers.js';
 
@@ -63,12 +63,20 @@ test('tampered tx over P2P is rejected, the node survives, the honest tx is acce
     const utxos: UnspentTxOut[] = await get(A, '/unspentTransactionOutputs');
     const good: Transaction = createTransaction(C.address, 5, A.seed, utxos, []);
     const other = signHybrid(A.seed, 'ee'.repeat(32)); // well-formed sigs by A over another message
+    // Spends A's UTXO twice, validly signed. If the pool took it, the honest tx below would clash with it
+    // and every later /mineBlock would build an invalid block.
+    const twice: Transaction = _.cloneDeep(good);
+    twice.txIns = [twice.txIns[0], _.cloneDeep(twice.txIns[0])];
+    twice.txOuts = [{ address: A.address, amount: 2 * twice.txOuts.reduce((s, o) => s + o.amount, 0) }];
+    twice.id = getTransactionId(twice);
+    twice.txIns.forEach((txIn, i) => { txIn.witness = signTxIn(twice, i, A.seed, utxos); });
 
     const tampered: Transaction[] = [
         _.merge(_.cloneDeep(good), { txIns: [{ witness: { pqSig: other.pqSig } }] }),           // ECDSA ok, ML-DSA bad
         _.merge(_.cloneDeep(good), { txIns: [{ witness: { ecSig: other.ecSig } }] }),           // ML-DSA ok, ECDSA bad
         _.merge(_.cloneDeep(good), { txIns: [{ witness: signHybrid(B.seed, good.id) }] }),      // keys != address
         _.merge(_.cloneDeep(good), { txIns: [{ witness: { pqPub: good.txIns[0].witness.pqPub + '00' } }] }),
+        twice,
     ];
     const ws = await rawPeer(A);
     for (const t of tampered) {
@@ -78,6 +86,7 @@ test('tampered tx over P2P is rejected, the node survives, the honest tx is acce
     assert.equal(await alive(A), true);
     assert.equal((await get(A, '/transactionPool')).length, 0, 'no tampered tx in pool');
     assert.match(A.log, /invalid txIn witness/);
+    assert.match(A.log, /duplicate txIn/);
 
     ws.send(JSON.stringify({ type: 4, data: JSON.stringify([good]) }));
     await waitFor('honest tx in A pool', async () => (await get(A, '/transactionPool')).length === 1);
