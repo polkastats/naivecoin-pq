@@ -1,11 +1,39 @@
 # Naivecoin-pq
 
-The repository for the naivecoin tutorial: https://lhartikk.github.io/
+[Naivecoin](https://lhartikk.github.io/) with **quantum- and classical-resistant transaction signatures**:
+every input carries a hybrid **secp256k1 ECDSA + ML-DSA-65 (FIPS 204)** signature, and both must verify.
+Still a toy, kept as simple as possible.
+
+- **Address** = `hex(SHA3-256(ecPub33 ‖ pqPub1952))` (64 hex characters). Public keys stay hidden until you spend.
+- **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
+- **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
+- New genesis block: this chain is incompatible with the original naivecoin.
+
+Costs: each input is ~10.9 KB of JSON instead of ~0.25 KB, so a 1 MiB block holds 94 txs instead of ~1,588.
+See [docs/results.md](docs/results.md) for measurements and [docs/threat-model.md](docs/threat-model.md) for the threat model.
+
+> **Library status:** `@noble/curves` and `@noble/hashes` are independently audited. `@noble/post-quantum` 0.7.1
+> is **not independently audited** (self-audit at 0.6.1, April 2026) and does not claim constant-time execution.
+> That's fine for learning, not for real value.
+
+## Run
+
+Requires Node 20+.
 
 ```
 npm install
-npm start
+npm start                      # HTTP on 3001, P2P on 6001
+npm test                       # unit tests
+npm run test:integration       # 3 local nodes: mine, send, sync, reject tampered/oversized input
 ```
+
+Environment: `HTTP_PORT`, `P2P_PORT`, `SEED_FILE`. A second local node:
+
+```
+HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 npm start
+```
+
+## API
 
 ##### Get blockchain
 ```
@@ -15,11 +43,16 @@ curl http://localhost:3001/blocks
 ##### Mine a block
 ```
 curl -X POST http://localhost:3001/mineBlock
-``` 
+```
+
+##### Get this node's address
+```
+curl http://localhost:3001/address
+```
 
 ##### Send transaction
 ```
-curl -H "Content-type: application/json" --data '{"address": "04bfcab8722991ae774db48f934ca79cfb7dd991229153b9f732ba5334aafcd8e7266e47076996b55a14bf9913ee3145ce0cfc1372ada8ada74bd287450313534b", "amount" : 35}' http://localhost:3001/sendTransaction
+curl -H "Content-type: application/json" --data '{"address": "<64-hex address>", "amount" : 35}' http://localhost:3001/sendTransaction
 ```
 
 ##### Query transaction pool
@@ -29,7 +62,7 @@ curl http://localhost:3001/transactionPool
 
 ##### Mine transaction
 ```
-curl -H "Content-type: application/json" --data '{"address": "04bfcab8722991ae774db48f934ca79cfb7dd991229153b9f732ba5334aafcd8e7266e47076996b55a14bf9913ee3145ce0cfc1372ada8ada74bd287450313534b", "amount" : 35}' http://localhost:3001/mineTransaction
+curl -H "Content-type: application/json" --data '{"address": "<64-hex address>", "amount" : 35}' http://localhost:3001/mineTransaction
 ```
 
 ##### Get balance
@@ -37,16 +70,25 @@ curl -H "Content-type: application/json" --data '{"address": "04bfcab8722991ae77
 curl http://localhost:3001/balance
 ```
 
-#### Query information about a specific address
+##### Query information about a specific address
 ```
-curl http://localhost:3001/address/04f72a4541275aeb4344a8b049bfe2734b49fe25c08d56918f033507b96a61f9e3c330c4fcd46d0854a712dc878b9c280abe90c788c47497e06df78b25bf60ae64
+curl http://localhost:3001/address/<64-hex address>
 ```
 
 ##### Add peer
 ```
 curl -H "Content-type:application/json" --data '{"peer" : "ws://localhost:6001"}' http://localhost:3001/addPeer
 ```
-#### Query connected peers
+
+##### Query connected peers
 ```
 curl http://localhost:3001/peers
 ```
+
+## Limits
+
+| | Value | Where |
+|---|---|---|
+| Max tx size (JSON) | 64 KiB (up to 6 inputs) | `MAX_TX_BYTES`, `src/transaction.ts` |
+| Max block size (JSON) | 1 MiB | `MAX_BLOCK_BYTES`, `src/blockchain.ts` |
+| Max P2P message | 16 MiB | `MAX_P2P_MESSAGE_BYTES`, `src/p2p.ts` |
