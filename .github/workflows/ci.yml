@@ -25,3 +25,6 @@ jobs:
       - run: npm test
       - run: npm run check:docs
       - run: npm run test:integration
+      - run: npm run test:browser # headless Chrome, preinstalled on the runner
+        env:
+          REQUIRE_BROWSER: 1
