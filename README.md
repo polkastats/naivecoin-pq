@@ -23,7 +23,7 @@ See [docs/results.md](docs/results.md) for measurements and [docs/threat-model.m
 
 ## Run
 
-Requires Node 20+.
+Requires Node 22+.
 
 ```
 npm install
@@ -35,7 +35,7 @@ npm run test:integration       # local nodes: mine, send, sync, reject tampered/
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all four on Node 20 and 24 for every pull request
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all four on Node 22 and 24 for every pull request
 and every push to `master`.
 
 Environment: `HTTP_PORT`, `HTTP_HOST` (default `127.0.0.1`: the API is unauthenticated, so only this machine

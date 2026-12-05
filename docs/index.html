@@ -145,13 +145,13 @@ block, updates its set of unspent outputs, and gossips the result to its peers.
 <tr><td>Block hash</td><td>Ignored the transactions (bug)</td><td>Commits to every transaction, witnesses included</td></tr>
 <tr><td>Limits</td><td>None</td><td>64&nbsp;KiB per tx, 1&nbsp;MiB per block, 4&nbsp;MiB pool, 16&nbsp;MiB per P2P message</td></tr>
 <tr><td>Chain sync</td><td>Whole chain in one message</td><td>Paginated batches of up to 4&nbsp;MiB</td></tr>
-<tr><td>Toolchain</td><td>TypeScript 2, CommonJS, no tests</td><td>TypeScript 5, ESM, Node 20+, 48 unit + 8 integration tests</td></tr>
+<tr><td>Toolchain</td><td>TypeScript 2, CommonJS, no tests</td><td>TypeScript 5, ESM, Node 22+, 48 unit + 8 integration tests</td></tr>
 </tbody>
 </table>
 </div>
 
 <h2>Quick start</h2>
-<p>You need Node.js 20 or newer.</p>
+<p>You need Node.js 22 or newer.</p>
 <pre><code data-lang="bash">git clone https://github.com/polkastats/naivecoin-pq.git
 cd naivecoin-pq
 npm install

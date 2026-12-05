@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 24] # the minimum in package.json "engines", and the current LTS
+        node: [22, 24] # the minimum in package.json "engines" (maintenance LTS), and the active LTS
     name: Node ${{ matrix.node }}
     steps:
       - uses: actions/checkout@v7
