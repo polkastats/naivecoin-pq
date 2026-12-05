@@ -4,6 +4,9 @@
 every input carries a hybrid **secp256k1 ECDSA + ML-DSA-65 (FIPS 204)** signature, and both must verify.
 Still a toy, kept as simple as possible.
 
+**📖 Tutorial: [polkastats.github.io/naivecoin-pq](https://polkastats.github.io/naivecoin-pq/)**: the full life cycle of the
+chain, chapter by chapter, and what migrating it to hybrid post-quantum signatures taught us. Sources in [docs/](docs/).
+
 - **Address** = `hex(SHA3-256(ecPub33 ‖ pqPub1952))` (64 hex characters). Public keys stay hidden until you spend.
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
 - **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
@@ -26,6 +29,7 @@ npm start                      # HTTP on 3001, P2P on 6001
 npm test                       # unit tests
 npm run test:integration       # local nodes: mine, send, sync, reject tampered/oversized input,
                                # and sync a >16 MiB chain in batches (slow: ~1-2 min)
+npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
 
 Environment: `HTTP_PORT`, `P2P_PORT`, `SEED_FILE`. A second local node:
