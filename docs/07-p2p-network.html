@@ -57,6 +57,8 @@ chapter covers the protocol, the defences, and the paginated sync that replaced 
 <thead><tr><th>Type</th><th>Name</th><th>Data</th><th>Purpose</th></tr></thead>
 <tbody>
 <tr><td>7</td><td><code>HELLO</code></td><td><code>{"protocol", "genesis", "nodeId", "url"?}</code></td><td>The handshake: first message on every connection, both ways</td></tr>
+<tr><td>8</td><td><code>QUERY_PEERS</code></td><td>—</td><td>"Which nodes do you know?", sent right after the handshake</td></tr>
+<tr><td>9</td><td><code>RESPONSE_PEERS</code></td><td><code>["ws://…", …]</code></td><td>Up to 32 dialable addresses</td></tr>
 <tr><td>0</td><td><code>QUERY_LATEST</code></td><td>—</td><td>"What's your tip?", sent right after the handshake</td></tr>
 <tr><td>2</td><td><code>RESPONSE_BLOCKCHAIN</code></td><td><code>[latestBlock]</code></td><td>Announce a tip: exactly one block</td></tr>
 <tr><td>3</td><td><code>QUERY_TRANSACTION_POOL</code></td><td>—</td><td>Ask for the peer's pool</td></tr>
@@ -136,6 +138,43 @@ the socket is actually in the list. The oversized-message test caught it: with t
 dropped from 1 to 0.
 </p>
 </div>
+
+<h2 id="finding-peers">Finding peers</h2>
+<p>
+Upstream nodes only connected where <code>/addPeer</code> told them to, and never redialled a dropped connection. On a
+public network a newcomer needs to find peers on its own, and the network has to heal by itself when nodes restart.
+Naivecoin-PQ does this the way Bitcoin roughly does:
+</p>
+<ul>
+<li><strong>Bootstrap peers.</strong> <code>PEERS</code> lists a few well-known addresses to dial on start.</li>
+<li><strong>Addresses from handshakes.</strong> A peer's <code>HELLO</code> may carry its own dialable address
+(<code>P2P_URL</code>, <a href="#the-handshake">above</a>). An inbound connection's remote port is useless for dialling
+back, so that's the only way to learn it.</li>
+<li><strong>Peer exchange.</strong> Right after the handshake each side asks <code>QUERY_PEERS</code>, and the answer lists
+up to 32 known addresses. A node joining through one bootstrap peer learns the rest of the network from it.</li>
+<li><strong>An address book.</strong> Known addresses are kept in <code>DATA_DIR/peers.json</code>, so a restarted node
+needs no bootstrap peer at all.</li>
+<li><strong>Redialling.</strong> A dropped outbound connection is redialled after 1, 2, 4, … seconds, up to 5 minutes.
+Bootstrap peers are retried forever; addresses learned from others are forgotten after 5 failures in a row.</li>
+</ul>
+<pre><code>const scheduleRedial = (url: string, wasReady: boolean): void =&gt; {
+    // ...
+    const failures = wasReady ? 0 : (dialFailures.get(url) ?? 0) + 1;
+    dialFailures.set(url, failures);
+    if (failures &gt;= MAX_DIAL_FAILURES &amp;&amp; !bootstrapPeers.includes(url)) {
+        forgetPeer(url);
+        return;
+    }
+    setTimeout(() =&gt; dial(url), Math.min(MAX_REDIAL_DELAY_MS, 1000 * 2 ** failures));
+};</code></pre>
+<p>
+Limits keep it cheap to run: at most 8 outbound and 32 inbound connections, and an address book of 256 entries, so a
+peer sending endless address lists can't grow memory. A node never dials an address it already has a connection to,
+whichever side opened it, and an address that turns out to be itself (the handshake's node id) is never dialled
+again. <code>test/integration/discovery.test.ts</code> starts A, then B and C with only A as bootstrap peer. It checks
+that C finds B through A, that both redial A after it restarts, and that C, restarted without <code>PEERS</code>,
+reconnects from its address book.
+</p>
 
 <h2>Announcing blocks</h2>
 <p>

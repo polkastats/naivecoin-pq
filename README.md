@@ -50,7 +50,7 @@ to date with `master`, and nobody (admins included) can push to `master` directl
 Environment: `HTTP_PORT`, `HTTP_HOST` (default `127.0.0.1`: the API is unauthenticated, so only this machine
 may call it), `P2P_PORT`, `SEED_FILE`, `DATA_DIR` (default `node/data`: the chain, one block per JSON line; each
 node needs its own), `MINE=1` (mine continuously), `P2P_URL` (this node's dialable P2P address, sent in the
-handshake). A second local node:
+handshake), `PEERS` (comma-separated bootstrap `ws://` URLs; known peers are remembered in `DATA_DIR/peers.json`). A second local node:
 
 ```
 HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 DATA_DIR=node/data2 npm start

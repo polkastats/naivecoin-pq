@@ -64,6 +64,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>HTTP_HOST</code></td><td><code>127.0.0.1</code></td><td>Interface the HTTP API listens on. Only this machine can call it unless you change this (see <a href="#the-http-api">below</a>)</td></tr>
 <tr><td><code>P2P_PORT</code></td><td>6001</td><td>Port peers connect to (WebSocket)</td></tr>
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing)</td></tr>
+<tr><td><code>PEERS</code></td><td>unset</td><td>Bootstrap peers to dial on start, comma-separated <code>ws://</code> URLs (<a href="07-p2p-network.html#finding-peers">Chapter 7</a>)</td></tr>
 <tr><td><code>P2P_URL</code></td><td>unset</td><td>This node's address as other nodes can dial it, e.g. <code>ws://node.example.org:6001</code>; sent in the handshake for peer discovery</td></tr>
 <tr><td><code>MINE</code></td><td>unset</td><td><code>1</code>: mine continuously (<a href="02-proof-of-work.html#mining">Chapter 2</a>)</td></tr>
 <tr><td><code>DATA_DIR</code></td><td><code>node/data</code></td><td>Where the chain is stored (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>); each node needs its own</td></tr>
@@ -78,7 +79,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <p>Start two more nodes in separate terminals, each with its own ports, seed file and data directory:</p>
 <pre><code data-lang="bash">HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 DATA_DIR=node/data2 npm start
 HTTP_PORT=3003 P2P_PORT=6003 SEED_FILE=node/wallet/seed3 DATA_DIR=node/data3 npm start</code></pre>
-<p>Connect them, mine on node 1, and pay node 2:</p>
+<p>Connect them by hand (or start nodes 2 and 3 with <code>PEERS=ws://localhost:6001</code>), mine on node 1, and pay node 2:</p>
 <pre><code data-lang="bash">curl -H "Content-Type: application/json" --data '{"peer": "ws://localhost:6001"}' http://localhost:3002/addPeer
 curl -H "Content-Type: application/json" --data '{"peer": "ws://localhost:6002"}' http://localhost:3003/addPeer
 
@@ -188,6 +189,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
+<tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
 <tr><td>Storage</td><td>The chain survives a restart; a torn last line is dropped and the file repaired; a tampered file is set aside and the node starts from genesis</td></tr>
@@ -225,7 +227,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 <li><strong>Persistent disk storage</strong> (done): a restarted node keeps its chain instead of re-downloading it. <a href="https://github.com/polkastats/naivecoin-pq/issues/33">#33</a></li>
 <li><strong>A miner that doesn’t freeze the node</strong> (done): <code>findBlock</code> used to block the event loop until it found a block. <a href="https://github.com/polkastats/naivecoin-pq/issues/34">#34</a></li>
 <li><strong>A P2P handshake</strong> (done): peers check protocol version and genesis before talking, and learn each other’s public address. <a href="https://github.com/polkastats/naivecoin-pq/issues/35">#35</a></li>
-<li><strong>Peer discovery</strong>: bootstrap peers, peer exchange, reconnect with backoff, connection caps. <a href="https://github.com/polkastats/naivecoin-pq/issues/36">#36</a></li>
+<li><strong>Peer discovery</strong> (done): bootstrap peers, peer exchange, reconnect with backoff, connection caps. <a href="https://github.com/polkastats/naivecoin-pq/issues/36">#36</a></li>
 <li><strong>Separate public and admin APIs</strong>: serve the wallet and read-only data to everyone, keep spending and mining on loopback. <a href="https://github.com/polkastats/naivecoin-pq/issues/37">#37</a></li>
 <li><strong>A faucet</strong>: test coins for newcomers, rate-limited per address and per client. <a href="https://github.com/polkastats/naivecoin-pq/issues/38">#38</a></li>
 <li><strong>Limits on misbehaving peers</strong>: message rate limits, a misbehaviour score, temporary bans. <a href="https://github.com/polkastats/naivecoin-pq/issues/39">#39</a></li>
