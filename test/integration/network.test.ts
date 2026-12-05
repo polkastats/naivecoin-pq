@@ -88,6 +88,7 @@ test('A mines, sends to B; after sync every node sees B\'s balance', async () =>
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await waitFor('block 1 on C', async () => (await height(C)) === 2);
 
+    const logBefore = nodes.map((n) => n.log.length);
     const send = await post(A, '/sendTransaction', { address: B.address, amount: 30 });
     assert.equal(send.status, 200, JSON.stringify(send.body));
     assert.equal(send.body.txIns[0].witness.pqSig.length, 3309 * 2);
@@ -100,6 +101,10 @@ test('A mines, sends to B; after sync every node sees B\'s balance', async () =>
         assert.equal(await balanceOf(n, A.address), 20, `A balance seen by ${n.name}`);
     }
     assert.equal((await get(B, '/balance')).balance, 80);
+
+    // One ~11 KB payment, gossiped and mined: logs should name it, not dump it (or the pool, or the UTXO set).
+    const logged = nodes.map((n, i) => n.log.length - logBefore[i]);
+    assert.ok(Math.max(...logged) < 3000, `bytes logged per node for one payment: ${logged.join(', ')}`);
 });
 
 test('tampered tx over P2P is rejected, the node survives, the honest tx is accepted', async () => {

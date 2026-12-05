@@ -57,7 +57,7 @@ const getUnspentTxOuts = (): UnspentTxOut[] => _.cloneDeep(unspentTxOuts);
 
 // and txPool should be only updated at the same time
 const setUnspentTxOuts = (newUnspentTxOut: UnspentTxOut[]) => {
-    console.log('replacing unspentTxouts with: %s', newUnspentTxOut);
+    console.log('UTXO set updated: %d unspent outputs', newUnspentTxOut.length);
     unspentTxOuts = newUnspentTxOut;
 };
 

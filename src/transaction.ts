@@ -106,7 +106,7 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
 const validateBlockTransactions = (aTransactions: Transaction[], aUnspentTxOuts: UnspentTxOut[], blockIndex: number): boolean => {
     const coinbaseTx = aTransactions[0];
     if (!validateCoinbaseTx(coinbaseTx, blockIndex)) {
-        console.log('invalid coinbase transaction: ' + JSON.stringify(coinbaseTx));
+        console.log('invalid coinbase transaction: %s', String(coinbaseTx?.id).slice(0, 64)); // ids, not contents: a block can be 1 MiB
         return false;
     }
 
@@ -177,7 +177,7 @@ const validateTxIn = (txIn: TxIn, transaction: Transaction, aUnspentTxOuts: Unsp
     const referencedUTxOut: UnspentTxOut =
         aUnspentTxOuts.find((uTxO) => uTxO.txOutId === txIn.txOutId && uTxO.txOutIndex === txIn.txOutIndex);
     if (referencedUTxOut == null) {
-        console.log('referenced txOut not found: ' + JSON.stringify(txIn));
+        console.log('referenced txOut not found: %s:%d', txIn.txOutId, txIn.txOutIndex);
         return false;
     }
     // Keys must hash to the UTXO address, and BOTH ECDSA and ML-DSA signatures must verify.

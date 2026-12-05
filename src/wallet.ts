@@ -51,9 +51,8 @@ const findTxOutsForAmount = (amount: number, myUnspentTxOuts: UnspentTxOut[]) =>
         }
     }
 
-    const eMsg = 'Cannot create transaction from the available unspent transaction outputs.' +
-        ' Required amount:' + amount + '. Available unspentTxOuts:' + JSON.stringify(myUnspentTxOuts);
-    throw Error(eMsg);
+    throw Error('not enough coins: required ' + amount + ', available ' + currentAmount +
+        ' in ' + myUnspentTxOuts.length + ' unspent outputs (excluding outputs already spent in the pool)');
 };
 
 const createTxOuts = (receiverAddress: string, myAddress: string, amount, leftOverAmount: number) => {
@@ -90,10 +89,9 @@ const filterTxPoolTxs = (unspentTxOuts: UnspentTxOut[], transactionPool: Transac
 const createTransaction = (receiverAddress: string, amount: number, seed: string,
                            unspentTxOuts: UnspentTxOut[], txPool: Transaction[]): Transaction => {
     if (!Number.isSafeInteger(amount) || amount <= 0) {
-        throw Error('amount must be a positive integer (smallest unit): ' + JSON.stringify(amount));
+        throw Error('amount must be a positive integer (smallest unit): ' + String(JSON.stringify(amount)).slice(0, 50));
     }
 
-    console.log('txPool: %s', JSON.stringify(txPool));
     const myAddress: string = getAddressFromSeed(seed);
     const myUnspentTxOutsA = unspentTxOuts.filter((uTxO: UnspentTxOut) => uTxO.address === myAddress);
 
