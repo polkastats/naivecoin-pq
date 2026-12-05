@@ -66,6 +66,8 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing)</td></tr>
 <tr><td><code>PUBLIC_HTTP_PORT</code></td><td>unset</td><td>Port of the optional public API (<a href="#public-and-admin-apis">below</a>)</td></tr>
 <tr><td><code>PUBLIC_HTTP_HOST</code></td><td><code>0.0.0.0</code></td><td>Interface the public API listens on</td></tr>
+<tr><td><code>FAUCET_AMOUNT</code></td><td>unset</td><td>Run a faucet paying this many coins (<a href="#a-faucet">below</a>)</td></tr>
+<tr><td><code>FAUCET_INTERVAL</code></td><td>3600</td><td>Seconds between payouts to one address, or to one client</td></tr>
 <tr><td><code>PEERS</code></td><td>unset</td><td>Bootstrap peers to dial on start, comma-separated <code>ws://</code> URLs (<a href="07-p2p-network.html#finding-peers">Chapter 7</a>)</td></tr>
 <tr><td><code>P2P_URL</code></td><td>unset</td><td>This node's address as other nodes can dial it, e.g. <code>ws://node.example.org:6001</code>; sent in the handshake for peer discovery</td></tr>
 <tr><td><code>MINE</code></td><td>unset</td><td><code>1</code>: mine continuously (<a href="02-proof-of-work.html#mining">Chapter 2</a>)</td></tr>
@@ -107,6 +109,8 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 <tr><td>GET</td><td><code>/unspentTransactionOutputs</code></td><td>The whole UTXO set</td><td></td></tr>
 <tr><td>GET</td><td><code>/myUnspentTransactionOutputs</code></td><td>This node's UTXOs, hot and cold</td><td></td></tr>
 <tr><td>GET</td><td><code>/transactionPool</code></td><td>Transactions waiting to be mined</td><td>yes</td></tr>
+<tr><td>GET</td><td><code>/faucet</code></td><td>The faucet's payout and interval, or 404 if this node has none</td><td>yes</td></tr>
+<tr><td>POST</td><td><code>/faucet</code></td><td><code>{"address"}</code>: send it test coins (<a href="#a-faucet">below</a>)</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/transaction</code></td><td>A transaction signed elsewhere (the browser wallet): validate, add to the pool, gossip</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/wallet/</code></td><td>The browser wallet (<a href="05-wallet.html#a-wallet-in-the-browser">Chapter 5</a>)</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block: the coinbase plus as much of the pool as fits, oldest first</td><td></td></tr>
@@ -130,7 +134,7 @@ answered 200 with an empty body for things that don't exist, and 500 with an HTM
 The table above is the <strong>admin</strong> API: every route, on <code>127.0.0.1</code>. Set
 <code>PUBLIC_HTTP_PORT</code> and the node also serves a <strong>public</strong> API, on every interface by default
 (<code>PUBLIC_HTTP_HOST</code>). It has only the routes marked "Public": single blocks and transactions, an address's
-coins, the pool, transaction submission and the browser wallet. Nothing on it spends the node's coins, mines, lists
+coins, the pool, transaction submission, the faucet and the browser wallet. Nothing on it spends the node's coins, mines, lists
 the whole chain or UTXO set, adds peers or stops the node. Those answer 404 there. It accepts bodies of at most
 128&nbsp;KiB, room for one transaction. A testnet node can serve its wallet to everyone while its operator keeps the
 admin API to themselves.
@@ -142,6 +146,18 @@ startHttpServer('admin', httpPort, httpHost, MAX_BLOCK_BYTES, [publicRouter, adm
 if (publicHttpPort) {
     startHttpServer('public', publicHttpPort, publicHttpHost, 128 * 1024, [publicRouter]);
 }</code></pre>
+
+<h3 id="a-faucet">A faucet</h3>
+<p>
+Newcomers to a testnet need coins before they can try anything. With <code>FAUCET_AMOUNT</code> set, a node pays that
+many coins from its own hot wallet to any address that asks (<code>POST /faucet</code>), and the browser wallet shows a
+"Get test coins" button. Each address, and each client IP, gets at most one payout per <code>FAUCET_INTERVAL</code>
+seconds (default an hour). A faucet node should also mine (<code>MINE=1</code>). A payout spends a confirmed output, and
+the change can't be spent until a block confirms it, so every block adds one more payout's worth of free coins. When
+none are free, the faucet answers 503 and asks to try again after the next block.
+</p>
+<pre><code data-lang="bash">MINE=1 FAUCET_AMOUNT=10 PUBLIC_HTTP_PORT=8080 npm start
+curl -H "Content-Type: application/json" --data '{"address": "01…"}' http://localhost:8080/faucet</code></pre>
 
 <div class="callout bug"><span class="callout-title">Upstream bug: the API listened on every interface</span>
 <p>
@@ -210,6 +226,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
+<tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block</td></tr>
 <tr><td>Public API</td><td>Reads, the wallet and transaction submission work; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 128&nbsp;KiB refused; public on every interface, admin on loopback</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
@@ -251,7 +268,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 <li><strong>A P2P handshake</strong> (done): peers check protocol version and genesis before talking, and learn each other’s public address. <a href="https://github.com/polkastats/naivecoin-pq/issues/35">#35</a></li>
 <li><strong>Peer discovery</strong> (done): bootstrap peers, peer exchange, reconnect with backoff, connection caps. <a href="https://github.com/polkastats/naivecoin-pq/issues/36">#36</a></li>
 <li><strong>Separate public and admin APIs</strong> (done): serve the wallet and read-only data to everyone, keep spending and mining on loopback. <a href="https://github.com/polkastats/naivecoin-pq/issues/37">#37</a></li>
-<li><strong>A faucet</strong>: test coins for newcomers, rate-limited per address and per client. <a href="https://github.com/polkastats/naivecoin-pq/issues/38">#38</a></li>
+<li><strong>A faucet</strong> (done): test coins for newcomers, rate-limited per address and per client. <a href="https://github.com/polkastats/naivecoin-pq/issues/38">#38</a></li>
 <li><strong>Limits on misbehaving peers</strong>: message rate limits, a misbehaviour score, temporary bans. <a href="https://github.com/polkastats/naivecoin-pq/issues/39">#39</a></li>
 <li><strong>UTXO undo data</strong>: a fork re-validates only the blocks after the fork point (<a href="07-p2p-network.html#trade-offs-we-accepted">Chapter 7</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/40">#40</a></li>
 <li><strong>Abandoned transactions back to the pool</strong>: a payment on the losing fork of a race isn’t silently dropped. <a href="https://github.com/polkastats/naivecoin-pq/issues/41">#41</a></li>

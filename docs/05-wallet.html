@@ -270,6 +270,10 @@ serves the wallet to everyone without exposing anything that spends its own coin
 saves a second or two per extra input. The node's wallet signs every input separately; both are
 valid, because the signature covers the id, and the id is the same for every input.
 </p>
+<p>
+If the node runs a faucet (<a href="10-running-and-testing.html#a-faucet">Chapter 10</a>), the page offers a "Get test
+coins" button that asks it to pay the hot address.
+</p>
 <div class="callout note"><span class="callout-title">Still a toy: the seed sits in local storage</span>
 The page keeps the seed unencrypted in the browser's local storage. Any script running on that origin could read it.
 Real browser wallets encrypt the seed under a password, or keep keys in an extension or a hardware device.
