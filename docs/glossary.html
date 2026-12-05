@@ -37,18 +37,18 @@
 <dd>The sum of 2<sup>difficulty</sup> over a chain's blocks: the expected work behind it. Nodes keep the chain with the most. <a href="01-blockchain.html#choosing-between-chains">Ch. 1</a></dd>
 <dt>Address</dt>
 <dd>In Naivecoin-PQ, <code>hex(01 ‖ SHA3-256(01 ‖ ecPub ‖ pqPub))</code>, 66 hex characters. In Naivecoin it was the raw ECDSA public key. <a href="04-hybrid-signatures.html#hiding-public-keys-behind-a-hash">Ch. 4</a></dd>
-<dt>Address version</dt>
-<dd>The first byte of an address. It names the signature scheme that protects the coins (<code>01</code> = hybrid ECDSA + ML-DSA-65) and picks the verifier when they're spent. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a></dd>
 <dt>Address reuse</dt>
 <dd>Receiving coins at an address after spending from it. The public keys are then already on chain. <a href="05-wallet.html#address-reuse">Ch. 5</a></dd>
-<dt>Browser wallet</dt>
-<dd>The wallet page every node serves at <code>/wallet/</code>. The seed, keys and signing stay in the browser; the node receives only signed transactions (<code>POST /transaction</code>). <a href="05-wallet.html#a-wallet-in-the-browser">Ch. 5</a></dd>
+<dt>Address version</dt>
+<dd>The first byte of an address. It names the signature scheme that protects the coins (<code>01</code> = hybrid ECDSA + ML-DSA-65) and picks the verifier when they're spent. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a></dd>
 <dt>Block locator</dt>
 <dd>A list of a node's own blocks, dense near the tip and exponentially sparser towards genesis. A peer uses it to find the fork point and sends only the blocks after it. <a href="07-p2p-network.html#starting-at-the-fork-point">Ch. 7</a></dd>
-<dt>Cold address</dt>
-<dd>Address version <code>02</code>: <code>02 ‖ SHA3-256(02 ‖ slhPub)</code>, spent with a single SLH-DSA-SHA2-128s signature. Hash-only security, big slow signatures; meant for coins that rarely move. <a href="04-hybrid-signatures.html#cold-addresses">Ch. 4</a>, <a href="05-wallet.html#hot-and-cold">Ch. 5</a></dd>
+<dt>Browser wallet</dt>
+<dd>The wallet page every node serves at <code>/wallet/</code>. The seed, keys and signing stay in the browser; the node receives only signed transactions (<code>POST /transaction</code>). <a href="05-wallet.html#a-wallet-in-the-browser">Ch. 5</a></dd>
 <dt>Coinbase</dt>
 <dd>The first transaction of every block. It creates 50 new coins for the miner, and has one input that spends nothing and carries no witness. <a href="03-transactions.html#the-coinbase-transaction">Ch. 3</a></dd>
+<dt>Cold address</dt>
+<dd>Address version <code>02</code>: <code>02 ‖ SHA3-256(02 ‖ slhPub)</code>, spent with a single SLH-DSA-SHA2-128s signature. Hash-only security, big slow signatures; meant for coins that rarely move. <a href="04-hybrid-signatures.html#cold-addresses">Ch. 4</a>, <a href="05-wallet.html#hot-and-cold">Ch. 5</a></dd>
 <dt>Consolidation</dt>
 <dd>Spending many small outputs into one large output to yourself, so later payments need fewer (expensive) inputs. <a href="05-wallet.html#the-six-input-ceiling">Ch. 5</a></dd>
 <dt>Crypto-agility</dt>
@@ -67,6 +67,8 @@
 <dd>Block 0, hard-coded in every node. Naivecoin-PQ has a new one, because the address format changed. <a href="01-blockchain.html#the-genesis-block">Ch. 1</a></dd>
 <dt>Grover's algorithm</dt>
 <dd>A quantum search algorithm with a quadratic speedup. It weakens hash functions (SHA-256 keeps ~128-bit preimage security) and proof of work, but doesn't break them. <a href="02-proof-of-work.html#proof-of-work-and-quantum-computers">Ch. 2</a></dd>
+<dt>Handshake</dt>
+<dd>The <code>HELLO</code> message both peers send first: protocol version, genesis hash, a random node id, and optionally a dialable address. A mismatch closes the connection. <a href="07-p2p-network.html#the-handshake">Ch. 7</a></dd>
 <dt>Harvest now, forge later</dt>
 <dd>Recording public keys today in order to forge signatures once a quantum computer exists. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
 <dt>Hybrid signature</dt>

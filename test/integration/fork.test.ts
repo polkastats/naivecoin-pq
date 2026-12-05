@@ -4,12 +4,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import WebSocket from 'ws';
 import { Block, calculateHash, getDifficulty } from '../../src/blockchain.js';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction } from '../../src/transaction.js';
 import { hexToBinary } from '../../src/util.js';
-import { get, makeNode, post, startNode, waitFor } from './helpers.js';
+import { get, makeNode, post, rawPeer, startNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-fork-'));
 const A = makeNode('A', 3601, 6601, dir);
@@ -43,7 +42,7 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     while (alt.length < chainA.length + 2) { alt.push(mineOn(alt)); }
 
     // The peer answers QUERY_BLOCKS like a node: from the block after the first locator entry it holds.
-    const ws = new WebSocket(`ws://localhost:${A.p2p}`);
+    const ws = await rawPeer(A);
     const queries: any[] = [];
     ws.on('message', (raw) => {
         const m = JSON.parse(raw.toString());
@@ -54,7 +53,6 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
         const from = q.locator ? (hit ? hit.index + 1 : alt.length) : q.from;
         ws.send(JSON.stringify({ type: 6, data: JSON.stringify(alt.slice(from)) }));
     });
-    await new Promise((r) => ws.once('open', r));
     ws.send(JSON.stringify({ type: 2, data: JSON.stringify([alt[alt.length - 1]]) })); // announce the tip
 
     await waitFor('A switched to the heavier fork', async () => (await get(A, '/blocks')).length === alt.length);

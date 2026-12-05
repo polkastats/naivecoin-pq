@@ -5,12 +5,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import WebSocket from 'ws';
 import { MAX_BLOCK_BYTES } from '../../src/blockchain.js';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction, Transaction, TxOut, UnspentTxOut } from '../../src/transaction.js';
 import { MAX_POOL_BYTES } from '../../src/transactionPool.js';
-import { bytes, get, makeNode, post, sleep, startNode, txFrom, waitFor } from './helpers.js';
+import { bytes, get, makeNode, post, rawPeer, sleep, startNode, txFrom, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-mining-'));
 const A = makeNode('A', 3401, 6401, dir);
@@ -36,10 +35,9 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
     // 400 payments (~4.3 MB) sent by a raw peer in 4 batches: more than the pool may hold.
     const payments: Transaction[] = ones.map((u) => txFrom(A.seed, u, [new TxOut(payee, 1)]));
     assert.ok(bytes(payments) > MAX_POOL_BYTES);
-    const ws = new WebSocket(`ws://localhost:${A.p2p}`);
+    const ws = await rawPeer(A);
     let poolBroadcasts = 0;
     ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 4) { poolBroadcasts++; } });
-    await new Promise((r) => ws.once('open', r));
     for (let i = 0; i < 4; i++) {
         ws.send(JSON.stringify({ type: 4, data: JSON.stringify(payments.slice(i * 100, (i + 1) * 100)) }));
     }
@@ -65,8 +63,7 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
     assert.ok(blocks >= 4, `drained in ${blocks} blocks`);
 
     // A full pool only refuses for now: the refused payments are accepted once there's room.
-    const ws2 = new WebSocket(`ws://localhost:${A.p2p}`);
-    await new Promise((r) => ws2.once('open', r));
+    const ws2 = await rawPeer(A);
     ws2.send(JSON.stringify({ type: 4, data: JSON.stringify(refused) }));
     await waitFor('refused payments accepted', async () => (await get(A, '/transactionPool')).length === refused.length, 30000);
     ws2.close();

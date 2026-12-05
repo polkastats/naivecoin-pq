@@ -56,7 +56,8 @@ chapter covers the protocol, the defences, and the paginated sync that replaced 
 <table>
 <thead><tr><th>Type</th><th>Name</th><th>Data</th><th>Purpose</th></tr></thead>
 <tbody>
-<tr><td>0</td><td><code>QUERY_LATEST</code></td><td>—</td><td>"What's your tip?", sent on connect</td></tr>
+<tr><td>7</td><td><code>HELLO</code></td><td><code>{"protocol", "genesis", "nodeId", "url"?}</code></td><td>The handshake: first message on every connection, both ways</td></tr>
+<tr><td>0</td><td><code>QUERY_LATEST</code></td><td>—</td><td>"What's your tip?", sent right after the handshake</td></tr>
 <tr><td>2</td><td><code>RESPONSE_BLOCKCHAIN</code></td><td><code>[latestBlock]</code></td><td>Announce a tip: exactly one block</td></tr>
 <tr><td>3</td><td><code>QUERY_TRANSACTION_POOL</code></td><td>—</td><td>Ask for the peer's pool</td></tr>
 <tr><td>4</td><td><code>RESPONSE_TRANSACTION_POOL</code></td><td><code>Transaction[]</code></td><td>Pool gossip, up to 4&nbsp;MiB</td></tr>
@@ -75,6 +76,38 @@ unknown type.
 Upstream Naivecoin parsed whatever arrived and trusted its shape. The migration made the transport defensive, since
 bigger messages make abuse cheaper.
 </p>
+<h3 id="the-handshake">The handshake</h3>
+<p>
+Nodes used to start talking the moment a connection opened, without checking who was on the other end. That's fine
+while every node runs the same code on the same chain. A public network has old and new versions side by side, and
+people who start their own chains. A peer with another genesis would look like a peer whose every block is invalid,
+and a peer on an older protocol would misread our messages without either side noticing.
+</p>
+<p>So both sides now send <code>HELLO</code> first, and nothing else is processed until the other's arrives and checks out:</p>
+<pre><code>const PROTOCOL_VERSION = 1;
+const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
+
+// Why this HELLO is unacceptable, or null if it's fine.
+const helloProblem = (hello: any): string | null =&gt; {
+    if (hello == null || typeof hello !== 'object') { return 'malformed HELLO'; }
+    if (hello.protocol !== PROTOCOL_VERSION) { return `protocol version ${hello.protocol}, we speak ${PROTOCOL_VERSION}`; }
+    if (hello.genesis !== getBlockchain()[0].hash) { return 'different genesis block: another network'; }
+    if (typeof hello.nodeId !== 'string' || !/^[0-9a-f]{32}$/.test(hello.nodeId)) { return 'malformed node id'; }
+    if (hello.nodeId === nodeId) { return 'connected to ourselves'; }
+    // ... url: optional, a ws:// or wss:// address of at most 200 characters
+    return null;
+};</code></pre>
+<p>
+Any problem closes the connection, with the reason in the log. A peer that sends nothing within 5 seconds is dropped
+too, so idle connections can't hold slots. The optional <code>url</code> is the sender's own dialable address, from
+the <code>P2P_URL</code> setting. Peer discovery uses it to tell other nodes where to find this one.
+</p>
+<div class="callout lesson"><span class="callout-title">Lesson: version the protocol before you need to</span>
+This project changed its wire format twice in one week: block locators replaced <code>{"from": 0}</code>, and versioned
+addresses replaced the genesis. Without a version number in a handshake, every such change is a silent incompatibility.
+With one, it's a clear "protocol version 2, we speak 1" in the log, and a coordinated upgrade.
+</div>
+
 <h3>Size limit on every message</h3>
 <pre><code>// Largest WebSocket message we accept (ws closes the connection with code 1009 above this).
 const MAX_P2P_MESSAGE_BYTES: number = 16 * 1024 * 1024;

@@ -64,6 +64,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>HTTP_HOST</code></td><td><code>127.0.0.1</code></td><td>Interface the HTTP API listens on. Only this machine can call it unless you change this (see <a href="#the-http-api">below</a>)</td></tr>
 <tr><td><code>P2P_PORT</code></td><td>6001</td><td>Port peers connect to (WebSocket)</td></tr>
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing)</td></tr>
+<tr><td><code>P2P_URL</code></td><td>unset</td><td>This node's address as other nodes can dial it, e.g. <code>ws://node.example.org:6001</code>; sent in the handshake for peer discovery</td></tr>
 <tr><td><code>MINE</code></td><td>unset</td><td><code>1</code>: mine continuously (<a href="02-proof-of-work.html#mining">Chapter 2</a>)</td></tr>
 <tr><td><code>DATA_DIR</code></td><td><code>node/data</code></td><td>Where the chain is stored (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>); each node needs its own</td></tr>
 </tbody>
@@ -187,6 +188,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
+<tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
 <tr><td>Storage</td><td>The chain survives a restart; a torn last line is dropped and the file repaired; a tampered file is set aside and the node starts from genesis</td></tr>
 <tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, rejects tampered ones</td></tr>
@@ -222,7 +224,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 <ol>
 <li><strong>Persistent disk storage</strong> (done): a restarted node keeps its chain instead of re-downloading it. <a href="https://github.com/polkastats/naivecoin-pq/issues/33">#33</a></li>
 <li><strong>A miner that doesn’t freeze the node</strong> (done): <code>findBlock</code> used to block the event loop until it found a block. <a href="https://github.com/polkastats/naivecoin-pq/issues/34">#34</a></li>
-<li><strong>A P2P handshake</strong>: peers check protocol version and genesis before talking, and learn each other’s public address. <a href="https://github.com/polkastats/naivecoin-pq/issues/35">#35</a></li>
+<li><strong>A P2P handshake</strong> (done): peers check protocol version and genesis before talking, and learn each other’s public address. <a href="https://github.com/polkastats/naivecoin-pq/issues/35">#35</a></li>
 <li><strong>Peer discovery</strong>: bootstrap peers, peer exchange, reconnect with backoff, connection caps. <a href="https://github.com/polkastats/naivecoin-pq/issues/36">#36</a></li>
 <li><strong>Separate public and admin APIs</strong>: serve the wallet and read-only data to everyone, keep spending and mining on loopback. <a href="https://github.com/polkastats/naivecoin-pq/issues/37">#37</a></li>
 <li><strong>A faucet</strong>: test coins for newcomers, rate-limited per address and per client. <a href="https://github.com/polkastats/naivecoin-pq/issues/38">#38</a></li>

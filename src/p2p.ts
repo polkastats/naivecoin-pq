@@ -1,3 +1,4 @@
+import {randomBytes} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {
     addBlockToChain, Block, getBlockchain, getLatestBlock, handleReceivedTransaction, hasRequiredDifficulty,
@@ -25,7 +26,25 @@ enum MessageType {
     RESPONSE_TRANSACTION_POOL = 4,  // data: Transaction[] (up to MAX_BATCH_BYTES)
     QUERY_BLOCKS = 5,               // data: {"from": blockIndex} or {"locator": LocatorEntry[]} -> RESPONSE_BLOCKS
     RESPONSE_BLOCKS = 6,            // data: Block[] from "from", or from just after the fork point (up to MAX_BATCH_BYTES)
+    HELLO = 7,                      // data: Hello. First message on every connection, in both directions
 }
+
+// The handshake. Both sides send HELLO first and process nothing else until the other's arrives: peers on another
+// protocol version or another chain (genesis) are disconnected instead of misunderstanding each other quietly.
+const PROTOCOL_VERSION = 1;
+const HELLO_TIMEOUT_MS = 5000;
+const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
+const publicUrl: string | undefined = process.env.P2P_URL; // where other nodes can dial us, if anywhere
+
+interface Hello {
+    protocol: number;
+    genesis: string;
+    nodeId: string;
+    url?: string;     // the sender's dialable P2P address (for peer discovery)
+}
+
+// Connections whose HELLO checked out. Nothing but HELLO is processed from any other connection.
+const ready = new Set<WebSocket>();
 
 class Message {
     public type: MessageType;
@@ -62,12 +81,57 @@ const initConnection = (ws: WebSocket) => {
     sockets.push(ws);
     initMessageHandler(ws);
     initErrorHandler(ws);
-    write(ws, queryChainLengthMsg());
-
-    // query transactions pool only some time after chain query
+    write(ws, helloMsg());
     setTimeout(() => {
-        broadcast(queryTransactionPoolMsg());
-    }, 500);
+        if (!ready.has(ws) && ws.readyState === WebSocket.OPEN) {
+            console.log('no HELLO within %d ms: disconnecting', HELLO_TIMEOUT_MS);
+            ws.close();
+        }
+    }, HELLO_TIMEOUT_MS);
+};
+
+const helloMsg = (): Message => ({
+    'type': MessageType.HELLO,
+    'data': JSON.stringify({protocol: PROTOCOL_VERSION, genesis: getBlockchain()[0].hash, nodeId,
+        ...(publicUrl ? {url: publicUrl} : {})})
+});
+
+// Why this HELLO is unacceptable, or null if it's fine.
+const helloProblem = (hello: any): string | null => {
+    if (hello == null || typeof hello !== 'object') {
+        return 'malformed HELLO';
+    }
+    if (hello.protocol !== PROTOCOL_VERSION) {
+        return `protocol version ${String(hello.protocol).slice(0, 20)}, we speak ${PROTOCOL_VERSION}`;
+    }
+    if (hello.genesis !== getBlockchain()[0].hash) {
+        return 'different genesis block: another network';
+    }
+    if (typeof hello.nodeId !== 'string' || !/^[0-9a-f]{32}$/.test(hello.nodeId)) {
+        return 'malformed node id';
+    }
+    if (hello.nodeId === nodeId) {
+        return 'connected to ourselves';
+    }
+    if (hello.url !== undefined && (typeof hello.url !== 'string' || hello.url.length > 200 || !/^wss?:\/\/\S+$/.test(hello.url))) {
+        return 'malformed url';
+    }
+    return null;
+};
+
+const handleHello = (ws: WebSocket, hello: Hello) => {
+    if (ready.has(ws)) {
+        return; // only the first HELLO counts
+    }
+    const problem = helloProblem(hello);
+    if (problem !== null) {
+        console.log('handshake failed (%s): disconnecting', problem);
+        ws.close();
+        return;
+    }
+    ready.add(ws);
+    write(ws, queryChainLengthMsg());
+    write(ws, queryTransactionPoolMsg());
 };
 
 const JSONToObject = <T>(data: string): T => {
@@ -93,6 +157,14 @@ const initMessageHandler = (ws: WebSocket) => {
             const message: Message = JSONToObject<Message>(data);
             if (!isValidMessage(message)) {
                 console.log('invalid message received: %s', data.slice(0, 200));
+                return;
+            }
+            if (message.type === MessageType.HELLO) {
+                handleHello(ws, JSONToObject<Hello>(message.data));
+                return;
+            }
+            if (!ready.has(ws)) {
+                console.log('message type %d before HELLO ignored', message.type);
                 return;
             }
             console.log('Received message type %d (%d bytes)', message.type, data.length);
@@ -159,7 +231,7 @@ const initMessageHandler = (ws: WebSocket) => {
 };
 
 const write = (ws: WebSocket, message: Message): void => ws.send(JSON.stringify(message));
-const broadcast = (message: Message): void => sockets.forEach((socket) => write(socket, message));
+const broadcast = (message: Message): void => sockets.filter((s) => ready.has(s)).forEach((s) => write(s, message));
 
 const queryChainLengthMsg = (): Message => ({'type': MessageType.QUERY_LATEST, 'data': null});
 
@@ -234,6 +306,7 @@ const initErrorHandler = (ws: WebSocket) => {
     const closeConnection = (myWs: WebSocket) => {
         console.log('connection failed to peer: ' + myWs.url);
         syncs.delete(myWs);
+        ready.delete(myWs);
         const i = sockets.indexOf(myWs);
         if (i >= 0) { // 'error' and 'close' can both fire: never splice(-1) another peer away
             sockets.splice(i, 1);

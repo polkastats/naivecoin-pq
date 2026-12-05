@@ -9,7 +9,7 @@ import _ from 'lodash';
 import { signHybrid } from '../../src/crypto.js';
 import { getTransactionId, signTxIn, Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
-import { alive, get, getRaw, makeNode, post, sleep, startNode, TestNode, waitFor } from './helpers.js';
+import { alive, get, getRaw, makeNode, post, rawPeer, sleep, startNode, TestNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-'));
 const nodes: TestNode[] = ['A', 'B', 'C'].map((name, i) => makeNode(name, 3201 + i, 6201 + i, dir));
@@ -19,13 +19,6 @@ const balanceOf = async (n: TestNode, address: string) =>
     ((await get(n, `/address/${address}`)).unspentTxOuts as UnspentTxOut[]).reduce((s, u) => s + u.amount, 0);
 const height = async (n: TestNode) => (await get(n, '/blocks')).length;
 
-// A raw peer we fully control (the "attacker").
-const rawPeer = async (n: TestNode): Promise<WebSocket> => {
-    const ws = new WebSocket(`ws://localhost:${n.p2p}`);
-    ws.on('error', () => { /* expected when the node closes us */ });
-    await new Promise((r) => ws.once('open', r));
-    return ws;
-};
 
 before(async () => {
     await Promise.all(nodes.map(startNode));
