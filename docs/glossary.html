@@ -36,7 +36,9 @@
 <dt>Accumulated difficulty</dt>
 <dd>The sum of 2<sup>difficulty</sup> over a chain's blocks: the expected work behind it. Nodes keep the chain with the most. <a href="01-blockchain.html#choosing-between-chains">Ch. 1</a></dd>
 <dt>Address</dt>
-<dd>In Naivecoin-PQ, <code>hex(SHA3-256(ecPub ‖ pqPub))</code>, 64 hex characters. In Naivecoin it was the raw ECDSA public key. <a href="04-hybrid-signatures.html#hiding-public-keys-behind-a-hash">Ch. 4</a></dd>
+<dd>In Naivecoin-PQ, <code>hex(01 ‖ SHA3-256(01 ‖ ecPub ‖ pqPub))</code>, 66 hex characters. In Naivecoin it was the raw ECDSA public key. <a href="04-hybrid-signatures.html#hiding-public-keys-behind-a-hash">Ch. 4</a></dd>
+<dt>Address version</dt>
+<dd>The first byte of an address. It names the signature scheme that protects the coins (<code>01</code> = hybrid ECDSA + ML-DSA-65) and picks the verifier when they're spent. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a></dd>
 <dt>Address reuse</dt>
 <dd>Receiving coins at an address after spending from it. The public keys are then already on chain. <a href="05-wallet.html#address-reuse">Ch. 5</a></dd>
 <dt>Coinbase</dt>
@@ -44,7 +46,7 @@
 <dt>Consolidation</dt>
 <dd>Spending many small outputs into one large output to yourself, so later payments need fewer (expensive) inputs. <a href="05-wallet.html#the-six-input-ceiling">Ch. 5</a></dd>
 <dt>Crypto-agility</dt>
-<dd>Being able to add or replace cryptographic schemes without a flag-day migration, for example with an address version byte. <a href="09-migration-lessons.html#plan-the-next-migration">Ch. 9</a></dd>
+<dd>Being able to add or replace cryptographic schemes without a flag-day migration, for example with an address version byte. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a>, <a href="09-migration-lessons.html#plan-the-next-migration">Ch. 9</a></dd>
 <dt>Difficulty</dt>
 <dd>The number of leading zero bits a block hash must have. Adjusted every 10 blocks to aim for one block per 10 seconds. <a href="02-proof-of-work.html">Ch. 2</a></dd>
 <dt>Domain separation</dt>

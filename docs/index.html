@@ -139,7 +139,7 @@ block, updates its set of unspent outputs, and gossips the result to its peers.
 <thead><tr><th>Component</th><th>Naivecoin</th><th>Naivecoin-PQ</th></tr></thead>
 <tbody>
 <tr><td>Signature</td><td>ECDSA secp256k1 (<code>elliptic</code>)</td><td>ECDSA secp256k1 <strong>and</strong> ML-DSA-65, both must verify (<code>@noble/*</code>)</td></tr>
-<tr><td>Address</td><td>Raw public key, 130 hex characters</td><td><code>SHA3-256(ecPub ‖ pqPub)</code>, 64 hex characters</td></tr>
+<tr><td>Address</td><td>Raw public key, 130 hex characters</td><td>Version byte + <code>SHA3-256(ecPub ‖ pqPub)</code>, 66 hex characters</td></tr>
 <tr><td>Transaction input</td><td>DER signature, ~250&nbsp;B of JSON</td><td>Both public keys + both signatures, ~10.9&nbsp;KB of JSON</td></tr>
 <tr><td>Wallet</td><td>EC private key file</td><td>One 32-byte seed; both key pairs derive from it</td></tr>
 <tr><td>Block hash</td><td>Ignored the transactions (bug)</td><td>Commits to every transaction, witnesses included</td></tr>

@@ -103,7 +103,7 @@ Every node keeps the set of outputs not yet spent. Your balance is the sum of th
 <h2>The data structures</h2>
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transaction.ts">src/transaction.ts</a></p>
 <pre><code>class TxOut {
-    public address: string;     // 64 hex chars: SHA3-256(ecPub || pqPub)
+    public address: string;     // 66 hex chars: 01 || SHA3-256(01 || ecPub || pqPub)
     public amount: number;
 }
 
@@ -224,8 +224,8 @@ address, the transaction id and the witness to <code>verifyHybrid</code>, covere
     if (referencedUTxOut == null) {
         return false;
     }
-    // Keys must hash to the UTXO address, and BOTH ECDSA and ML-DSA signatures must verify.
-    return verifyHybrid(referencedUTxOut.address, transaction.id, txIn.witness);
+    // The address version picks the verifier; for 01, the keys must hash to the address and BOTH signatures verify.
+    return verifyWitness(referencedUTxOut.address, transaction.id, txIn.witness);
 };</code></pre>
 
 <h3>Missing structure rules</h3>

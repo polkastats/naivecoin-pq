@@ -154,7 +154,7 @@ should surface, not hostile input to absorb quietly.
 <p>
 Each hybrid input is about 10.9&nbsp;KB of JSON, and a transaction may be at most 64&nbsp;KiB
 (<a href="06-transaction-pool.html#size-limits">Chapter 6</a>). So a transaction can spend at most <strong>six</strong>
-UTXOs; seven inputs make 76,338 bytes, and every node rejects it.
+UTXOs; seven inputs make 76,342 bytes, and every node rejects it.
 </p>
 <p>
 That changes wallet behaviour. A miner holding a hundred 50-coin coinbase outputs can send at most 300 coins in one
@@ -181,7 +181,7 @@ production wallet should derive a fresh address for every change output, so keys
 </div>
 
 <h2>Try it</h2>
-<pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"&lt;64 hex characters&gt;"}
+<pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"&lt;66 hex characters, starting 01&gt;"}
 curl -X POST http://localhost:3001/mineBlock  # earn 50 coins
 curl -H "Content-Type: application/json" \
      --data '{"address": "&lt;receiver address&gt;", "amount": 30}' \
