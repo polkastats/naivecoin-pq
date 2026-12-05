@@ -111,6 +111,12 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 </tbody>
 </table>
 </div>
+<p>
+Errors come back as plain text with a meaningful status. A 400 means invalid input: malformed JSON, an invalid
+address or amount, <code>data</code> that isn't an array, a peer that isn't a <code>ws://</code> or <code>wss://</code> URL,
+or not enough coins. A 404 means an unknown block or transaction, and a 413 means a body over 1&nbsp;MiB. Upstream
+answered 200 with an empty body for things that don't exist, and 500 with an HTML stack trace for a bad peer URL.
+</p>
 <div class="callout bug"><span class="callout-title">Upstream bug: the API listened on every interface</span>
 <p>
 The API has no authentication: anyone who can reach it can spend the node's coins, stop the node or point it at other
@@ -169,6 +175,7 @@ ones.
 <thead><tr><th>Test</th><th>Checks</th></tr></thead>
 <tbody>
 <tr><td>Mine, send, sync</td><td>Three nodes (A ← B ← C) agree on balances after a payment</td></tr>
+<tr><td>HTTP errors</td><td>Unknown blocks and transactions get 404; bad addresses, data, peers and JSON get 400; no stack traces; nothing mined by mistake</td></tr>
 <tr><td>Loopback-only API</td><td>The HTTP API refuses connections on the machine's network address; P2P accepts them</td></tr>
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
