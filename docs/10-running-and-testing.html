@@ -174,7 +174,7 @@ ones.
 <table>
 <thead><tr><th>Test</th><th>Checks</th></tr></thead>
 <tbody>
-<tr><td>Mine, send, sync</td><td>Three nodes (A ← B ← C) agree on balances after a payment</td></tr>
+<tr><td>Mine, send, sync</td><td>Three nodes (A ← B ← C) agree on balances after a payment, and each logs under 3&nbsp;KB for it</td></tr>
 <tr><td>HTTP errors</td><td>Unknown blocks and transactions get 404; bad addresses, data, peers and JSON get 400; no stack traces; nothing mined by mistake</td></tr>
 <tr><td>Loopback-only API</td><td>The HTTP API refuses connections on the machine's network address; P2P accepts them</td></tr>
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>

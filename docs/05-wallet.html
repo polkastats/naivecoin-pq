@@ -107,7 +107,8 @@ quick sends in a row would pick the same coins and the second would be a double 
             return {includedUnspentTxOuts, leftOverAmount};
         }
     }
-    throw Error('Cannot create transaction from the available unspent transaction outputs.');
+    throw Error('not enough coins: required ' + amount + ', available ' + currentAmount +
+        ' in ' + myUnspentTxOuts.length + ' unspent outputs (excluding outputs already spent in the pool)');
 };</code></pre>
 
 <h3>3. Pay, and return the change</h3>
