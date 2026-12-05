@@ -1,5 +1,7 @@
 # Naivecoin-pq
 
+[![CI](https://github.com/polkastats/naivecoin-pq/actions/workflows/ci.yml/badge.svg)](https://github.com/polkastats/naivecoin-pq/actions/workflows/ci.yml)
+
 [Naivecoin](https://lhartikk.github.io/) with **quantum- and classical-resistant transaction signatures**:
 every input carries a hybrid **secp256k1 ECDSA + ML-DSA-65 (FIPS 204)** signature, and both must verify.
 Still a toy, kept as simple as possible.
@@ -32,6 +34,9 @@ npm run test:integration       # local nodes: mine, send, sync, reject tampered/
                                # in batches (slow: ~1-2 min)
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all four on Node 20 and 24 for every pull request
+and every push to `master`.
 
 Environment: `HTTP_PORT`, `HTTP_HOST` (default `127.0.0.1`: the API is unauthenticated, so only this machine
 may call it), `P2P_PORT`, `SEED_FILE`. A second local node:

@@ -202,7 +202,11 @@ spend the genesis coins.
 <li><strong>SLH-DSA cold addresses</strong> using <code>@noble/post-quantum/slh-dsa.js</code>: security from hash functions alone, at 8–17&nbsp;KB per signature.</li>
 <li><strong>A browser wallet</strong>: the noble libraries run in the browser, so keys never need to leave the user's machine.</li>
 </ol>
-<p>Contributions follow GitHub flow: open an issue, branch, and send a pull request that references it.</p>
+<p>
+Contributions follow GitHub flow: open an issue, branch, and send a pull request that references it. CI
+(<a href="https://github.com/polkastats/naivecoin-pq/blob/master/.github/workflows/ci.yml">.github/workflows/ci.yml</a>)
+runs the unit tests, the docs link checker and the integration tests on Node 20 and 24 for every pull request.
+</p>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>
 <footer class="site-footer">
