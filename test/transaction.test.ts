@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import _ from 'lodash';
 import { newSeed, signHybrid } from '../src/crypto.js';
 import {
-    getAddressFromSeed, getCoinbaseTransaction, getTransactionId, isValidAddress, processTransactions,
+    getAddressFromSeed, getCoinbaseTransaction, getTransactionId, getTxFee, isValidAddress, processTransactions,
     signTxIn, Transaction, UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { createTransaction } from '../src/wallet.js';
@@ -181,4 +181,25 @@ test('a non-coinbase tx without inputs is rejected (free pool spam otherwise)', 
     const empty = { txIns: [], txOuts: [] } as unknown as Transaction;
     empty.id = getTransactionId(empty);
     assert.equal(validateTransaction(empty, utxos), false);
+});
+
+test('fees: outputs may pay less than the inputs; the coinbase claims exactly reward + fees', () => {
+    const t = resigned([{ address: addrB, amount: 30 }, { address: addrA, amount: 15 }]); // 50 in, 45 out
+    assert.equal(validateTransaction(t, utxos), true);
+    assert.equal(getTxFee(t, utxos), 5);
+    const block = (fees: number) => processTransactions([getCoinbaseTransaction(addrB, 2, fees), t], utxos, 2);
+    assert.notEqual(block(5), null, 'coinbase of 55 = reward 50 + fee 5');
+    assert.equal(block(6), null, 'claiming more than the fees would mint a coin');
+    assert.equal(block(0), null, 'claiming less is refused too: the rule is exact');
+    assert.equal(validateTransaction(resigned([{ address: addrB, amount: 51 }]), utxos), false, 'outputs over inputs');
+});
+
+test('the wallet pays a fee: the inputs cover amount + fee, the change is the rest', () => {
+    const t = createTransaction(addrB, 30, seedA, utxos, [], false, 2);
+    assert.deepEqual(t.txOuts.map((o) => o.amount), [30, 18]);
+    assert.equal(getTxFee(t, utxos), 2);
+    assert.equal(validateTransaction(t, utxos), true);
+    for (const bad of [-1, 0.5, '1']) {
+        assert.throws(() => createTransaction(addrB, 30, seedA, utxos, [], false, bad as number), /fee must be/);
+    }
 });

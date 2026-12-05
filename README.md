@@ -61,7 +61,8 @@ HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 DATA_DIR=node/data2 npm
 These are the **admin** API routes (loopback only). `PUBLIC_HTTP_PORT` (and `PUBLIC_HTTP_HOST`, default `0.0.0.0`)
 adds a **public** API for everyone: `/block/:hash`, `/transaction/:id`, `/address/:address`, `/transactionPool`,
 `POST /transaction`, the faucet and the browser wallet, nothing that spends, mines or reconfigures the node.
-`FAUCET_AMOUNT` turns on a testnet faucet (`POST /faucet {"address"}`, one payout per address and per client every
+`MIN_RELAY_FEE` (default 0) is the smallest fee the pool accepts; `/sendTransaction` takes an optional `"fee"`, and the
+pool evicts, and miners prefer, the highest fee per byte. `FAUCET_AMOUNT` turns on a testnet faucet (`POST /faucet {"address"}`, one payout per address and per client every
 `FAUCET_INTERVAL` seconds, default 3600); the browser wallet then shows a "Get test coins" button.
 
 ##### Get blockchain

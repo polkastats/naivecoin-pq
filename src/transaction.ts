@@ -86,8 +86,9 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
         .map((txOut) => txOut.amount)
         .reduce((a, b) => (a + b), 0);
 
-    if (totalTxOutValues !== totalTxInValues) {
-        console.log('totalTxOutValues !== totalTxInValues in tx: ' + transaction.id);
+    // Outputs may pay less than the inputs hold: the difference is the fee, which the block's miner claims.
+    if (totalTxOutValues > totalTxInValues) {
+        console.log('outputs pay more than the inputs hold in tx: ' + transaction.id);
         return false;
     }
 
@@ -113,10 +114,23 @@ const validateBlockTransactions = (aTransactions: Transaction[], aUnspentTxOuts:
 
     // all but coinbase transactions
     const normalTransactions: Transaction[] = aTransactions.slice(1);
-    return normalTransactions.map((tx) => validateTransaction(tx, aUnspentTxOuts))
-        .reduce((a, b) => (a && b), true);
-
+    if (!normalTransactions.map((tx) => validateTransaction(tx, aUnspentTxOuts)).reduce((a, b) => (a && b), true)) {
+        return false;
+    }
+    // The coinbase claims exactly the block reward plus the fees of the block's transactions: more would mint coins,
+    // and an exact rule keeps every block's issuance checkable.
+    const fees = normalTransactions.reduce((sum, tx) => sum + getTxFee(tx, aUnspentTxOuts), 0);
+    if (coinbaseTx.txOuts[0].amount !== COINBASE_AMOUNT + fees) {
+        console.log('coinbase claims %s, the reward plus fees is %d', String(coinbaseTx.txOuts[0].amount), COINBASE_AMOUNT + fees);
+        return false;
+    }
+    return true;
 };
+
+// The fee a valid transaction pays: what its inputs hold minus what its outputs pay.
+const getTxFee = (transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): number =>
+    transaction.txIns.map((txIn) => getTxInAmount(txIn, aUnspentTxOuts)).reduce((a, b) => a + b, 0)
+    - transaction.txOuts.map((txOut) => txOut.amount).reduce((a, b) => a + b, 0);
 
 const hasDuplicates = (txIns: TxIn[]): boolean => {
     const groups = _.countBy(txIns, (txIn: TxIn) => txIn.txOutId + txIn.txOutIndex);
@@ -157,11 +171,11 @@ const validateCoinbaseTx = (transaction: Transaction, blockIndex: number): boole
         console.log('invalid number of txOuts in coinbase transaction');
         return false;
     }
-    if (transaction.txOuts[0].amount !== COINBASE_AMOUNT) {
+    if (!Number.isSafeInteger(transaction.txOuts[0]?.amount)) {
         console.log('invalid coinbase amount in coinbase transaction');
         return false;
     }
-    return true;
+    return true; // the amount itself (reward + fees) is checked in validateBlockTransactions
 };
 
 const validateTxIn = (txIn: TxIn, transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean => {
@@ -187,7 +201,7 @@ const findUnspentTxOut = (transactionId: string, index: number, aUnspentTxOuts: 
     return aUnspentTxOuts.find((uTxO) => uTxO.txOutId === transactionId && uTxO.txOutIndex === index);
 };
 
-const getCoinbaseTransaction = (address: string, blockIndex: number): Transaction => {
+const getCoinbaseTransaction = (address: string, blockIndex: number, fees: number = 0): Transaction => {
     const t = new Transaction();
     const txIn: TxIn = new TxIn();
     txIn.witness = null;
@@ -195,7 +209,7 @@ const getCoinbaseTransaction = (address: string, blockIndex: number): Transactio
     txIn.txOutIndex = blockIndex;
 
     t.txIns = [txIn];
-    t.txOuts = [new TxOut(address, COINBASE_AMOUNT)];
+    t.txOuts = [new TxOut(address, COINBASE_AMOUNT + fees)];
     t.id = getTransactionId(t);
     return t;
 };
@@ -356,5 +370,5 @@ const isValidAddress = (address: string): boolean => {
 export {
     processTransactions, signTxIn, getTransactionId, isValidAddress, validateTransaction,
     UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, getAddressFromSeed, hasDuplicates,
-    Transaction, MAX_TX_BYTES, getTxSize
+    Transaction, MAX_TX_BYTES, getTxSize, getTxFee, COINBASE_AMOUNT
 };

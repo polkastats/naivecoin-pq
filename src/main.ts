@@ -9,7 +9,7 @@ import {
 import {faucetInfo, payFromFaucet} from './faucet.js';
 import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {isValidAddress, UnspentTxOut} from './transaction.js';
-import {getTransactionPool} from './transactionPool.js';
+import {getTransactionPool, minRelayFee} from './transactionPool.js';
 import {isLoopback, normalizeIp, tokenBucket} from './util.js';
 import {getAddressFromWallet, getColdAddressFromWallet, initWallet} from './wallet.js';
 
@@ -67,6 +67,11 @@ const publicRoutes = (): express.Router => {
 
     router.get('/transactionPool', (req, res) => {
         res.send(getTransactionPool());
+    });
+
+    // The smallest fee this node accepts (MIN_RELAY_FEE), so wallets can pay at least that.
+    router.get('/fees', (req, res) => {
+        res.send({'minRelayFee': minRelayFee});
     });
 
     // A transaction built and signed elsewhere, such as in the browser wallet: validate, add to the pool, gossip.
@@ -159,6 +164,7 @@ const adminRoutes = (): express.Router => {
             const address = req.body.address;
             const amount = req.body.amount;
             const from = req.body.from ?? 'hot'; // spend from the hot (hybrid) or the cold (SLH-DSA) address
+            const fee = req.body.fee ?? minRelayFee;
 
             if (address === undefined || amount === undefined) {
                 throw Error('invalid address or amount');
@@ -166,7 +172,7 @@ const adminRoutes = (): express.Router => {
             if (from !== 'hot' && from !== 'cold') {
                 throw Error('from must be "hot" or "cold"');
             }
-            const resp = sendTransaction(address, amount, from === 'cold');
+            const resp = sendTransaction(address, amount, from === 'cold', fee);
             res.send(resp);
         } catch (e) {
             console.log(e.message);

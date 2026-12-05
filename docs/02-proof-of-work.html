@@ -100,7 +100,7 @@ timestamp, as Bitcoin miners do.
 </p>
 <p>
 The node exposes this as <code>POST /mineBlock</code>: it takes a coinbase paying the node's own address, adds
-as many waiting transactions as fit in a block, oldest first (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>), mines the block, appends it and announces it to its peers.
+as many waiting transactions as fit in a block, highest fee per byte first (<a href="06-transaction-pool.html#fees-and-a-full-pool">Chapter 6</a>), mines the block, appends it and announces it to its peers.
 With <code>MINE=1</code> the node does that continuously: each attempt starts on the current tip with the current
 pool, and when a peer's block ends an attempt early, the next one starts on the new tip.
 </p>

@@ -75,6 +75,9 @@ JSON would halve every size here. It's an obvious next step, but out of scope.
   without moving old coins. It is hashed as well as prefixed (domain separation). Outputs to unknown versions are
   refused, so they can't burn coins; the price is that adding a version is a hard fork.
 - **One 32-byte seed** derives both key pairs: a single secret to back up.
+- **Fees** (#42): outputs may pay less than inputs; the coinbase claims exactly reward + fees. Pool policy: a minimum
+  (`MIN_RELAY_FEE`, default 0), eviction of the lowest fee per byte when full, miners pick the highest fee per byte.
+  Whole-coin fees are coarse (1 coin = 2% of a block reward) but make spam cost something.
 - **Domain-separated message** (`"naivecoin-pq-v1|" ‖ txId`): signatures can't be replayed into another protocol
   that signs raw 32-byte hashes with the same keys.
 - **Strict decoding:** exact lengths for all four fields, and any decode error returns `false`. Validation never

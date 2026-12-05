@@ -68,6 +68,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>PUBLIC_HTTP_HOST</code></td><td><code>0.0.0.0</code></td><td>Interface the public API listens on</td></tr>
 <tr><td><code>FAUCET_AMOUNT</code></td><td>unset</td><td>Run a faucet paying this many coins (<a href="#a-faucet">below</a>)</td></tr>
 <tr><td><code>FAUCET_INTERVAL</code></td><td>3600</td><td>Seconds between payouts to one address, or to one client</td></tr>
+<tr><td><code>MIN_RELAY_FEE</code></td><td>0</td><td>Smallest fee the pool accepts; the node's own payments pay at least this (<a href="06-transaction-pool.html#fees-and-a-full-pool">Chapter 6</a>)</td></tr>
 <tr><td><code>BAN_SECONDS</code></td><td>3600</td><td>How long a misbehaving peer's IP stays banned (<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>)</td></tr>
 <tr><td><code>PEERS</code></td><td>unset</td><td>Bootstrap peers to dial on start, comma-separated <code>ws://</code> URLs (<a href="07-p2p-network.html#finding-peers">Chapter 7</a>)</td></tr>
 <tr><td><code>P2P_URL</code></td><td>unset</td><td>This node's address as other nodes can dial it, e.g. <code>ws://node.example.org:6001</code>; sent in the handshake for peer discovery</td></tr>
@@ -110,12 +111,13 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 <tr><td>GET</td><td><code>/unspentTransactionOutputs</code></td><td>The whole UTXO set</td><td></td></tr>
 <tr><td>GET</td><td><code>/myUnspentTransactionOutputs</code></td><td>This node's UTXOs, hot and cold</td><td></td></tr>
 <tr><td>GET</td><td><code>/transactionPool</code></td><td>Transactions waiting to be mined</td><td>yes</td></tr>
+<tr><td>GET</td><td><code>/fees</code></td><td>The smallest fee this node accepts: <code>{"minRelayFee"}</code></td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/faucet</code></td><td>The faucet's payout and interval, or 404 if this node has none</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/faucet</code></td><td><code>{"address"}</code>: send it test coins (<a href="#a-faucet">below</a>)</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/transaction</code></td><td>A transaction signed elsewhere (the browser wallet): validate, add to the pool, gossip</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/wallet/</code></td><td>The browser wallet (<a href="05-wallet.html#a-wallet-in-the-browser">Chapter 5</a>)</td><td>yes</td></tr>
-<tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block: the coinbase plus as much of the pool as fits, oldest first</td><td></td></tr>
-<tr><td>POST</td><td><code>/sendTransaction</code></td><td><code>{"address", "amount", "from"?}</code>: sign, add to the pool, gossip. <code>"from": "cold"</code> spends from the cold address</td><td></td></tr>
+<tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block: the coinbase plus as much of the pool as fits, highest fee per byte first</td><td></td></tr>
+<tr><td>POST</td><td><code>/sendTransaction</code></td><td><code>{"address", "amount", "from"?, "fee"?}</code>: sign, add to the pool, gossip. <code>"from": "cold"</code> spends from the cold address</td><td></td></tr>
 <tr><td>POST</td><td><code>/mineTransaction</code></td><td><code>{"address", "amount"}</code>: sign and mine immediately</td><td></td></tr>
 <tr><td>POST</td><td><code>/mineRawBlock</code></td><td><code>{"data": [transactions]}</code>: mine exactly these (testing)</td><td></td></tr>
 <tr><td>GET</td><td><code>/peers</code></td><td>Connected peers</td><td></td></tr>
@@ -229,7 +231,7 @@ ones.
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer and a peer serving forged blocks: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick requests (all through the LAN address)</td></tr>
-<tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block</td></tr>
+<tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
 <tr><td>Public API</td><td>Reads, the wallet and transaction submission work; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 128&nbsp;KiB refused; public on every interface, admin on loopback</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
@@ -238,7 +240,7 @@ ones.
 <tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, rejects tampered ones</td></tr>
 <tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change, balances right</td></tr>
 <tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads and validates only the blocks after the fork point, undoes the payment in its abandoned block, returns it to the pool and confirms it on the new chain, switches to the heavier chain, and after a restart (full validation) has the same UTXO set</td></tr>
-<tr><td>A pool bigger than a block</td><td>400 payments (4.3&nbsp;MB) sent over P2P: the pool stops at 4&nbsp;MiB and is broadcast once per batch, mining drains it in blocks of at most 1&nbsp;MiB, refused payments are accepted later</td></tr>
+<tr><td>A pool bigger than a block</td><td>400 payments (4.3&nbsp;MB) sent over P2P: the pool stops at 4&nbsp;MiB and is broadcast once per batch; a fee-paying payment evicts cheaper ones, is mined first, and the coinbase claims its fee; mining drains the pool in blocks of at most 1&nbsp;MiB; refused payments are accepted later</td></tr>
 <tr><td>Large-chain sync</td><td>A fresh node syncs an 18&nbsp;MB, 53-block chain in batches</td></tr>
 </tbody>
 </table>
@@ -275,7 +277,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 <li><strong>Limits on misbehaving peers</strong> (done): message rate limits, a misbehaviour score, temporary bans. <a href="https://github.com/polkastats/naivecoin-pq/issues/39">#39</a></li>
 <li><strong>UTXO undo data</strong> (done): a fork re-validates only the blocks after the fork point (<a href="07-p2p-network.html#trade-offs-we-accepted">Chapter 7</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/40">#40</a></li>
 <li><strong>Abandoned transactions back to the pool</strong> (done): a payment on the losing fork of a race isn’t silently dropped. <a href="https://github.com/polkastats/naivecoin-pq/issues/41">#41</a></li>
-<li><strong>Fees and fee-based eviction</strong>: so a full pool ranks transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/42">#42</a></li>
+<li><strong>Fees and fee-based eviction</strong> (done): so a full pool ranks transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/42">#42</a></li>
 <li><strong>Tighter timestamp rules</strong>: median time past, so miners can’t skew difficulty. <a href="https://github.com/polkastats/naivecoin-pq/issues/43">#43</a></li>
 <li><strong>Paginated blocks and an explorer</strong>: <code>/blocks</code> pages instead of the whole chain, and a page to look around. <a href="https://github.com/polkastats/naivecoin-pq/issues/44">#44</a></li>
 <li><strong>Deployment and a "Join the testnet" guide</strong>: a Docker image, a local 3-node setup, every setting in one table, a policy for consensus changes. <a href="https://github.com/polkastats/naivecoin-pq/issues/45">#45</a></li>

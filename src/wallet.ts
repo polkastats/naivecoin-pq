@@ -91,11 +91,15 @@ const filterTxPoolTxs = (unspentTxOuts: UnspentTxOut[], transactionPool: Transac
     return _.without(unspentTxOuts, ...removable);
 };
 
-// Spends from the hot address, or from the cold one if fromCold; change goes back to the address spent from.
+// Spends from the hot address, or from the cold one if fromCold; change goes back to the address spent from. The fee
+// is whatever the inputs hold beyond the payment and the change.
 const createTransaction = (receiverAddress: string, amount: number, seed: string,
-                           unspentTxOuts: UnspentTxOut[], txPool: Transaction[], fromCold = false): Transaction => {
+                           unspentTxOuts: UnspentTxOut[], txPool: Transaction[], fromCold = false, fee = 0): Transaction => {
     if (!Number.isSafeInteger(amount) || amount <= 0) {
         throw Error('amount must be a positive integer (smallest unit): ' + String(JSON.stringify(amount)).slice(0, 50));
+    }
+    if (!Number.isSafeInteger(fee) || fee < 0) {
+        throw Error('fee must be a non-negative integer: ' + String(JSON.stringify(fee)).slice(0, 50));
     }
 
     const myAddress: string = fromCold ? coldAddressFromSeed(seed) : getAddressFromSeed(seed);
@@ -104,7 +108,7 @@ const createTransaction = (receiverAddress: string, amount: number, seed: string
     const myUnspentTxOuts = filterTxPoolTxs(myUnspentTxOutsA, txPool);
 
     // filter from unspentOutputs such inputs that are referenced in pool
-    const {includedUnspentTxOuts, leftOverAmount} = findTxOutsForAmount(amount, myUnspentTxOuts);
+    const {includedUnspentTxOuts, leftOverAmount} = findTxOutsForAmount(amount + fee, myUnspentTxOuts);
 
     const toUnsignedTxIn = (unspentTxOut: UnspentTxOut) => {
         const txIn: TxIn = new TxIn();

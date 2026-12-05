@@ -1,5 +1,9 @@
 import _ from 'lodash';
-import {getTxSize, Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction.js';
+import {getTxFee, getTxSize, Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction.js';
+
+// The smallest fee this node accepts into its pool (pool policy, not consensus). 0 by default, for local play; a
+// public testnet node sets it so that filling the pool costs something.
+const minRelayFee: number = parseInt(process.env.MIN_RELAY_FEE) || 0;
 
 // Max total JSON size of the pool: four full blocks. Equal to p2p's MAX_BATCH_BYTES, so the whole pool
 // always fits in one gossip message. Without a cap any peer could grow it until the node ran out of memory.
@@ -24,10 +28,28 @@ const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =>
     if (!isValidTxForPool(tx, transactionPool)) {
         throw Error('Trying to add invalid tx to pool');
     }
-    // No fees, so nothing to rank txs by for eviction: a full pool refuses until a block makes room.
-    const poolBytes = transactionPool.reduce((sum, t) => sum + getTxSize(t), 0);
-    if (poolBytes + getTxSize(tx) > MAX_POOL_BYTES) {
-        throw Error('transaction pool is full (' + poolBytes + ' bytes); try again after the next block');
+    const fee = getTxFee(tx, unspentTxOuts);
+    if (fee < minRelayFee) {
+        throw Error(`fee ${fee} is below this node's minimum of ${minRelayFee}`);
+    }
+    // A full pool makes room by evicting what pays less per byte than the newcomer; if that isn't enough, it refuses.
+    const size = getTxSize(tx);
+    const rate = (t: Transaction): number => getTxFee(t, unspentTxOuts) / getTxSize(t);
+    let poolBytes = transactionPool.reduce((sum, t) => sum + getTxSize(t), 0);
+    const evicted: Transaction[] = [];
+    for (const cheapest of [...transactionPool].sort((a, b) => rate(a) - rate(b))) {
+        if (poolBytes + size <= MAX_POOL_BYTES || rate(cheapest) >= fee / size) {
+            break;
+        }
+        evicted.push(cheapest);
+        poolBytes -= getTxSize(cheapest);
+    }
+    if (poolBytes + size > MAX_POOL_BYTES) {
+        throw Error('transaction pool is full (' + poolBytes + ' bytes); pay a higher fee or try again after the next block');
+    }
+    if (evicted.length > 0) {
+        console.log('pool full: evicted %d transactions paying less per byte', evicted.length);
+        transactionPool = _.without(transactionPool, ...evicted);
     }
     console.log('adding to txPool: %s (%d bytes)', tx.id, getTxSize(tx));
     transactionPool.push(tx);
@@ -81,4 +103,4 @@ const isValidTxForPool = (tx: Transaction, aTtransactionPool: Transaction[]): bo
     return true;
 };
 
-export {addToTransactionPool, getTransactionPool, updateTransactionPool, MAX_POOL_BYTES};
+export {addToTransactionPool, getTransactionPool, updateTransactionPool, MAX_POOL_BYTES, minRelayFee};

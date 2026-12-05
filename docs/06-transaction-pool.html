@@ -201,7 +201,8 @@ to 4&nbsp;MiB each, about 1.5&nbsp;GB to every peer.
 </p>
 </div>
 <p>
-The fix has three parts. First, a block takes pool transactions in arrival order while it still fits, using the
+The fix has three parts. First, a block takes pool transactions while it still fits (highest fee per byte first,
+<a href="#fees-and-a-full-pool">below</a>), using the
 same helper that fills sync batches (<a href="07-p2p-network.html#paginated-sync">Chapter 7</a>). The rest wait for
 the next block:
 </p>
@@ -222,7 +223,7 @@ always fits in one message. A full pool refuses new transactions until a block m
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transactionPool.ts">src/transactionPool.ts</a></p>
 <pre><code>const MAX_POOL_BYTES: number = 4 * 1024 * 1024;
 
-// No fees, so nothing to rank txs by for eviction: a full pool refuses until a block makes room.
+// (Simplified; a full pool can also evict cheaper transactions, see below.)
 const poolBytes = transactionPool.reduce((sum, t) =&gt; sum + getTxSize(t), 0);
 if (poolBytes + getTxSize(tx) &gt; MAX_POOL_BYTES) {
     throw Error('transaction pool is full (' + poolBytes + ' bytes); try again after the next block');
@@ -253,12 +254,33 @@ With hybrid transactions, "the whole pool in one message" can get big: about 1,5
 exceed the 16&nbsp;MiB message limit. So a pool response carries at most 4&nbsp;MiB of transactions
 (<code>MAX_BATCH_BYTES</code>, <a href="07-p2p-network.html">Chapter 7</a>), and the rest follow in later gossip rounds.
 </p>
-<div class="callout note"><span class="callout-title">Still a toy: no fees, no eviction</span>
-Real mempools prioritize by fee per byte and evict the cheapest transactions when full. Naivecoin has no fees, so the
-pool has nothing to rank by: a full pool refuses newcomers, and miners take transactions in arrival order. With post-quantum transactions,
-fee per byte would make every input about 43 times more expensive than before, which is a big incentive to
-consolidate coins.
-</div>
+<h2 id="fees-and-a-full-pool">Fees and a full pool</h2>
+<p>
+Transactions can pay fees (<a href="03-transactions.html#fees">Chapter 3</a>), and the pool uses them three ways, all
+policy rather than consensus:
+</p>
+<ul>
+<li><strong>A minimum.</strong> <code>MIN_RELAY_FEE</code> (default 0, for local play) is the smallest fee the pool
+accepts. A public node sets it so that spam costs coins. The node's own payments, faucet payouts included, pay at least
+that much, so it never refuses what it sends; wallets learn the minimum from <code>GET /fees</code>.</li>
+<li><strong>Eviction.</strong> A full pool makes room for a newcomer by evicting transactions that pay less <em>per
+byte</em> than it does. If that isn't enough, it refuses.</li>
+<li><strong>Block selection.</strong> Miners take the highest fee per byte first, arrival order among equals.</li>
+</ul>
+<pre><code>// A full pool makes room by evicting what pays less per byte than the newcomer; if that isn't enough, it refuses.
+for (const cheapest of [...transactionPool].sort((a, b) =&gt; rate(a) - rate(b))) {
+    if (poolBytes + size &lt;= MAX_POOL_BYTES || rate(cheapest) &gt;= fee / size) {
+        break;
+    }
+    evicted.push(cheapest);
+    poolBytes -= getTxSize(cheapest);
+}</code></pre>
+<p>
+Per byte is the post-quantum twist. A hybrid input is about 43 times bigger than an ECDSA one, so at the same fee rate
+every input costs 43 times more, a strong incentive to consolidate coins. A cold SLH-DSA input costs about half as much
+again. <code>test/integration/mining.test.ts</code> sends a fee-paying payment to a full pool of free ones. It checks that
+cheaper payments are evicted to make room, that the next block includes it first, and that the coinbase claims 50 + 5.
+</p>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>
 <footer class="site-footer">

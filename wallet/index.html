@@ -38,7 +38,7 @@
   input, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
   label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .grid { display: grid; grid-template-columns: 1fr 140px 140px; gap: 0 12px; }
+  .grid { display: grid; grid-template-columns: 1fr 110px 90px 110px; gap: 0 12px; }
   .warn { border-left: 3px solid var(--bad); padding: 6px 10px; margin: 12px 0 0; font-size: 13px; }
   #status { margin: 12px 0 0; min-height: 1.5em; }
   #status.bad { color: var(--bad); }
@@ -94,6 +94,7 @@
       <div class="grid">
         <div><label for="receiver">Receiver address</label><input id="receiver" class="mono" required autocomplete="off" spellcheck="false"></div>
         <div><label for="amount">Amount</label><input id="amount" type="number" min="1" step="1" required></div>
+        <div><label for="fee">Fee</label><input id="fee" type="number" min="0" step="1" value="0" required></div>
         <div><label for="from">From</label><select id="from"><option value="hot">Hot</option><option value="cold">Cold</option></select></div>
       </div>
       <div class="row" style="margin-top: 12px"><button id="send-button" class="primary" type="submit">Sign and send</button></div>

@@ -91,10 +91,11 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     await startNode(A);
     const page = await openPage(`http://127.0.0.1:${A.http}/wallet/`);
     const text = (id: string) => page(`document.getElementById('${id}').textContent`);
-    const send = async (receiver: string, amount: number, from: 'hot' | 'cold') => {
+    const send = async (receiver: string, amount: number, from: 'hot' | 'cold', fee = 0) => {
         await page(`(() => {
             const $ = (id) => document.getElementById(id);
             $('receiver').value = '${receiver}'; $('amount').value = '${amount}'; $('from').value = '${from}';
+            $('fee').value = '${fee}';
             $('send-button').click();
         })()`);
         await waitFor(`payment of ${amount} from ${from}`, async () => (await page(`document.getElementById('status').className`)) !== '', 60000);
@@ -120,24 +121,24 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('30', '0');
 
-    // 3. Pay 7 from hot; the node gets only the signed transaction.
+    // 3. Pay 7 from hot with a fee of 1; the node gets only the signed transaction.
     const payee = addressFromSeed(newSeed());
-    await send(payee, 7, 'hot');
+    await send(payee, 7, 'hot', 1);
     const pool: Transaction[] = await get(A, '/transactionPool');
     assert.equal(pool.length, 1);
     assert.equal(typeof (pool[0].txIns[0].witness as any).pqSig, 'string');
     assert.equal((await post(A, '/mineBlock')).status, 200);
-    await refresh('23', '0');
+    await refresh('22', '0');
 
     // 4. Move 10 to cold, then pay 4 from cold with an SLH-DSA signature made in the browser.
     await send(cold, 10, 'hot');
     assert.equal((await post(A, '/mineBlock')).status, 200);
-    await refresh('13', '10');
+    await refresh('12', '10');
     await send(payee, 4, 'cold');
     const coldTx: Transaction = (await get(A, '/transactionPool'))[0];
     assert.equal((coldTx.txIns[0].witness as any).slhSig.length, 7856 * 2);
     assert.equal((await post(A, '/mineBlock')).status, 200);
-    await refresh('13', '6');
+    await refresh('12', '6');
     assert.deepEqual(await amounts(payee), [4, 7]);
 
     // 5. Bad input is caught in the page, before anything is signed.
@@ -151,7 +152,7 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     await page(`document.getElementById('faucet').click()`);
     await waitFor('faucet payout', async () => /The faucet sent 10 coins/.test(await text('status')));
     assert.equal((await post(A, '/mineBlock')).status, 200);
-    await refresh('23', '6');
+    await refresh('22', '6');
 
     assert.deepEqual(pageErrors, [], 'no errors in the page');
     assert.doesNotMatch(A.log, new RegExp(seed), 'the seed never reached the node');
