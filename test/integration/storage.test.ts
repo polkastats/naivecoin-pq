@@ -64,3 +64,18 @@ test('a tampered chain file is set aside and the node starts from genesis', asyn
     assert.ok(existsSync(blocksFile));
     assert.equal(readFileSync(blocksFile, 'utf8').trim().split('\n').length, 1, 'a fresh file with genesis only');
 });
+
+test('garbage instead of a transaction in the stored chain is refused, not a crash', async () => {
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    await stopNode(A);
+    const lines = readFileSync(blocksFile, 'utf8').trim().split('\n');
+    const block1 = JSON.parse(lines[1]);
+    block1.data = [null];
+    lines[1] = JSON.stringify(block1);
+    writeFileSync(blocksFile, lines.join('\n') + '\n');
+
+    await startNode(A);
+    assert.equal((await tip()).height, 0);
+    assert.equal(A.proc?.exitCode, null, 'still running');
+});

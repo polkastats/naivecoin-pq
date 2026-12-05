@@ -55,6 +55,10 @@ let blockchain: Block[] = [genesisBlock];
 // the unspent txOut of genesis block is set to unspentTxOuts on startup
 let unspentTxOuts: UnspentTxOut[] = processTransactions(blockchain[0].data, [], 0);
 
+// Undo data, one entry per block in `blockchain`: the outputs that block spent, as they were in the UTXO set. With it
+// a reorg rewinds the UTXO set to the fork point and validates only the new blocks, instead of the whole chain.
+let undoData: UnspentTxOut[][] = [[]];
+
 const getBlockchain = (): Block[] => blockchain;
 
 const getUnspentTxOuts = (): UnspentTxOut[] => _.cloneDeep(unspentTxOuts);
@@ -318,37 +322,47 @@ const hashMatchesDifficulty = (hash: string, difficulty: number): boolean => {
 /*
     Checks if the given blockchain is valid. Return the unspent txOuts if the chain is valid
  */
-const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => {
-    console.log('isValidChain:');
-    console.log('validating chain of %d blocks', Array.isArray(blockchainToValidate) ? blockchainToValidate.length : -1);
-    const isValidGenesis = (block: Block): boolean => {
-        return JSON.stringify(block) === JSON.stringify(genesisBlock);
-    };
+// The outputs a block spends, as they are in the UTXO set before it: enough to undo the block later.
+const spentOutputs = (block: Block, utxos: UnspentTxOut[]): UnspentTxOut[] =>
+    block.data.flatMap((tx) => tx.txIns)
+        .map((txIn) => utxos.find((u) => u.txOutId === txIn.txOutId && u.txOutIndex === txIn.txOutIndex))
+        .filter((u) => u !== undefined);
 
-    if (!isValidGenesis(blockchainToValidate[0])) {
+// Undo one block: remove the outputs it created (they carry its transaction ids), put back the ones it spent.
+const undoBlock = (block: Block, spent: UnspentTxOut[], utxos: UnspentTxOut[]): UnspentTxOut[] => {
+    const created = new Set(block.data.map((tx) => tx.id));
+    return utxos.filter((u) => !created.has(u.txOutId)).concat(spent);
+};
+
+// Validate blocks[from..] on top of blocks[0..from), whose UTXO set is `utxos`. The UTXO set after the last block and
+// the new blocks' undo data, or null if any of them is invalid.
+const validateBlocksFrom = (blocks: Block[], from: number, utxos: UnspentTxOut[]):
+        {utxos: UnspentTxOut[], undo: UnspentTxOut[][]} | null => {
+    const undo: UnspentTxOut[][] = [];
+    for (let i = from; i < blocks.length; i++) {
+        if (i !== 0 && (!isValidNewBlock(blocks[i], blocks[i - 1]) || !hasRequiredDifficulty(blocks[i], blocks.slice(0, i)))) {
+            return null;
+        }
+        const next = processTransactions(blocks[i].data, utxos, blocks[i].index);
+        if (next === null) {
+            console.log('invalid transactions in block %d', i);
+            return null;
+        }
+        undo.push(spentOutputs(blocks[i], utxos)); // only now: unvalidated block data could be anything
+        utxos = next;
+    }
+    return {utxos, undo};
+};
+
+// A whole chain from genesis: the final UTXO set and every block's undo data, or null.
+const validateChain = (blocks: Block[]): {utxos: UnspentTxOut[], undo: UnspentTxOut[][]} | null => {
+    if (!Array.isArray(blocks) || blocks.length === 0 || JSON.stringify(blocks[0]) !== JSON.stringify(genesisBlock)) {
         return null;
     }
-    /*
-    Validate each block in the chain. The block is valid if the block structure is valid
-      and the transaction are valid
-     */
-    let aUnspentTxOuts: UnspentTxOut[] = [];
-
-    for (let i = 0; i < blockchainToValidate.length; i++) {
-        const currentBlock: Block = blockchainToValidate[i];
-        if (i !== 0 && (!isValidNewBlock(blockchainToValidate[i], blockchainToValidate[i - 1])
-                || !hasRequiredDifficulty(blockchainToValidate[i], blockchainToValidate.slice(0, i)))) {
-            return null;
-        }
-
-        aUnspentTxOuts = processTransactions(currentBlock.data, aUnspentTxOuts, currentBlock.index);
-        if (aUnspentTxOuts === null) {
-            console.log('invalid transactions in blockchain');
-            return null;
-        }
-    }
-    return aUnspentTxOuts;
+    return validateBlocksFrom(blocks, 0, []);
 };
+
+const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => validateChain(blockchainToValidate)?.utxos ?? null;
 
 const addBlockToChain = (newBlock: Block): boolean => {
     if (isValidNewBlock(newBlock, getLatestBlock()) && hasRequiredDifficulty(newBlock, getBlockchain())) {
@@ -357,6 +371,7 @@ const addBlockToChain = (newBlock: Block): boolean => {
             console.log('block is not valid in terms of transactions');
             return false;
         } else {
+            undoData.push(spentOutputs(newBlock, getUnspentTxOuts()));
             blockchain.push(newBlock);
             appendBlock(newBlock);
             setUnspentTxOuts(retVal);
@@ -367,20 +382,38 @@ const addBlockToChain = (newBlock: Block): boolean => {
     return false;
 };
 
+// Switch to a heavier chain. Rewind our UTXO set to the last block both chains share (with the undo data), then
+// validate only the blocks after it. Our own blocks are kept for the shared part, never the peer's copies.
 const replaceChain = (newBlocks: Block[]) => {
-    const aUnspentTxOuts = isValidChain(newBlocks);
-    const validChain: boolean = aUnspentTxOuts !== null;
-    if (validChain &&
-        getAccumulatedDifficulty(newBlocks) > getAccumulatedDifficulty(getBlockchain())) {
-        console.log('Received blockchain is valid. Replacing current blockchain with received blockchain');
-        blockchain = newBlocks;
-        saveChain(newBlocks);
-        setUnspentTxOuts(aUnspentTxOuts);
-        updateTransactionPool(unspentTxOuts);
-        broadcastLatest();
-    } else {
-        console.log('Received blockchain invalid');
+    if (!Array.isArray(newBlocks) || getAccumulatedDifficulty(newBlocks) <= getAccumulatedDifficulty(getBlockchain())) {
+        console.log('received chain is not heavier than ours');
+        return;
     }
+    let fork = -1;
+    while (fork + 1 < Math.min(newBlocks.length, blockchain.length) && newBlocks[fork + 1]?.hash === blockchain[fork + 1].hash) {
+        fork++;
+    }
+    if (fork < 0) {
+        console.log('received chain has another genesis block');
+        return;
+    }
+    let utxos = getUnspentTxOuts();
+    for (let i = blockchain.length - 1; i > fork; i--) {
+        utxos = undoBlock(blockchain[i], undoData[i], utxos);
+    }
+    const candidate = blockchain.slice(0, fork + 1).concat(newBlocks.slice(fork + 1));
+    const result = validateBlocksFrom(candidate, fork + 1, utxos);
+    if (result === null) {
+        console.log('received chain invalid after block %d', fork);
+        return;
+    }
+    console.log('switching to a heavier chain: fork point at block %d, validated %d new blocks', fork, candidate.length - fork - 1);
+    blockchain = candidate;
+    undoData = undoData.slice(0, fork + 1).concat(result.undo);
+    saveChain(blockchain);
+    setUnspentTxOuts(result.utxos);
+    updateTransactionPool(unspentTxOuts);
+    broadcastLatest();
 };
 
 // On start: resume from the stored chain. It is validated like a chain from a peer, so a damaged or tampered file
@@ -391,14 +424,15 @@ const loadStoredChain = (): void => {
         saveChain(blockchain);
         return;
     }
-    const storedUnspentTxOuts = stored.length > 0 ? isValidChain(stored as Block[]) : null;
-    if (storedUnspentTxOuts === null) {
+    const validated = validateChain(stored as Block[]);
+    if (validated === null) {
         console.log('stored chain is invalid, moved to %s: starting from genesis', setAsideBlocks());
         saveChain(blockchain);
         return;
     }
     blockchain = stored as Block[];
-    setUnspentTxOuts(storedUnspentTxOuts);
+    undoData = validated.undo;
+    setUnspentTxOuts(validated.utxos);
     saveChain(blockchain); // rewrite cleanly: a dropped torn line must not stay in front of the next append
     console.log('loaded %d blocks from %s', blockchain.length, blocksFile);
 };
@@ -411,6 +445,7 @@ export {
     Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
-    getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
+    getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,
+    undoBlock, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };
