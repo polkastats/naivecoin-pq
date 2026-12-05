@@ -108,7 +108,7 @@ const generateRawNextBlock = async (blockData: Transaction[]): Promise<Block | n
     const previousBlock: Block = getLatestBlock();
     const difficulty: number = getDifficulty(getBlockchain());
     const newBlock = await findBlock(previousBlock.index + 1, previousBlock.hash, blockData, difficulty,
-        () => getLatestBlock().hash !== previousBlock.hash);
+        () => getLatestBlock().hash !== previousBlock.hash, medianTimePast(getBlockchain())); // a slow clock still mines valid blocks
     if (newBlock === null) {
         console.log('tip changed while mining block %d: attempt abandoned', previousBlock.index + 1);
         return null;
@@ -186,14 +186,14 @@ const generatenextBlockWithTransaction = (receiverAddress: string, amount: numbe
 const MINING_SLICE_MS = 20;
 
 const findBlock = async (index: number, previousHash: string, data: Transaction[], difficulty: number,
-                         shouldStop: () => boolean = () => false): Promise<Block | null> => {
+                         shouldStop: () => boolean = () => false, minTimestamp: number = 0): Promise<Block | null> => {
     const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
     let nonce = 0;
     while (true) {
         if (shouldStop()) {
             return null;
         }
-        const timestamp: number = getCurrentTimestamp();
+        const timestamp: number = Math.max(getCurrentTimestamp(), minTimestamp);
         const sliceEnd = Date.now() + MINING_SLICE_MS;
         do {
             for (let i = 0; i < 256; i++, nonce++) {
@@ -303,10 +303,30 @@ const getAccumulatedDifficulty = (aBlockchain: Block[]): number => {
         .reduce((a, b) => a + b);
 };
 
-const isValidTimestamp = (newBlock: Block, previousBlock: Block): boolean => {
-    return ( previousBlock.timestamp - 60 < newBlock.timestamp )
-        && newBlock.timestamp - 60 < getCurrentTimestamp();
+// At most a minute ahead of our clock. (How far back a timestamp may go is the median-time-past rule below.)
+const isValidTimestamp = (newBlock: Block, previousBlock: Block): boolean =>
+    newBlock.timestamp - 60 < getCurrentTimestamp();
+
+// Median time past: the median timestamp of the last 11 blocks. A block's timestamp may not be older, so miners can't
+// drag the chain's clock backwards to skew difficulty (upstream only required "within 60 s of the parent"). Bitcoin
+// requires strictly greater; with one-second timestamps and blocks seconds apart, "not older" is the workable version,
+// and a miner freezing time at the median only makes difficulty rise.
+const medianTimePast = (chainBefore: Block[]): number => {
+    const times = chainBefore.slice(-11).map((b) => b.timestamp).sort((a, b) => a - b);
+    return times[Math.floor(times.length / 2)];
 };
+
+const isAfterMedianTimePast = (newBlock: Block, chainBefore: Block[]): boolean => {
+    if (newBlock.timestamp < medianTimePast(chainBefore)) {
+        console.log('timestamp %d is older than the median of the last 11 blocks', newBlock.timestamp);
+        return false;
+    }
+    return true;
+};
+
+// The rules a block must follow given the chain before it (beyond its own validity): difficulty and median time.
+const followsChainRules = (newBlock: Block, chainBefore: Block[]): boolean =>
+    hasRequiredDifficulty(newBlock, chainBefore) && isAfterMedianTimePast(newBlock, chainBefore);
 
 const hasValidHash = (block: Block): boolean => {
 
@@ -354,7 +374,7 @@ const validateBlocksFrom = (blocks: Block[], from: number, utxos: UnspentTxOut[]
         {utxos: UnspentTxOut[], undo: UnspentTxOut[][]} | null => {
     const undo: UnspentTxOut[][] = [];
     for (let i = from; i < blocks.length; i++) {
-        if (i !== 0 && (!isValidNewBlock(blocks[i], blocks[i - 1]) || !hasRequiredDifficulty(blocks[i], blocks.slice(0, i)))) {
+        if (i !== 0 && (!isValidNewBlock(blocks[i], blocks[i - 1]) || !followsChainRules(blocks[i], blocks.slice(0, i)))) {
             return null;
         }
         const next = processTransactions(blocks[i].data, utxos, blocks[i].index);
@@ -379,7 +399,7 @@ const validateChain = (blocks: Block[]): {utxos: UnspentTxOut[], undo: UnspentTx
 const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => validateChain(blockchainToValidate)?.utxos ?? null;
 
 const addBlockToChain = (newBlock: Block): boolean => {
-    if (isValidNewBlock(newBlock, getLatestBlock()) && hasRequiredDifficulty(newBlock, getBlockchain())) {
+    if (isValidNewBlock(newBlock, getLatestBlock()) && followsChainRules(newBlock, getBlockchain())) {
         const retVal: UnspentTxOut[] = processTransactions(newBlock.data, getUnspentTxOuts(), newBlock.index);
         if (retVal === null) {
             console.log('block is not valid in terms of transactions');
@@ -480,6 +500,6 @@ export {
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,
-    undoBlock, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
+    undoBlock, isValidNewBlock, hasRequiredDifficulty, followsChainRules, medianTimePast, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };
