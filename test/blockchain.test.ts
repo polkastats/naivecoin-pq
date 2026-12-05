@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
 import {
-    Block, calculateHash, findBlock, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock, spentOutputs, undoBlock,
+    Block, calculateHash, findBlock, followsChainRules, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock,
+    medianTimePast, spentOutputs, undoBlock,
 } from '../src/blockchain.js';
 import { createTransaction } from '../src/wallet.js';
 import { getAddressFromSeed, getCoinbaseTransaction, isValidAddress, processTransactions, Transaction } from '../src/transaction.js';
@@ -133,4 +134,14 @@ test('undo data: applying a block and undoing it gives back the UTXO set from be
     const undone = undoBlock(block2, spent, utxos2);
     assert.deepEqual(undone.map(key).sort(), utxos1.map(key).sort());
     assert.deepEqual(undone.find((u) => u.address === addrA)?.amount, 50);
+});
+
+test('median time past: a block may not be older than the median of the last 11 blocks', () => {
+    const chain = fakeChain(3, 10); // genesis + 10 blocks, 10 s apart
+    const median = medianTimePast(chain);
+    assert.equal(median, genesis.timestamp + 50, 'the 6th of 11 timestamps in order');
+    const at = (timestamp: number) => new Block(11, 'h', 'p', timestamp, [], getDifficulty(chain), 0);
+    assert.equal(followsChainRules(at(median - 1), chain), false, 'one second older than the median');
+    assert.equal(followsChainRules(at(median), chain), true, 'at the median: allowed (one-second resolution)');
+    assert.equal(followsChainRules(at(genesis.timestamp + 95), chain), true, 'older than its parent, newer than the median');
 });

@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {
-    addBlockToChain, Block, getBlockchain, getLatestBlock, handleReceivedTransaction, hasRequiredDifficulty,
+    addBlockToChain, Block, followsChainRules, getBlockchain, getLatestBlock, handleReceivedTransaction,
     isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
 import {Transaction} from './transaction.js';
@@ -585,7 +585,7 @@ const extendsSync = (sync: ChainSync, block: Block): boolean => {
     if (!isValidBlockStructure(block) || block.index !== sync.blocks.length) {
         return false;
     }
-    return isValidNewBlock(block, sync.blocks[sync.blocks.length - 1]) && hasRequiredDifficulty(block, sync.blocks);
+    return isValidNewBlock(block, sync.blocks[sync.blocks.length - 1]) && followsChainRules(block, sync.blocks);
 };
 
 const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {

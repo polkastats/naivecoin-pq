@@ -73,14 +73,14 @@ until it found a block. That's invisible at difficulty 4 and fatal on a shared n
 the number of miners. So Naivecoin-PQ mines in slices of about 20&nbsp;ms and yields to the event loop between them:
 </p>
 <pre><code>const findBlock = async (index: number, previousHash: string, data: Transaction[], difficulty: number,
-                         shouldStop: () =&gt; boolean = () =&gt; false): Promise&lt;Block | null&gt; =&gt; {
+                         shouldStop: () =&gt; boolean = () =&gt; false, minTimestamp: number = 0): Promise&lt;Block | null&gt; =&gt; {
     const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
     let nonce = 0;
     while (true) {
         if (shouldStop()) {
             return null;                              // a peer's block arrived: this attempt is stale
         }
-        const timestamp: number = getCurrentTimestamp();
+        const timestamp: number = Math.max(getCurrentTimestamp(), minTimestamp); // minTimestamp: the median time past
         const sliceEnd = Date.now() + MINING_SLICE_MS;
         do {
             for (let i = 0; i &lt; 256; i++, nonce++) {
