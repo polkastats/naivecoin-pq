@@ -78,22 +78,26 @@ JSON would halve every size here. It's an obvious next step, but out of scope.
   id. A test pins the old genesis id to prove the crypto-js → noble swap is byte-identical.
 - **Coinbase:** keeps its special path. It must have `witness = null`.
 
-## Pre-existing upstream issues found (not fixed: they need a decision)
+## Upstream naivecoin bugs found and fixed
 
-These come from the original naivecoin, not from this change. Fixing them changes consensus/PoW rules, which
-CLAUDE.md lists as non-goals, so they're recorded here instead:
+These came from the original naivecoin, not from the post-quantum change. Each was fixed in its own commit with
+a test that failed before the fix:
 
-1. **Negative amounts mint coins.** `isValidTxOutStructure` only checks `typeof amount === 'number'`. A validly
-   signed tx with 50 in and outputs `[+1000 to self, −950 to anyone]` passes `validateTransaction` (verified).
-   This is the most serious one; the fix is a one-line `amount > 0 && Number.isFinite(amount)` check. The integer
-   amounts stretch goal would subsume it.
-2. **PoW is not enforced.** `hasValidHash` logs "block difficulty not satisfied" but still returns `true`. Combined
-   with chain selection by claimed `difficulty`, anyone can produce a "heavier" chain for free.
-3. **The block hash doesn't commit to the transactions.** `calculateHash` concatenates `data` (an array of objects)
-   into the string, which yields `"[object Object]"`. A relaying peer can change a block's tx list without
-   changing its hash or PoW. (It's also why the old and new genesis blocks would hash identically at the same
-   timestamp.)
-4. Full-chain sync in a single WebSocket message (see `MAX_P2P_MESSAGE_BYTES` above).
+| Bug | Impact | Fix |
+|---|---|---|
+| Output amounts only had to be `typeof 'number'` | A validly signed tx with 50 in and `[+1000 to self, −950 to anyone]` out minted 950 coins | Amounts must be positive and finite |
+| `hasValidHash` logged "difficulty not satisfied" but returned `true` | Blocks needed no proof of work | Return `false`; difficulty must be an integer in [0, 256] and nonce a non-negative integer |
+| Block hash concatenated the tx array (`"[object Object]"`) | A relaying peer could swap the coinbase to itself, or replace txs, without changing hash or PoW | Header includes SHA-256 of the JSON tx list (witnesses included), computed once per mining attempt |
+| Blocks chose their own difficulty | Claim difficulty 0 and collect a 50-coin coinbase per hash | Difficulty must equal `getDifficulty()` of the chain before the block |
+| Difficulty adjustment could return −1 | After slow blocks at difficulty 0, `'0'.repeat(-1)` threw and the node could no longer mine | Clamp at 0 |
+| `getDifficulty` indexed its argument with the global chain length | Wrong difficulty for any chain but the node's own (needed by the fix above) | Use the argument's length |
+| Non-coinbase txs with no inputs were valid | Unlimited free junk txs in every pool and block | At least one input required |
+
+The block hash is no longer identical to upstream's output, by design. The tx id rule is still unchanged.
+
+**Still open (a limitation, not a validation bug):** naivecoin sends the whole chain in one WebSocket message,
+so a fresh node can only sync chains whose JSON is under `MAX_P2P_MESSAGE_BYTES` (16 MiB). Fixing that means a
+paginated sync protocol, which is new architecture and out of scope.
 
 ## Library status
 
