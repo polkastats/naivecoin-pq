@@ -16,6 +16,9 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   `GET /address` and `/balance` report `coldAddress` / `coldBalance`; spend with `"from": "cold"`.
 - **Browser wallet** at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
   node only receives signed transactions (`POST /transaction`). Plain HTML + one ES module, no build step.
+- **Block explorer** at `/explorer/` (latest blocks, blocks, transactions, addresses, search), on the public API too.
+  `GET /info` sums up the chain; `GET /blocks?from=&limit=` pages through it (at most 100 blocks; the public API
+  serves only pages).
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
 - **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
 - New genesis block: this chain is incompatible with the original naivecoin.

@@ -154,6 +154,20 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('22', '6');
 
-    assert.deepEqual(pageErrors, [], 'no errors in the page');
+    // 7. The explorer: latest blocks, a block's transactions, an address found by search.
+    await page(`location.href = '/explorer/'`);
+    await waitFor('explorer shows the latest blocks', async () => (await page('document.body.dataset.view').catch(() => null)) === 'blocks', 20000);
+    const chain = await get(A, '/blocks');
+    assert.equal(await text('height'), String(chain.length - 1));
+    assert.equal(await page(`document.querySelectorAll('#blocks tbody tr').length`), Math.min(20, chain.length));
+    await page(`document.querySelector('#blocks tbody tr a').click()`); // the newest block
+    await waitFor('block view', async () => (await page('document.body.dataset.view')) === 'block');
+    assert.match(await text('block'), new RegExp(`Block ${chain.length - 1}`));
+    await page(`(() => { document.getElementById('query').value = '${payee}';
+        document.querySelector('#search button').click(); })()`);
+    await waitFor('address view', async () => (await page('document.body.dataset.view')) === 'address');
+    assert.equal(await text('balance'), '11', 'the payee received 7 and 4');
+
+    assert.deepEqual(pageErrors, [], 'no errors in the pages');
     assert.doesNotMatch(A.log, new RegExp(seed), 'the seed never reached the node');
 });

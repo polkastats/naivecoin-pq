@@ -42,7 +42,7 @@ test('the public API serves chain reads, the wallet and transaction submission',
 });
 
 test('the public API refuses every route that spends, mines, lists everything or reconfigures', async () => {
-    const gets = ['/blocks', '/unspentTransactionOutputs', '/myUnspentTransactionOutputs', '/balance', '/address', '/peers'];
+    const gets = ['/unspentTransactionOutputs', '/myUnspentTransactionOutputs', '/balance', '/address', '/peers'];
     for (const path of gets) {
         assert.equal((await getRaw(P, path)).status, 404, `GET ${path}`);
         assert.equal((await getRaw(A, path)).status, 200, `GET ${path} still works on the admin API`);
@@ -70,4 +70,25 @@ test('the public API listens on every interface, the admin API on loopback only'
     const publicRes = await fetch(`http://${lan.address}:${P.http}/transactionPool`);
     assert.equal(publicRes.status, 200);
     await assert.rejects(fetch(`http://${lan.address}:${A.http}/transactionPool`));
+});
+
+test('blocks come a page at a time, /info sums up the chain, and the explorer is served', async () => {
+    for (let i = 0; i < 3; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
+    const chain = await get(A, '/blocks'); // the admin API still has the whole chain
+    const info = await get(P, '/info');
+    assert.equal(info.height, chain.length - 1);
+    assert.equal(info.tip, chain.at(-1).hash);
+    assert.equal(info.genesis, chain[0].hash);
+    assert.equal(typeof info.difficulty, 'number');
+
+    assert.deepEqual((await get(P, '/blocks?from=0&limit=2')).map((b: { index: number }) => b.index), [0, 1]);
+    assert.deepEqual((await get(A, '/blocks?from=1&limit=1')).map((b: { index: number }) => b.index), [1]);
+    const latest = await get(P, '/blocks');
+    assert.equal(latest.length, Math.min(20, chain.length), 'the public default is the latest 20');
+    assert.equal(latest.at(-1).hash, info.tip);
+    for (const bad of ['?from=-1', '?limit=0', '?limit=101', '?from=x']) {
+        assert.equal((await getRaw(P, `/blocks${bad}`)).status, 400, bad);
+    }
+    assert.equal((await getRaw(P, '/explorer/')).status, 200);
+    assert.equal((await getRaw(P, '/explorer/app.js')).status, 200);
 });

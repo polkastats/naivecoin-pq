@@ -3,7 +3,7 @@ import _ from 'lodash';
 import {fileURLToPath} from 'node:url';
 import {
     Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance, getColdBalance,
-    getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, loadStoredChain,
+    getBlockchain, getDifficulty, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, loadStoredChain,
     MAX_BLOCK_BYTES, sendTransaction, startMining
 } from './blockchain.js';
 import {faucetInfo, payFromFaucet} from './faucet.js';
@@ -33,6 +33,31 @@ const publicRoutes = (): express.Router => {
     router.get('/wallet/crypto.js', (req, res) => res.sendFile(here('./crypto.js')));
     router.use('/wallet', express.static(here('../wallet')));
     router.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
+    router.use('/explorer', express.static(here('../explorer'))); // the block explorer
+
+    // A summary of this node's view of the chain.
+    router.get('/info', (req, res) => {
+        const chain = getBlockchain();
+        res.send({'height': chain.length - 1, 'tip': chain[chain.length - 1].hash, 'genesis': chain[0].hash,
+            'difficulty': getDifficulty(chain), 'poolSize': getTransactionPool().length, 'peers': getSockets().length});
+    });
+
+    // Blocks a page at a time: ?from=<index>&limit=<1..100> (default the latest 20). Without a query the admin API
+    // falls through to the whole chain (adminRoutes); the public API never sends it.
+    router.get('/blocks', (req, res, next) => {
+        if (req.query.from === undefined && req.query.limit === undefined && req.app.locals.name === 'admin') {
+            next();
+            return;
+        }
+        const chain = getBlockchain();
+        const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
+        const from = req.query.from === undefined ? Math.max(0, chain.length - limit) : Number(req.query.from);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(from) || from < 0) {
+            res.status(400).send('use ?from=<block index>&limit=<1..100>');
+            return;
+        }
+        res.send(chain.slice(from, from + limit));
+    });
 
     router.get('/block/:hash', (req, res) => {
         const block = _.find(getBlockchain(), {'hash' : req.params.hash});
@@ -211,6 +236,7 @@ const adminRoutes = (): express.Router => {
 const startHttpServer = (name: string, port: number, host: string, bodyLimit: number, routers: express.Router[],
                          rateLimit?: {capacity: number, perSecond: number}) => {
     const app = express();
+    app.locals.name = name;
     if (rateLimit) {
         // Every request costs something (POST /transaction costs signature checks); loopback clients are exempt.
         const buckets = new Map<string, () => boolean>();
