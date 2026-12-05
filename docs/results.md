@@ -57,7 +57,8 @@ Outputs shrink slightly: the address is 64 hex characters instead of a 130-hex p
 |---|---|---|
 | `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **6 inputs** (65,472 B). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
 | `MAX_BLOCK_BYTES` (`blockchain.ts`) | 1 MiB | 94 typical txs, ~1.1 s to validate on a laptop: safely under the 10 s block interval. |
-| `MAX_P2P_MESSAGE_BYTES` (`p2p.ts`, ws `maxPayload`) | 16 MiB | Must fit one full block or a full tx pool. Naivecoin syncs the **whole chain in one message**, so a fresh node can only sync chains whose JSON is under 16 MiB. A real chain syncs block ranges. |
+| `MAX_P2P_MESSAGE_BYTES` (`p2p.ts`, ws `maxPayload`) | 16 MiB | Hard cap on any incoming message; bigger ones close the connection (code 1009). |
+| `MAX_BATCH_BYTES` (`p2p.ts`) | 4 MiB | Payload budget of one `RESPONSE_BLOCKS` or `RESPONSE_TRANSACTION_POOL`: above `MAX_BLOCK_BYTES` (a batch always carries a whole block), well under the message cap (room for JSON escaping). The chain syncs in batches, so its size is unbounded. |
 
 Larger values make DoS cheaper; smaller values make the 6-input ceiling hurt. A binary encoding instead of hex
 JSON would halve every size here. It's an obvious next step, but out of scope.
@@ -95,9 +96,41 @@ a test that failed before the fix:
 
 The block hash is no longer identical to upstream's output, by design. The tx id rule is still unchanged.
 
-**Still open (a limitation, not a validation bug):** naivecoin sends the whole chain in one WebSocket message,
-so a fresh node can only sync chains whose JSON is under `MAX_P2P_MESSAGE_BYTES` (16 MiB). Fixing that means a
-paginated sync protocol, which is new architecture and out of scope.
+Upstream also synced the **whole chain in one WebSocket message**, so once the chain's JSON passed 16 MiB
+(~17 full hybrid blocks) no new node could join and forks could not be resolved. That's replaced by paginated
+sync (issue #1), described next.
+
+## P2P chain sync (paginated)
+
+| Message | Data | Purpose |
+|---|---|---|
+| `QUERY_LATEST` (0) | — | Ask for the peer's tip |
+| `RESPONSE_BLOCKCHAIN` (2) | `[latestBlock]` | Announce a tip (exactly one block) |
+| `QUERY_BLOCKS` (5) | `{"from": n}` | Ask for blocks from index `n` |
+| `RESPONSE_BLOCKS` (6) | `[block n, n+1, …]` | As many blocks as fit in `MAX_BATCH_BYTES`, at least one |
+| `QUERY_TRANSACTION_POOL` (3) / `RESPONSE_TRANSACTION_POOL` (4) | — / `Transaction[]` | Pool gossip, capped at `MAX_BATCH_BYTES` |
+
+Type 1 (`QUERY_ALL`, whole chain) is gone, and receivers drop it as unknown.
+
+When a peer announces a tip that doesn't extend ours, the node downloads that peer's chain batch by batch,
+starting at genesis:
+
+1. Each block is checked **as it arrives** against the downloaded prefix: contiguous index, linked
+   `previousHash`, size, timestamp, hash matches contents, PoW meets the difficulty the prefix requires. These
+   checks are cheap. They stop a peer from streaming endless junk: every block costs real work, and timestamps
+   can't run ahead of the clock.
+2. When the download reaches the announced height, `replaceChain` runs the full validation (genesis, every
+   transaction and UTXO) and keeps the chain only if it is heavier than ours.
+3. An invalid block aborts the sync with that peer. Unsolicited, stale or out-of-order batches are ignored. A new
+   announcement from the peer resumes a stalled download by re-requesting the next batch.
+
+Measured (`test/integration/sync.test.ts`): a fresh node syncs a 53-block, 18.2 MB chain (over the 16 MiB message
+cap) in 5 batches. With batches large enough to hold the whole chain (the old behavior), the same test fails
+with the connection closed.
+
+Trade-offs, kept for simplicity: sync always restarts from genesis (no fork-point search), so resolving a fork
+near the tip re-downloads the whole chain. Downloads run one batch at a time per peer, and the downloaded chain
+is held in memory, like the node's own chain.
 
 ## Library status
 
