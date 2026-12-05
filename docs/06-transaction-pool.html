@@ -115,6 +115,29 @@ every chain replacement) the pool drops any transaction whose inputs are no long
     transactionPool = _.without(transactionPool, ...invalidTxs);
 };</code></pre>
 
+<h3 id="after-a-chain-switch">After a chain switch</h3>
+<p>
+Cleaning up after a block covers the common case. A chain switch adds a second one: when a node moves to a heavier
+fork, the blocks it abandons may hold payments the new chain doesn't. Upstream simply forgot them, so a payment mined
+on the losing side of a race vanished, and its sender saw the coins come back as if it had never been sent. Naivecoin-PQ
+offers every non-coinbase transaction from the abandoned blocks to the pool again. Those the new chain already contains,
+or that now conflict with it, fail validation and are dropped. The rest wait for the next block:
+</p>
+<pre><code>const returnToPool = (abandoned: Block[]): void =&gt; {
+    for (const tx of abandoned.flatMap((block) =&gt; block.data.slice(1))) { // slice(1): not the coinbase
+        try {
+            addToTransactionPool(tx, getUnspentTxOuts());
+        } catch (e) {
+            // already in the new chain, spent differently there, or no longer fits the pool
+        }
+    }
+    // ... and gossip the pool if anything came back
+};</code></pre>
+<p>
+<code>test/integration/fork.test.ts</code> puts a payment in a block that a heavier fork then replaces. It checks
+that the payment is back in the pool after the switch and that the next block confirms it.
+</p>
+
 <h2>Size limits</h2>
 <p>
 A Naivecoin transaction was a few hundred bytes. A hybrid one is tens of kilobytes, and without a limit a peer can
