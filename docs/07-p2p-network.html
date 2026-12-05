@@ -169,9 +169,11 @@ Bootstrap peers are retried forever; addresses learned from others are forgotten
 };</code></pre>
 <p>
 Limits keep it cheap to run: at most 8 outbound and 32 inbound connections, and an address book of 256 entries, so a
-peer sending endless address lists can't grow memory. A node never dials an address it already has a connection to,
-whichever side opened it, and an address that turns out to be itself (the handshake's node id) is never dialled
-again. <code>test/integration/discovery.test.ts</code> starts A, then B and C with only A as bootstrap peer. It checks
+peer sending endless address lists can't grow memory. A node keeps <strong>one connection per peer node</strong>,
+recognised by the handshake's node id rather than by address. The first version of this code matched addresses
+only, and the network test caught a duplicate. B had dialled A without announcing an address, C told A where B could
+be reached, and A dialled B a second time. Now the second connection is closed and its address attached to the
+first. An address that turns out to be the node itself is never dialled again. <code>test/integration/discovery.test.ts</code> starts A, then B and C with only A as bootstrap peer. It checks
 that C finds B through A, that both redial A after it restarts, and that C, restarted without <code>PEERS</code>,
 reconnects from its address book.
 </p>

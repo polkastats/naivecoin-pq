@@ -65,6 +65,7 @@ const selfUrls = new Set<string>();             // URLs that turned out to be th
 const outbound = new Map<string, WebSocket>();  // URL -> connection we opened (or are opening)
 const dialFailures = new Map<string, number>();
 const peerUrls = new Map<WebSocket, string>();  // a connection's dialable URL: dialled, or announced in HELLO
+const peerNodeIds = new Map<WebSocket, string>(); // a handshaken connection's node id: one connection per node
 const inbound = new Set<WebSocket>();
 
 const isValidPeerUrl = (url: unknown): url is string =>
@@ -105,7 +106,7 @@ const dial = (url: string): void => {
 };
 
 const scheduleRedial = (url: string, wasReady: boolean): void => {
-    if (selfUrls.has(url) || (!knownPeers.has(url) && !bootstrapPeers.includes(url))) {
+    if (selfUrls.has(url) || connectedTo(url) || (!knownPeers.has(url) && !bootstrapPeers.includes(url))) {
         return;
     }
     const failures = wasReady ? 0 : (dialFailures.get(url) ?? 0) + 1;
@@ -230,6 +231,18 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
         ws.close();
         return;
     }
+    // Already connected to this node (it dialled us, or we know it under another address): keep the existing
+    // connection, attach this address to it so nobody redials it, and close the new one.
+    const existing = [...peerNodeIds].find(([, id]) => id === hello.nodeId)?.[0];
+    if (existing !== undefined) {
+        console.log('already connected to node %s: closing the duplicate connection', hello.nodeId.slice(0, 8));
+        if (peerUrls.has(ws) && !peerUrls.has(existing)) {
+            peerUrls.set(existing, peerUrls.get(ws));
+        }
+        ws.close();
+        return;
+    }
+    peerNodeIds.set(ws, hello.nodeId);
     ready.add(ws);
     if (hello.url !== undefined) {
         if (!peerUrls.has(ws)) {
@@ -428,6 +441,7 @@ const initErrorHandler = (ws: WebSocket) => {
         console.log('connection failed to peer: ' + myWs.url);
         syncs.delete(myWs);
         ready.delete(myWs);
+        peerNodeIds.delete(myWs);
         if (!outbound.has(peerUrls.get(myWs))) {
             peerUrls.delete(myWs);               // inbound; outbound connections clean up in dial()
         }
