@@ -3,8 +3,8 @@ import _ from 'lodash';
 import {fileURLToPath} from 'node:url';
 import {
     Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance, getColdBalance,
-    getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, MAX_BLOCK_BYTES,
-    sendTransaction
+    getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, loadStoredChain,
+    MAX_BLOCK_BYTES, sendTransaction
 } from './blockchain.js';
 import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {isValidAddress, UnspentTxOut} from './transaction.js';
@@ -184,6 +184,7 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
     });
 };
 
+loadStoredChain();
 initHttpServer(httpPort, httpHost);
 initP2PServer(p2pPort);
 initWallet();

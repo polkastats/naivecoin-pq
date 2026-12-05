@@ -6,6 +6,7 @@ import {
     getCoinbaseTransaction, isValidAddress, processTransactions, Transaction, UnspentTxOut
 } from './transaction.js';
 import {addToTransactionPool, getTransactionPool, updateTransactionPool} from './transactionPool.js';
+import {appendBlock, blocksFile, loadBlocks, saveChain, setAsideBlocks} from './storage.js';
 import {hexToBinary, takeWithinBudget} from './util.js';
 import {
     createTransaction, findUnspentTxOuts, getAddressFromWallet, getBalance, getColdAddressFromWallet, getSeedFromWallet,
@@ -323,6 +324,7 @@ const addBlockToChain = (newBlock: Block): boolean => {
             return false;
         } else {
             blockchain.push(newBlock);
+            appendBlock(newBlock);
             setUnspentTxOuts(retVal);
             updateTransactionPool(unspentTxOuts);
             return true;
@@ -338,12 +340,33 @@ const replaceChain = (newBlocks: Block[]) => {
         getAccumulatedDifficulty(newBlocks) > getAccumulatedDifficulty(getBlockchain())) {
         console.log('Received blockchain is valid. Replacing current blockchain with received blockchain');
         blockchain = newBlocks;
+        saveChain(newBlocks);
         setUnspentTxOuts(aUnspentTxOuts);
         updateTransactionPool(unspentTxOuts);
         broadcastLatest();
     } else {
         console.log('Received blockchain invalid');
     }
+};
+
+// On start: resume from the stored chain. It is validated like a chain from a peer, so a damaged or tampered file
+// can't smuggle anything in; an invalid one is set aside and the node starts again from genesis.
+const loadStoredChain = (): void => {
+    const stored = loadBlocks();
+    if (stored === null) {
+        saveChain(blockchain);
+        return;
+    }
+    const storedUnspentTxOuts = stored.length > 0 ? isValidChain(stored as Block[]) : null;
+    if (storedUnspentTxOuts === null) {
+        console.log('stored chain is invalid, moved to %s: starting from genesis', setAsideBlocks());
+        saveChain(blockchain);
+        return;
+    }
+    blockchain = stored as Block[];
+    setUnspentTxOuts(storedUnspentTxOuts);
+    saveChain(blockchain); // rewrite cleanly: a dropped torn line must not stay in front of the next append
+    console.log('loaded %d blocks from %s', blockchain.length, blocksFile);
 };
 
 const handleReceivedTransaction = (transaction: Transaction) => {
@@ -354,6 +377,6 @@ export {
     Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
-    getAccountBalance, getColdBalance, isValidBlockStructure, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
+    getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };
