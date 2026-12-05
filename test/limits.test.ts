@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
 import { Block, calculateHash, getLatestBlock, isValidNewBlock, MAX_BLOCK_BYTES } from '../src/blockchain.js';
 import {
-    getAddressFromSeed, getCoinbaseTransaction, getTxSize, MAX_TX_BYTES, processTransactions, Transaction,
+    getAddressFromSeed, getCoinbaseTransaction, getTransactionId, getTxSize, MAX_TX_BYTES, processTransactions, Transaction,
     UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
@@ -51,4 +51,10 @@ test('malformed blocks are rejected without throwing', () => {
         assert.doesNotThrow(() => isValidNewBlock(b as any, getLatestBlock()));
         assert.equal(isValidNewBlock(b as any, getLatestBlock()), false);
     }
+});
+
+test('the pool refuses input-less txs', () => {
+    const empty = { txIns: [], txOuts: [] } as unknown as Transaction;
+    empty.id = getTransactionId(empty);
+    assert.throws(() => addToTransactionPool(empty, utxos));
 });

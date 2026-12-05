@@ -146,3 +146,9 @@ test('zero and non-finite amounts are rejected; a re-signed honest split is acce
     assert.equal(validateTransaction(resigned([{ address: addrB, amount: Infinity }]), utxos), false);
     assert.equal(validateTransaction(resigned([{ address: addrA, amount: 25 }, { address: addrB, amount: 25 }]), utxos), true);
 });
+
+test('a non-coinbase tx without inputs is rejected (free pool spam otherwise)', () => {
+    const empty = { txIns: [], txOuts: [] } as unknown as Transaction;
+    empty.id = getTransactionId(empty);
+    assert.equal(validateTransaction(empty, utxos), false);
+});

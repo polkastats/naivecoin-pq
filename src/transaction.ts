@@ -317,6 +317,11 @@ const isValidTransactionStructure = (transaction: Transaction) => {
         console.log('invalid txIns type in transaction');
         return false;
     }
+    if (transaction.txIns.length === 0) {
+        // only the coinbase (validated separately) may create coins without spending any
+        console.log('transaction has no inputs');
+        return false;
+    }
     if (!transaction.txIns
             .map(isValidTxInStructure)
             .reduce((a, b) => (a && b), true)) {
