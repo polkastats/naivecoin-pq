@@ -178,6 +178,43 @@ that C finds B through A, that both redial A after it restarts, and that C, rest
 reconnects from its address book.
 </p>
 
+<h3 id="limits-on-misbehaving-peers">Limits on misbehaving peers</h3>
+<p>
+Size limits and shape checks make each bad message harmless; a public node also has to stop a peer from sending
+<em>many</em> of them. Every connection gets a message rate limit (100 at once, refilled at 20 per second) and collects
+points for invalid data:
+</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Behaviour</th><th class="num">Points</th></tr></thead>
+<tbody>
+<tr><td>A message over the rate limit (dropped)</td><td class="num">1</td></tr>
+<tr><td>A malformed message, or a malformed payload (blocks, block query, peer list, pool)</td><td class="num">10</td></tr>
+<tr><td>An announced block with an invalid structure</td><td class="num">10</td></tr>
+<tr><td>A sync answer that doesn't start right after a block we hold</td><td class="num">20</td></tr>
+<tr><td>An invalid block during sync (hash, proof of work, links, difficulty, timestamp)</td><td class="num">50</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+At 100 points the peer is disconnected and its IP banned for <code>BAN_SECONDS</code> (default an hour). At most 4
+inbound connections may come from one IP. Loopback peers, this machine, are disconnected but never banned or capped:
+a local attacker is outside the threat model, and on a test machine every honest node connects from localhost too.
+</p>
+<p>
+Transactions earn <strong>no points</strong>, on purpose. An honest peer that relays its pool right after a block sends
+transactions that are now double spends for us, and banning it for that would split the network. What a peer can
+abuse with transactions is our CPU, since every one costs signature checks. So each connection gets a verification budget
+instead: 500 transactions at once, refilled at 50 per second, with the rest skipped and offered again by later gossip.
+The pool also recognises transactions it already holds before verifying anything
+(<a href="06-transaction-pool.html#gossiping-the-pool">Chapter 6</a>).
+</p>
+<p>
+<code>test/integration/misbehaviour.test.ts</code> connects through the machine's LAN address, so the node sees a
+non-loopback IP. It checks that a flooding peer and a peer serving forged blocks are banned and then let back in once
+the ban expires, that a fifth connection from one IP is refused, and that loopback junk only costs a disconnect.
+</p>
+
 <h2>Announcing blocks</h2>
 <p>
 A node that mines or accepts a block broadcasts it as a one-block <code>RESPONSE_BLOCKCHAIN</code>. A receiving node

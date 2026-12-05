@@ -22,7 +22,7 @@ Goal: transaction authorization that survives **both** a quantum attacker (Shor 
 | ML-DSA (lattices) | Believed secure, but young | A classical lattice break | Hybrid with ECDSA; for coins that rarely move, **cold addresses** (version `02`, SLH-DSA-SHA2-128s) rest on SHA-256 alone |
 | SHA-256 (tx id, block hash, PoW) | Grover leaves ~128-bit preimage security | Fine | Keep |
 | PoW | Grover speedup is theoretical (huge circuit depth) | 51% attacks | Keep (out of scope) |
-| P2P transport | Data is public, no confidentiality needed | **DoS via oversized / malformed messages** (txs are ~25× bigger now) | `maxPayload`, `MAX_TX_BYTES`, `MAX_BLOCK_BYTES`, safe JSON parsing; chain sync in batches (`MAX_BATCH_BYTES`) with per-block PoW checks while downloading |
+| P2P transport | Data is public, no confidentiality needed | **DoS via oversized / malformed / too many messages** (txs are ~25× bigger now) | `maxPayload`, `MAX_TX_BYTES`, `MAX_BLOCK_BYTES`, safe JSON parsing; chain sync in batches (`MAX_BATCH_BYTES`) with per-block PoW checks while downloading; per-peer message rate limit, transaction verification budget, misbehaviour score with IP bans, 4 inbound connections per IP; per-client rate limit on the public HTTP API |
 | Amounts as JS floats | — | Rounding let a tx create coins (`50 + 3e-15 === 50`) | **Done**: amounts are positive safe integers in the smallest unit |
 
 ## Why hybrid, and why AND
