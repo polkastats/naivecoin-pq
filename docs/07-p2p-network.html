@@ -41,7 +41,7 @@ chapter covers the protocol, the defences, and the paginated sync that replaced 
 <li>The message types and how blocks are announced</li>
 <li>Handling hostile input: shape checks, size limits, no crashes</li>
 <li>Why "send me the whole chain" stopped working</li>
-<li>Paginated sync, and the per-block checks that keep it safe</li>
+<li>Paginated sync, starting at the fork point, and the per-block checks that keep it safe</li>
 </ul>
 <ul class="files">
 <li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/p2p.ts">src/p2p.ts</a></li>
@@ -60,8 +60,8 @@ chapter covers the protocol, the defences, and the paginated sync that replaced 
 <tr><td>2</td><td><code>RESPONSE_BLOCKCHAIN</code></td><td><code>[latestBlock]</code></td><td>Announce a tip: exactly one block</td></tr>
 <tr><td>3</td><td><code>QUERY_TRANSACTION_POOL</code></td><td>—</td><td>Ask for the peer's pool</td></tr>
 <tr><td>4</td><td><code>RESPONSE_TRANSACTION_POOL</code></td><td><code>Transaction[]</code></td><td>Pool gossip, up to 4&nbsp;MiB</td></tr>
-<tr><td>5</td><td><code>QUERY_BLOCKS</code></td><td><code>{"from": n}</code></td><td>Ask for blocks starting at index <em>n</em></td></tr>
-<tr><td>6</td><td><code>RESPONSE_BLOCKS</code></td><td><code>[block n, n+1, …]</code></td><td>As many blocks as fit in 4&nbsp;MiB, at least one</td></tr>
+<tr><td>5</td><td><code>QUERY_BLOCKS</code></td><td><code>{"from": n}</code> or <code>{"locator": […]}</code></td><td>Ask for blocks starting at index <em>n</em>, or right after the last block we have in common</td></tr>
+<tr><td>6</td><td><code>RESPONSE_BLOCKS</code></td><td><code>[block n, n+1, …]</code></td><td>As many blocks as fit in 4&nbsp;MiB, at least one; empty if there's nothing to send</td></tr>
 </tbody>
 </table>
 </div>
@@ -179,9 +179,9 @@ batch until it reaches the height the peer announced:
     <text x="380" y="105" text-anchor="middle" class="mono">RESPONSE_BLOCKCHAIN [block 52]</text>
     <text x="150" y="134" class="muted" font-size="11">doesn't extend my tip → start sync, target 52</text>
     <line x1="140" y1="158" x2="616" y2="158" class="line" stroke="var(--accent)" marker-end="url(#arr7)"/>
-    <text x="380" y="151" text-anchor="middle" class="mono">QUERY_BLOCKS {from: 0}</text>
+    <text x="380" y="151" text-anchor="middle" class="mono">QUERY_BLOCKS {locator: [block 0]}</text>
     <line x1="620" y1="190" x2="144" y2="190" class="line-pq" marker-end="url(#arr7b)"/>
-    <text x="380" y="183" text-anchor="middle" class="mono">RESPONSE_BLOCKS [0 … 37]  (≤ 4 MiB)</text>
+    <text x="380" y="183" text-anchor="middle" class="mono">RESPONSE_BLOCKS [1 … 37]  (≤ 4 MiB)</text>
     <text x="150" y="212" class="muted" font-size="11">check each block on arrival: links, hash, PoW, difficulty</text>
     <line x1="140" y1="236" x2="616" y2="236" class="line" stroke="var(--accent)" marker-end="url(#arr7)"/>
     <text x="380" y="229" text-anchor="middle" class="mono">QUERY_BLOCKS {from: 38}</text>
@@ -223,20 +223,21 @@ const responseBlocksMsg = (from: number): Message =&gt; ({
 });</code></pre>
 <p>The requester tracks one download per peer:</p>
 <pre><code>interface ChainSync {
-    target: number;   // the peer's announced latest index
-    blocks: Block[];  // downloaded so far, each checked against the previous one
-}
+    target: number;         // the peer's announced latest index
+    blocks: Block[] | null; // our chain up to the fork point, then the peer's blocks, each checked against
+}                           // the previous one; null until the first batch tells us the fork point
 const syncs = new Map&lt;WebSocket, ChainSync&gt;();
 
 const requestChain = (ws: WebSocket, peerLatestIndex: number) =&gt; {
     let sync = syncs.get(ws);
     if (sync === undefined) {
-        sync = {target: peerLatestIndex, blocks: []};
+        sync = {target: peerLatestIndex, blocks: null};
         syncs.set(ws, sync);
     } else {
         sync.target = Math.max(sync.target, peerLatestIndex);
     }
-    write(ws, queryBlocksMsg(sync.blocks.length));   // resuming re-asks for the same batch
+    // first a locator, then {from}; resuming re-asks for the same batch
+    write(ws, sync.blocks === null ? queryLocatorMsg() : queryBlocksMsg(sync.blocks.length));
 };
 
 const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
@@ -245,8 +246,16 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
         return;                                   // unsolicited: ignore
     }
     if (receivedBlocks.length === 0) {
-        syncs.delete(ws);                         // peer has nothing more: abort
+        syncs.delete(ws);                         // peer has nothing for us: abort
         return;
+    }
+    if (sync.blocks === null) {                   // answer to the locator: starts right after the fork point
+        const first = receivedBlocks[0], chain = getBlockchain();
+        if (first == null || !Number.isSafeInteger(first.index) || first.index &lt; 1 || first.index &gt; chain.length) {
+            syncs.delete(ws);                     // not right after a block we hold: abort
+            return;
+        }
+        sync.blocks = chain.slice(0, first.index); // our own, already validated, prefix
     }
     if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
         return;                                   // stale or out of order: ignore
@@ -266,6 +275,52 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
     }
 };</code></pre>
 
+<h3>Starting at the fork point</h3>
+<p>
+A node that already has most of the chain shouldn't download it again. When a peer announces a tip that doesn't
+simply extend ours, the two chains share some prefix and differ after a <em>fork point</em>. The first
+<code>QUERY_BLOCKS</code> therefore carries a <strong>block locator</strong>: a list of our own blocks, from the tip
+backwards.
+</p>
+<pre><code>// Our blocks from the tip backwards: the last 10 one by one, then exponentially sparser, always ending at
+// genesis. About 10 + log2(height) entries; a fork within the last 10 blocks is found exactly.
+const blockLocator = (chain: Block[]): LocatorEntry[] =&gt; {
+    const locator: LocatorEntry[] = [];
+    let step = 1;
+    for (let i = chain.length - 1; i &gt; 0; i -= step) {
+        locator.push({index: i, hash: chain[i].hash});
+        if (locator.length &gt;= 10) {
+            step *= 2;
+        }
+    }
+    locator.push({index: 0, hash: chain[0].hash});
+    return locator;
+};</code></pre>
+<p>
+With the tip at block 12, the locator lists blocks 12, 11, … 3, then 1 and 0. A million-block chain needs about 30
+entries. The peer walks the list and answers from just after the first entry it also holds. That's the fork point,
+or a block slightly before it when the fork is deep and the list is sparse there. If nothing matches (a different
+genesis), it answers an empty list:
+</p>
+<pre><code>for (const entry of query.locator) {
+    if (entry != null &amp;&amp; Number.isSafeInteger(entry.index) &amp;&amp; entry.index &gt;= 0
+            &amp;&amp; chain[entry.index] !== undefined &amp;&amp; chain[entry.index].hash === entry.hash) {
+        return entry.index + 1;      // start the answer right after the fork point
+    }
+}
+return chain.length;                 // nothing in common: nothing to send</code></pre>
+<p>
+Back on our side, the first block of the answer must sit right after a block we hold. Our own chain up to there,
+already fully validated, becomes the download's prefix; that the first block really links to it is checked like
+every other block, below. A fresh node's locator is just genesis, so it downloads everything, as before. The idea, and
+the dense-then-exponential spacing, come from Bitcoin's <code>getheaders</code> locators. We send indexes along with
+the hashes so the peer can look each one up directly.
+</p>
+<p>
+<code>test/integration/fork.test.ts</code> checks it: a peer serves a fork two blocks below the node's tip, and the node
+asks once, with a locator, downloads only the blocks after block 10, and switches to the heavier fork.
+</p>
+
 <h3>Check every block as it arrives</h3>
 <p>
 Pagination removes the size cap, and that creates a new risk. The old single message was at least bounded at
@@ -276,9 +331,6 @@ junk forever, filling the syncing node's memory.
 <pre><code>const extendsSync = (sync: ChainSync, block: Block): boolean =&gt; {
     if (!isValidBlockStructure(block) || block.index !== sync.blocks.length) {
         return false;
-    }
-    if (block.index === 0) {
-        return block.hash === getBlockchain()[0].hash; // same genesis (fully compared in replaceChain)
     }
     return isValidNewBlock(block, sync.blocks[sync.blocks.length - 1]) &amp;&amp; hasRequiredDifficulty(block, sync.blocks);
 };</code></pre>
@@ -297,7 +349,7 @@ after 17. Expect this kind of second-order change in any migration.
 
 <h3>Trade-offs we accepted</h3>
 <ul>
-<li><strong>Always from genesis.</strong> There's no search for the fork point, so resolving a fork near the tip re-downloads the whole chain. A fork-point search (compare hashes at decreasing heights) is the obvious next step.</li>
+<li><strong>Re-validation from genesis.</strong> The download starts at the fork point, but <code>replaceChain</code> still re-validates the whole candidate chain, every signature included. Validating only the new blocks would need the UTXO set as it was at the fork point, which means keeping undo data for every block. That's real complexity, and only CPU is saved.</li>
 <li><strong>One batch in flight per peer</strong>, and one peer per sync. Downloading from several peers at once is faster and harder.</li>
 <li><strong>In memory.</strong> The downloaded chain is held in memory until it's validated, like the node's own chain.</li>
 </ul>
@@ -309,13 +361,14 @@ after 17. Expect this kind of second-order change in any migration.
 <li>It mines full 1&nbsp;MiB blocks of hybrid-signed payments to B's address until the chain passes 17&nbsp;MiB.</li>
 <li>A fresh node B connects. The test waits until B's balance equals the number of payments, then compares tips.</li>
 </ol>
-<pre><code data-lang="text"># chain: 53 blocks, 18210651 bytes, synced by B in 5 batches
+<pre><code data-lang="text"># chain: 53 blocks, 18217353 bytes, synced by B in 5 batches
 ok 5 - a fresh node syncs a chain larger than MAX_P2P_MESSAGE_BYTES</code></pre>
 <p>
 We checked the test against the old behaviour too: with a batch budget large enough to send the whole chain in one
 message, B's connection is closed and it never syncs. A second test plays the lying peer. It announces block 1000, then
-answers <code>QUERY_BLOCKS</code> with genesis plus a forged block. The node aborts the sync, keeps its chain, and
-ignores everything that peer sends afterwards.
+answers the locator with a batch that starts beyond the node's chain, then with a block that doesn't link to the
+claimed fork point, then with a forged block. Each time the node aborts the sync and keeps its chain, and it ignores
+batches nobody asked for.
 </p>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>

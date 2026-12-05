@@ -23,8 +23,8 @@ enum MessageType {
     RESPONSE_BLOCKCHAIN = 2,        // data: [latestBlock] (an announcement)
     QUERY_TRANSACTION_POOL = 3,     // -> RESPONSE_TRANSACTION_POOL
     RESPONSE_TRANSACTION_POOL = 4,  // data: Transaction[] (up to MAX_BATCH_BYTES)
-    QUERY_BLOCKS = 5,               // data: {"from": blockIndex} -> RESPONSE_BLOCKS
-    RESPONSE_BLOCKS = 6,            // data: Block[] starting at "from" (up to MAX_BATCH_BYTES, >= 1 block)
+    QUERY_BLOCKS = 5,               // data: {"from": blockIndex} or {"locator": LocatorEntry[]} -> RESPONSE_BLOCKS
+    RESPONSE_BLOCKS = 6,            // data: Block[] from "from", or from just after the fork point (up to MAX_BATCH_BYTES)
 }
 
 class Message {
@@ -32,12 +32,20 @@ class Message {
     public data: any;
 }
 
-// A download of a peer's chain in progress: blocks [0 .. n) received so far, each one already checked
-// against the previous (links, hash, PoW, difficulty); full tx validation runs in replaceChain at the end.
+// A download of a peer's chain in progress. blocks = our own chain up to the fork point, then the peer's blocks
+// received so far, each one checked against the previous (links, hash, PoW, difficulty); full tx validation
+// runs in replaceChain at the end. null until the first batch tells us where the fork point is.
 interface ChainSync {
     target: number;   // the peer's announced latest index
-    blocks: Block[];
+    blocks: Block[] | null;
 }
+
+// One of our blocks, so a peer can find the last block we have in common (the fork point).
+interface LocatorEntry {
+    index: number;
+    hash: string;
+}
+const MAX_LOCATOR_ENTRIES = 128;
 const syncs = new Map<WebSocket, ChainSync>();
 
 const initP2PServer = (p2pPort: number) => {
@@ -102,12 +110,12 @@ const initMessageHandler = (ws: WebSocket) => {
                     break;
                 }
                 case MessageType.QUERY_BLOCKS: {
-                    const query = JSONToObject<{from: number}>(message.data);
-                    if (query == null || !Number.isSafeInteger(query.from) || query.from < 0) {
+                    const from = startOfBlocksQuery(JSONToObject(message.data));
+                    if (from === null) {
                         console.log('invalid QUERY_BLOCKS: %s', String(message.data).slice(0, 200));
                         break;
                     }
-                    write(ws, responseBlocksMsg(query.from));
+                    write(ws, responseBlocksMsg(from));
                     break;
                 }
                 case MessageType.RESPONSE_BLOCKS: {
@@ -165,6 +173,48 @@ const queryBlocksMsg = (from: number): Message => ({
     'data': JSON.stringify({from})
 });
 
+// Our blocks from the tip backwards: the last 10 one by one, then exponentially sparser, always ending at
+// genesis. About 10 + log2(height) entries; a fork within the last 10 blocks is found exactly.
+const blockLocator = (chain: Block[]): LocatorEntry[] => {
+    const locator: LocatorEntry[] = [];
+    let step = 1;
+    for (let i = chain.length - 1; i > 0; i -= step) {
+        locator.push({index: i, hash: chain[i].hash});
+        if (locator.length >= 10) {
+            step *= 2;
+        }
+    }
+    locator.push({index: 0, hash: chain[0].hash});
+    return locator;
+};
+
+const queryLocatorMsg = (): Message => ({
+    'type': MessageType.QUERY_BLOCKS,
+    'data': JSON.stringify({locator: blockLocator(getBlockchain())})
+});
+
+// Where the answer to a QUERY_BLOCKS starts; null if the query is malformed. For a locator: right after the first
+// entry that is also in our chain (the fork point), or past our tip (nothing to send) if no entry is.
+const startOfBlocksQuery = (query: any): number | null => {
+    if (query == null || typeof query !== 'object') {
+        return null;
+    }
+    if (Number.isSafeInteger(query.from) && query.from >= 0) {
+        return query.from;
+    }
+    if (!Array.isArray(query.locator) || query.locator.length > MAX_LOCATOR_ENTRIES) {
+        return null;
+    }
+    const chain = getBlockchain();
+    for (const entry of query.locator) {
+        if (entry != null && Number.isSafeInteger(entry.index) && entry.index >= 0
+                && chain[entry.index] !== undefined && chain[entry.index].hash === entry.hash) {
+            return entry.index + 1;
+        }
+    }
+    return chain.length;
+};
+
 const responseBlocksMsg = (from: number): Message => ({
     'type': MessageType.RESPONSE_BLOCKS,
     'data': JSON.stringify(takeWithinBudget(getBlockchain().slice(from), MAX_BATCH_BYTES))
@@ -220,18 +270,19 @@ const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
     }
 };
 
-// Start (or resume) downloading the peer's chain from the first block we don't have from it yet.
+// Start (or resume) downloading the peer's chain. The first request carries a locator, so the peer answers from
+// just after our last block in common; later requests continue from the first block we don't have yet.
 // Resuming re-asks for the same batch, so a lost or stalled response heals on the next announcement.
 const requestChain = (ws: WebSocket, peerLatestIndex: number) => {
     let sync = syncs.get(ws);
     if (sync === undefined) {
-        sync = {target: peerLatestIndex, blocks: []};
+        sync = {target: peerLatestIndex, blocks: null};
         syncs.set(ws, sync);
         console.log('syncing chain from peer up to block %d', peerLatestIndex);
     } else {
         sync.target = Math.max(sync.target, peerLatestIndex);
     }
-    write(ws, queryBlocksMsg(sync.blocks.length));
+    write(ws, sync.blocks === null ? queryLocatorMsg() : queryBlocksMsg(sync.blocks.length));
 };
 
 // Cheap per-block checks while downloading, so a peer can't feed us endless junk: the block must
@@ -239,9 +290,6 @@ const requestChain = (ws: WebSocket, peerLatestIndex: number) => {
 const extendsSync = (sync: ChainSync, block: Block): boolean => {
     if (!isValidBlockStructure(block) || block.index !== sync.blocks.length) {
         return false;
-    }
-    if (block.index === 0) {
-        return block.hash === getBlockchain()[0].hash; // same genesis (fully compared in replaceChain)
     }
     return isValidNewBlock(block, sync.blocks[sync.blocks.length - 1]) && hasRequiredDifficulty(block, sync.blocks);
 };
@@ -253,9 +301,22 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         return;
     }
     if (receivedBlocks.length === 0) {
-        console.log('peer has no blocks from %d: sync aborted', sync.blocks.length);
+        console.log('peer has no blocks for us: sync aborted');
         syncs.delete(ws);
         return;
+    }
+    if (sync.blocks === null) {
+        // The answer to our locator starts right after the fork point, which must be a block we hold. Our own
+        // chain up to there (already fully validated) becomes the prefix; only the blocks after it are downloaded.
+        // That the first block really links to the prefix is checked below, like every other block (extendsSync).
+        const first = receivedBlocks[0], chain = getBlockchain();
+        if (first == null || !Number.isSafeInteger(first.index) || first.index < 1 || first.index > chain.length) {
+            console.log('RESPONSE_BLOCKS does not start right after a block we hold: sync aborted');
+            syncs.delete(ws);
+            return;
+        }
+        sync.blocks = chain.slice(0, first.index);
+        console.log('fork point with peer at block %d: downloading from block %d', first.index - 1, first.index);
     }
     if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
         console.log('stale or out-of-order RESPONSE_BLOCKS ignored');

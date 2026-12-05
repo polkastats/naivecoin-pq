@@ -176,25 +176,39 @@ test('malformed and oversized WebSocket messages do not crash the node', async (
 
 test('a peer that announces a tall chain and then serves forged blocks cannot disturb the node', async () => {
     const chainBefore = await get(A, '/blocks');
-    const genesis = chainBefore[0];
+    const tip = chainBefore[chainBefore.length - 1];
     const ws = await rawPeer(A);
-    const queries: number[] = [];
+    const queries: any[] = [];
     ws.on('message', (raw) => {
         const m = JSON.parse(raw.toString());
-        if (m.type === 5) { queries.push(JSON.parse(m.data).from); }
+        if (m.type === 5) { queries.push(JSON.parse(m.data)); }
     });
-
     const fake = { index: 1000, hash: 'ab'.repeat(32), previousHash: 'cd'.repeat(32), timestamp: Math.round(Date.now() / 1000), data: [], difficulty: 0, nonce: 0 };
-    ws.send(JSON.stringify({ type: 2, data: JSON.stringify([fake]) }));        // "I'm at block 1000"
-    await waitFor('A asks the peer for blocks', async () => queries.includes(0));
+    const announce = () => ws.send(JSON.stringify({ type: 2, data: JSON.stringify([fake]) })); // "I'm at block 1000"
+    const serve = (blocks: unknown[]) => ws.send(JSON.stringify({ type: 6, data: JSON.stringify(blocks) }));
 
-    const forged = { ...fake, index: 1, previousHash: genesis.hash };          // hash does not match contents
-    ws.send(JSON.stringify({ type: 6, data: JSON.stringify([genesis, forged]) }));
-    await waitFor('sync aborted', async () => /invalid block 1 during sync: sync aborted/.test(A.log));
-    ws.send(JSON.stringify({ type: 6, data: JSON.stringify([genesis]) }));     // now unsolicited
+    // 1. The first batch must start right after a block A holds...
+    announce();
+    await waitFor('A asks with a locator', async () => queries.length === 1 && Array.isArray(queries[0].locator));
+    serve([{ ...fake, index: tip.index + 5 }]);
+    await waitFor('sync aborted', async () => /does not start right after a block we hold: sync aborted/.test(A.log));
+
+    // ...and link to it.
+    announce();
+    await waitFor('A asks again', async () => queries.length === 2);
+    serve([{ ...fake, index: tip.index }]); // claims the fork is at tip - 1, but previousHash is not that block's
+    await waitFor('sync aborted', async () => new RegExp(`invalid block ${tip.index} during sync: sync aborted`).test(A.log));
+
+    // 2. A block that links to A's tip but whose hash doesn't match its contents.
+    announce();
+    await waitFor('A asks a third time', async () => queries.length === 3);
+    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash };
+    serve([forged]);
+    await waitFor('sync aborted', async () => new RegExp(`invalid block ${forged.index} during sync: sync aborted`).test(A.log));
+    serve([forged]); // now unsolicited
     await waitFor('unsolicited response ignored', async () => /unsolicited RESPONSE_BLOCKS ignored/.test(A.log));
 
     assert.deepEqual(await get(A, '/blocks'), chainBefore);
-    assert.equal(queries.length, 1, 'no further requests to a peer whose sync was aborted');
+    assert.equal(queries.length, 3, 'no further requests to a peer whose sync was aborted');
     ws.close();
 });

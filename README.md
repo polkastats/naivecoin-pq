@@ -31,7 +31,8 @@ npm install
 npm start                      # HTTP on 3001, P2P on 6001
 npm test                       # unit tests
 npm run test:integration       # local nodes: mine, send, sync, reject tampered/oversized input,
-                               # mine a >4 MiB pool across blocks, and sync a >16 MiB chain
+                               # mine a >4 MiB pool across blocks, resolve a fork from the
+                               # fork point, and sync a >16 MiB chain
                                # in batches (slow: ~1-2 min)
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
