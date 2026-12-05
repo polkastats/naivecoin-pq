@@ -1,0 +1,148 @@
+// Integration: 3 real nodes (dist/main.js) on localhost. Run with `npm run test:integration`.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ChildProcess, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import WebSocket from 'ws';
+import _ from 'lodash';
+import { addressFromSeed, newSeed, signHybrid } from '../../src/crypto.js';
+import { Transaction, UnspentTxOut } from '../../src/transaction.js';
+import { createTransaction } from '../../src/wallet.js';
+
+interface TestNode { name: string; http: number; p2p: number; seed: string; address: string; proc?: ChildProcess; log: string; }
+
+const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-'));
+const nodes: TestNode[] = ['A', 'B', 'C'].map((name, i) => {
+    const seed = newSeed();
+    return { name, http: 3201 + i, p2p: 6201 + i, seed, address: addressFromSeed(seed), log: '' };
+});
+const [A, B, C] = nodes;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const url = (n: TestNode, path: string) => `http://localhost:${n.http}${path}`;
+const get = async (n: TestNode, path: string) => (await fetch(url(n, path))).json();
+const post = async (n: TestNode, path: string, body: unknown = {}) => {
+    const res = await fetch(url(n, path), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+};
+const waitFor = async (what: string, cond: () => Promise<boolean>, ms = 10000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+        try { if (await cond()) { return; } } catch { /* node not up yet */ }
+        await sleep(150);
+    }
+    throw Error('timeout waiting for ' + what);
+};
+const balanceOf = async (n: TestNode, address: string) =>
+    ((await get(n, `/address/${address}`)).unspentTxOuts as UnspentTxOut[]).reduce((s, u) => s + u.amount, 0);
+const height = async (n: TestNode) => (await get(n, '/blocks')).length;
+const alive = async (n: TestNode) => Array.isArray(await get(n, '/blocks'));
+
+// A raw peer we fully control (the "attacker").
+const rawPeer = async (n: TestNode): Promise<WebSocket> => {
+    const ws = new WebSocket(`ws://localhost:${n.p2p}`);
+    ws.on('error', () => { /* expected when the node closes us */ });
+    await new Promise((r) => ws.once('open', r));
+    return ws;
+};
+
+before(async () => {
+    for (const n of nodes) {
+        const seedFile = join(dir, `${n.name}.seed`);
+        writeFileSync(seedFile, n.seed);
+        n.proc = spawn(process.execPath, ['dist/main.js'], {
+            env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: seedFile },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        n.proc.stdout.on('data', (d) => { n.log += d; });
+        n.proc.stderr.on('data', (d) => { n.log += d; });
+    }
+    for (const n of nodes) { await waitFor(`${n.name} up`, () => alive(n)); }
+    // Topology: A <- B <- C
+    await post(B, '/addPeer', { peer: `ws://localhost:${A.p2p}` });
+    await post(C, '/addPeer', { peer: `ws://localhost:${B.p2p}` });
+    await waitFor('peers connected', async () => (await get(B, '/peers')).length === 2);
+});
+
+after(() => {
+    for (const n of nodes) { n.proc?.kill(); }
+    rmSync(dir, { recursive: true, force: true });
+});
+
+test('A mines, sends to B; after sync every node sees B\'s balance', async () => {
+    assert.equal((await get(A, '/address')).address, A.address);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    await waitFor('block 1 on C', async () => (await height(C)) === 2);
+
+    const send = await post(A, '/sendTransaction', { address: B.address, amount: 30 });
+    assert.equal(send.status, 200, JSON.stringify(send.body));
+    assert.equal(send.body.txIns[0].witness.pqSig.length, 3309 * 2);
+    await waitFor('tx in B pool', async () => (await get(B, '/transactionPool')).length === 1);
+
+    assert.equal((await post(B, '/mineBlock')).status, 200);
+    for (const n of nodes) {
+        await waitFor(`block 2 on ${n.name}`, async () => (await height(n)) === 3);
+        assert.equal(await balanceOf(n, B.address), 80, `B balance seen by ${n.name}`); // 50 coinbase + 30
+        assert.equal(await balanceOf(n, A.address), 20, `A balance seen by ${n.name}`);
+    }
+    assert.equal((await get(B, '/balance')).balance, 80);
+});
+
+test('tampered tx over P2P is rejected, the node survives, the honest tx is accepted', async () => {
+    const utxos: UnspentTxOut[] = await get(A, '/unspentTransactionOutputs');
+    const good: Transaction = createTransaction(C.address, 5, A.seed, utxos, []);
+    const other = signHybrid(A.seed, 'ee'.repeat(32)); // well-formed sigs by A over another message
+
+    const tampered: Transaction[] = [
+        _.merge(_.cloneDeep(good), { txIns: [{ witness: { pqSig: other.pqSig } }] }),           // ECDSA ok, ML-DSA bad
+        _.merge(_.cloneDeep(good), { txIns: [{ witness: { ecSig: other.ecSig } }] }),           // ML-DSA ok, ECDSA bad
+        _.merge(_.cloneDeep(good), { txIns: [{ witness: signHybrid(B.seed, good.id) }] }),      // keys != address
+        _.merge(_.cloneDeep(good), { txIns: [{ witness: { pqPub: good.txIns[0].witness.pqPub + '00' } }] }),
+    ];
+    const ws = await rawPeer(A);
+    for (const t of tampered) {
+        ws.send(JSON.stringify({ type: 4, data: JSON.stringify([t]) }));
+    }
+    await sleep(800);
+    assert.equal(await alive(A), true);
+    assert.equal((await get(A, '/transactionPool')).length, 0, 'no tampered tx in pool');
+    assert.match(A.log, /invalid txIn witness/);
+
+    ws.send(JSON.stringify({ type: 4, data: JSON.stringify([good]) }));
+    await waitFor('honest tx in A pool', async () => (await get(A, '/transactionPool')).length === 1);
+    await waitFor('honest tx gossiped to C', async () => (await get(C, '/transactionPool')).length === 1);
+    ws.close();
+});
+
+test('malformed and oversized WebSocket messages do not crash the node', async () => {
+    const ws = await rawPeer(A);
+    const junk = [
+        'not json', '{', '42', 'null', '[]', '{"type":99,"data":null}', '{"type":"2","data":"[]"}',
+        '{"type":2,"data":5}', '{"type":2,"data":"5"}', '{"type":2,"data":"[null]"}', '{"type":2,"data":"[{}]"}',
+        '{"type":2,"data":"[{\\"index\\":99,\\"hash\\":\\"x\\",\\"previousHash\\":\\"y\\",\\"timestamp\\":1,\\"data\\":null}]"}',
+        '{"type":4,"data":"{}"}', '{"type":4,"data":"[null, 1, \\"x\\", {\\"txIns\\":5}]"}',
+    ];
+    for (const m of junk) { ws.send(m); }
+    ws.send(Buffer.from([0xff, 0x00, 0xfe]));
+    await sleep(500);
+    assert.equal(await alive(A), true);
+    assert.equal(ws.readyState, WebSocket.OPEN, 'small junk is dropped, not fatal');
+
+    // > 16 MiB: ws closes this connection with 1009 (message too big); the node keeps running.
+    const closed = new Promise<number>((r) => ws.once('close', (code) => r(code)));
+    ws.send('x'.repeat(16 * 1024 * 1024 + 1));
+    assert.equal(await closed, 1009);
+    await sleep(300);
+    assert.equal(await alive(A), true);
+
+    // The honest peer B is still connected to A and the network still works end to end.
+    assert.equal((await get(A, '/peers')).length, 1);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    await waitFor('new block reaches C', async () => (await height(C)) === 4);
+    assert.equal((await get(C, '/transactionPool')).length, 0, 'mined tx left the pool');
+});

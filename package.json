@@ -7,7 +7,8 @@
     "prestart": "npm run compile",
     "start": "node dist/main.js",
     "compile": "tsc",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:integration": "tsc && node --import tsx --test --test-concurrency=1 test/integration/*.test.ts"
   },
   "dependencies": {
     "@noble/curves": "2.4.0",
