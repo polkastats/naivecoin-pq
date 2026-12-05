@@ -25,7 +25,7 @@ const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =>
     if (poolBytes + getTxSize(tx) > MAX_POOL_BYTES) {
         throw Error('transaction pool is full (' + poolBytes + ' bytes); try again after the next block');
     }
-    console.log('adding to txPool: %s', JSON.stringify(tx));
+    console.log('adding to txPool: %s (%d bytes)', tx.id, getTxSize(tx));
     transactionPool.push(tx);
 };
 
@@ -47,7 +47,7 @@ const updateTransactionPool = (unspentTxOuts: UnspentTxOut[]) => {
         }
     }
     if (invalidTxs.length > 0) {
-        console.log('removing the following transactions from txPool: %s', JSON.stringify(invalidTxs));
+        console.log('removing %d transactions from txPool: %s', invalidTxs.length, invalidTxs.map((tx) => tx.id).join(', '));
         transactionPool = _.without(transactionPool, ...invalidTxs);
     }
 };
