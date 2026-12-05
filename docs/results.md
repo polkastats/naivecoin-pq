@@ -94,6 +94,7 @@ a test that failed before the fix:
 | Difficulty adjustment could return −1 | After slow blocks at difficulty 0, `'0'.repeat(-1)` threw and the node could no longer mine | Clamp at 0 |
 | `getDifficulty` indexed its argument with the global chain length | Wrong difficulty for any chain but the node's own (needed by the fix above) | Use the argument's length |
 | Non-coinbase txs with no inputs were valid | Unlimited free junk txs in every pool and block | At least one input required |
+| Duplicate inputs were only checked per block | The pool accepted a tx spending one UTXO twice; `/mineBlock` then built invalid blocks forever, on every node it was gossiped to | Reject duplicate inputs in `isValidTransactionStructure` |
 
 The block hash is no longer identical to upstream's output, by design. The tx id rule is still unchanged.
 

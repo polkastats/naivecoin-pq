@@ -141,7 +141,7 @@ before exposing it anywhere.
 <thead><tr><th>File</th><th>Covers</th></tr></thead>
 <tbody>
 <tr><td><code>test/crypto.test.ts</code></td><td>Hybrid signatures: each half invalid alone, wrong keys, replay across transactions, every malformed field, determinism</td></tr>
-<tr><td><code>test/transaction.test.ts</code></td><td>Transaction validation, coinbase, ids pinned to the old library, negative and zero amounts, input-less transactions</td></tr>
+<tr><td><code>test/transaction.test.ts</code></td><td>Transaction validation, coinbase, ids pinned to the old library, negative, zero and fractional amounts, input-less transactions, duplicate inputs</td></tr>
 <tr><td><code>test/blockchain.test.ts</code></td><td>Proof of work enforcement, required difficulty, difficulty adjustment, block hash commitment, genesis hash</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Six vs seven inputs, oversized blocks, malformed blocks</td></tr>
 </tbody>
@@ -160,7 +160,7 @@ ones.
 <thead><tr><th>Test</th><th>Checks</th></tr></thead>
 <tbody>
 <tr><td>Mine, send, sync</td><td>Three nodes (A ← B ← C) agree on balances after a payment</td></tr>
-<tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length: rejected; the honest transaction is accepted and gossiped</td></tr>
+<tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, serves a forged block: sync aborted, chain untouched</td></tr>
 <tr><td>Large-chain sync</td><td>A fresh node syncs an 18&nbsp;MB, 53-block chain in batches</td></tr>

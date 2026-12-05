@@ -191,7 +191,7 @@ Every other transaction goes through <code>validateTransaction</code>. The order
 so a garbage transaction is rejected before any expensive signature verification.
 </p>
 <pre><code>const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean =&gt; {
-    if (!isValidTransactionStructure(transaction)) {          // 1. shape, types, amounts, addresses
+    if (!isValidTransactionStructure(transaction)) {          // 1. shape, types, amounts, addresses, no input twice
         return false;
     }
     if (getTxSize(transaction) &gt; MAX_TX_BYTES) {               // 2. at most 64 KiB of JSON
@@ -265,6 +265,24 @@ A chain that wants fractions raises the reward instead, for example to 50 × 10<
 A transaction with no inputs and no outputs passed every check: 0 coins in, 0 out. Having no inputs, it could never
 clash with anything in the pool's double-spend check, so a peer could flood every node with unlimited junk for free.
 Normal transactions must now spend at least one output; only the coinbase, validated separately, creates coins.
+</div>
+<div class="callout bug"><span class="callout-title">Upstream bug: one output spent twice in one transaction</span>
+<p>
+Duplicate inputs were only checked across a whole block (see <a href="#updating-the-utxo-set">below</a>). A single
+transaction listing the same 50-coin output twice, both inputs validly signed, counted 100 coins in step 5 and
+passed <code>validateTransaction</code>. Blocks still rejected it, so it couldn't steal anything, but the pool
+accepted it, and that was enough to do damage. <code>/mineBlock</code> puts the whole pool into the next block, so
+every block the node mined from then on was invalid. Nothing ever removed the transaction, because its input was
+never spent. One gossiped transaction stopped mining on every node that received it.
+</p>
+<p>
+The check needs no UTXO set, so it now runs in step 1, before any signature is verified. Bitcoin's context-free
+<code>CheckTransaction</code> does the same:
+</p>
+<pre><code>if (hasDuplicates(transaction.txIns)) {
+    console.log('transaction spends the same output twice');
+    return false;
+}</code></pre>
 </div>
 
 <h2>Updating the UTXO set</h2>
