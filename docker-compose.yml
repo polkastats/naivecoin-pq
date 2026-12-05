@@ -1,0 +1,43 @@
+# A local three-node testnet: docker compose up --build
+# node1 is the bootstrap node: it mines and runs a faucet. node2 and node3 know only node1 and find each other through
+# it. Each node's public API (wallet, explorer, faucet) is on the host: http://localhost:8081, 8082, 8083.
+x-node: &node
+  build: .
+  restart: unless-stopped
+
+services:
+  node1:
+    <<: *node
+    environment:
+      P2P_URL: ws://node1:6001
+      PUBLIC_HTTP_PORT: "8080"
+      MINE: "1"
+      FAUCET_AMOUNT: "10"
+      MIN_RELAY_FEE: "1"
+    ports: ["8081:8080"]
+    volumes: [node1:/data]
+
+  node2:
+    <<: *node
+    environment:
+      P2P_URL: ws://node2:6001
+      PEERS: ws://node1:6001
+      PUBLIC_HTTP_PORT: "8080"
+      MIN_RELAY_FEE: "1"
+    ports: ["8082:8080"]
+    volumes: [node2:/data]
+
+  node3:
+    <<: *node
+    environment:
+      P2P_URL: ws://node3:6001
+      PEERS: ws://node1:6001
+      PUBLIC_HTTP_PORT: "8080"
+      MIN_RELAY_FEE: "1"
+    ports: ["8083:8080"]
+    volumes: [node3:/data]
+
+volumes:
+  node1:
+  node2:
+  node3:

@@ -46,18 +46,65 @@ npm run test:browser           # headless Chrome/Edge drives the browser wallet 
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all five on Node 22 and 24 for every pull request
-and every push to `master`. `master` is protected: a pull request merges only when both CI jobs pass and it is up
-to date with `master`, and nobody (admins included) can push to `master` directly.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all five on Node 22 and 24, and builds and smoke-tests
+the Docker image (one container, then a three-node compose network), for every pull request and every push to
+`master`. `master` is protected: a pull request merges only when the required CI jobs pass and it is up to date with
+`master`, and nobody (admins included) can push to `master` directly.
 
-Environment: `HTTP_PORT`, `HTTP_HOST` (default `127.0.0.1`: the API is unauthenticated, so only this machine
-may call it), `P2P_PORT`, `SEED_FILE`, `DATA_DIR` (default `node/data`: the chain, one block per JSON line; each
-node needs its own), `MINE=1` (mine continuously), `P2P_URL` (this node's dialable P2P address, sent in the
-handshake), `BAN_SECONDS` (how long a misbehaving peer's IP is banned, default 3600), `PEERS` (comma-separated bootstrap `ws://` URLs; known peers are remembered in `DATA_DIR/peers.json`). A second local node:
+Settings (environment variables):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HTTP_PORT` | `3001` | Admin API port |
+| `HTTP_HOST` | `127.0.0.1` | Admin API interface. It spends the node's coins: keep it on loopback |
+| `PUBLIC_HTTP_PORT` | unset | Public API port (wallet, explorer, faucet, reads, transaction submission); off if unset |
+| `PUBLIC_HTTP_HOST` | `0.0.0.0` | Public API interface |
+| `P2P_PORT` | `6001` | Port peers connect to (WebSocket) |
+| `P2P_URL` | unset | This node's address as others can dial it, e.g. `ws://node.example.org:6001`; sent in the handshake |
+| `PEERS` | unset | Bootstrap peers, comma-separated `ws://` URLs; learned peers are kept in `DATA_DIR/peers.json` |
+| `SEED_FILE` | `node/wallet/seed` | The wallet seed (created if missing); the only secret |
+| `DATA_DIR` | `node/data` | The chain (`blocks.jsonl`) and the peer list; each node needs its own |
+| `MINE` | unset | `1`: mine continuously |
+| `MIN_RELAY_FEE` | `0` | Smallest fee the pool accepts; the node's own payments pay at least this |
+| `FAUCET_AMOUNT` | unset | Run a faucet paying this many coins |
+| `FAUCET_INTERVAL` | `3600` | Seconds between payouts to one address, or to one client |
+| `BAN_SECONDS` | `3600` | How long a misbehaving peer's IP stays banned |
+
+A second local node:
 
 ```
 HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 DATA_DIR=node/data2 npm start
 ```
+
+## Join the testnet
+
+A node is one container (`Dockerfile`): the chain, the peer list and the wallet seed live in the `/data` volume; P2P
+listens on 6001 and the public API on `PUBLIC_HTTP_PORT`; the admin API stays on `127.0.0.1` inside the container.
+
+```
+docker build -t naivecoin-pq .
+
+# Join: dial a bootstrap node, tell others where to find you, serve the wallet and explorer on :8080.
+docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 \
+  -e PEERS=ws://<bootstrap-host>:6001 -e P2P_URL=ws://<your-host>:6001 -e PUBLIC_HTTP_PORT=8080 \
+  -e MIN_RELAY_FEE=1 naivecoin-pq
+
+# Run a bootstrap node: the same, without PEERS, plus MINE=1 and a faucet.
+docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 \
+  -e P2P_URL=ws://<your-host>:6001 -e PUBLIC_HTTP_PORT=8080 -e MINE=1 -e FAUCET_AMOUNT=10 -e MIN_RELAY_FEE=1 naivecoin-pq
+
+# The admin API, from inside the container (the image has no curl):
+docker exec naivecoin node -e "fetch('http://127.0.0.1:3001/balance').then(r => r.text()).then(console.log)"
+```
+
+Then open `http://<host>:8080/wallet/` and `http://<host>:8080/explorer/`. `docker compose up --build` starts a local
+three-node testnet (`docker-compose.yml`): node1 bootstraps, mines and runs a faucet; their public APIs are on
+`localhost:8081`–`8083`.
+
+**Consensus changes** (new rules, a new genesis) are coordinated, not negotiated: the change bumps the handshake's
+protocol version or the genesis block, it is announced (an issue in this repository), and every operator updates and
+restarts. Nodes on the old version disconnect from new ones with a clear log line instead of forking quietly, and a node
+whose stored chain no longer validates sets it aside (`blocks.jsonl.invalid-*`) and starts again from genesis.
 
 ## API
 

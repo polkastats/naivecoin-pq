@@ -217,6 +217,63 @@ API instead.
 </table>
 </div>
 
+<h2 id="running-a-public-testnet">Running a public testnet</h2>
+<p>
+Everything above runs on one machine. A public testnet is the same code with a few settings, packaged so that anyone
+can start a node. The <code>Dockerfile</code> builds one: compiled TypeScript, production dependencies, the wallet and the
+explorer. It runs as an unprivileged user and keeps the chain, the peer list and the wallet seed in a <code>/data</code>
+volume. P2P listens on 6001 and the public API on <code>PUBLIC_HTTP_PORT</code>, while the admin API stays on
+<code>127.0.0.1</code> inside the container. The image never contains a seed, because <code>.dockerignore</code> leaves out
+<code>node/</code>.
+</p>
+<pre><code data-lang="bash">docker build -t naivecoin-pq .
+
+# A bootstrap node: mines, runs a faucet, serves the wallet and the explorer.
+docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 \
+  -e P2P_URL=ws://&lt;your-host&gt;:6001 -e PUBLIC_HTTP_PORT=8080 -e MINE=1 -e FAUCET_AMOUNT=10 -e MIN_RELAY_FEE=1 naivecoin-pq
+
+# Anyone else: dial the bootstrap node and say where you can be reached.
+docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 \
+  -e PEERS=ws://&lt;bootstrap-host&gt;:6001 -e P2P_URL=ws://&lt;your-host&gt;:6001 -e PUBLIC_HTTP_PORT=8080 -e MIN_RELAY_FEE=1 naivecoin-pq
+
+# The admin API, from inside the container (the image has no curl):
+docker exec naivecoin node -e "fetch('http://127.0.0.1:3001/balance').then(r =&gt; r.text()).then(console.log)"</code></pre>
+<p>
+<code>docker compose up --build</code> starts a local three-node testnet from <code>docker-compose.yml</code>. node1
+bootstraps the others, mines and runs a faucet; node2 and node3 know only node1 and find each other through it. Their
+public APIs are on <code>localhost:8081</code> to <code>8083</code>. CI builds the image on every pull request, checks that a
+container serves its public API and nothing more, and runs the compose network until both followers see two peers and
+the mined blocks.
+</p>
+<p>Every piece of the roadmap shows up in a running testnet:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>A node needs to</th><th>Because of</th></tr></thead>
+<tbody>
+<tr><td>Survive restarts and updates</td><td>The chain on disk (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>)</td></tr>
+<tr><td>Find the network from one address</td><td>The handshake and peer discovery (<a href="07-p2p-network.html#finding-peers">Chapter 7</a>)</td></tr>
+<tr><td>Mine without going deaf</td><td>Mining in slices (<a href="02-proof-of-work.html#mining">Chapter 2</a>)</td></tr>
+<tr><td>Serve strangers safely</td><td>The public API, its rate limit, peer limits and bans (<a href="#public-and-admin-apis">above</a>, <a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>)</td></tr>
+<tr><td>Give newcomers coins without inviting spam</td><td>The faucet and fees (<a href="#a-faucet">above</a>, <a href="06-transaction-pool.html#fees-and-a-full-pool">Chapter 6</a>)</td></tr>
+<tr><td>Resolve races cheaply and without losing payments</td><td>Fork-point sync, undo data, abandoned transactions back to the pool (<a href="07-p2p-network.html#starting-at-the-fork-point">Chapter 7</a>, <a href="06-transaction-pool.html#after-a-chain-switch">Chapter 6</a>)</td></tr>
+<tr><td>Keep honest time</td><td>Median time past (<a href="01-blockchain.html#validating-a-new-block">Chapter 1</a>)</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout lesson"><span class="callout-title">Consensus changes are coordinated, not negotiated</span>
+<p>
+A change to the rules, such as a new address version or a new genesis, is a hard fork in this design
+(<a href="04-hybrid-signatures.html#versioned-addresses">Chapter 4</a>). On a testnet that's fine, as long as it's
+deliberate. The change bumps the handshake's protocol version or the genesis block, it's announced as an issue in
+this repository, and every operator updates and restarts.
+</p>
+<p>
+Two mechanisms make that safe. Nodes on the old version disconnect from new ones with a clear log line, instead of
+misreading each other (<a href="07-p2p-network.html#the-handshake">Chapter 7</a>). And a node whose stored chain no longer
+validates sets it aside and starts again from genesis (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>).
+</p>
+</div>
+
 <h2>Unit tests</h2>
 <pre><code data-lang="bash">npm test           # node:test + tsx, a few seconds (SLH-DSA signing is slow by design)</code></pre>
 <div class="table-wrap">
@@ -284,8 +341,8 @@ spend the genesis coins.
 
 <h2>Towards a public testnet</h2>
 <p>
-Every stretch goal in the project plan is done. The next step is a small public testnet that anyone can join and play
-with. A local network of nodes works today; a public one needs these, in this order (tracked in <a href="https://github.com/polkastats/naivecoin-pq/issues/46">#46</a>):
+Every stretch goal in the project plan is done, and so is the road to a small public testnet that anyone can join and
+play with (<a href="#running-a-public-testnet">above</a>). It took these steps, in this order (tracked in <a href="https://github.com/polkastats/naivecoin-pq/issues/46">#46</a>):
 </p>
 <ol>
 <li><strong>Persistent disk storage</strong> (done): a restarted node keeps its chain instead of re-downloading it. <a href="https://github.com/polkastats/naivecoin-pq/issues/33">#33</a></li>
@@ -300,7 +357,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 <li><strong>Fees and fee-based eviction</strong> (done): so a full pool ranks transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/42">#42</a></li>
 <li><strong>Tighter timestamp rules</strong> (done): median time past, so miners can’t skew difficulty. <a href="https://github.com/polkastats/naivecoin-pq/issues/43">#43</a></li>
 <li><strong>Paginated blocks and an explorer</strong> (done): <code>/blocks</code> pages instead of the whole chain, and a page to look around. <a href="https://github.com/polkastats/naivecoin-pq/issues/44">#44</a></li>
-<li><strong>Deployment and a "Join the testnet" guide</strong>: a Docker image, a local 3-node setup, every setting in one table, a policy for consensus changes. <a href="https://github.com/polkastats/naivecoin-pq/issues/45">#45</a></li>
+<li><strong>Deployment and a "Join the testnet" guide</strong> (done, <a href="#running-a-public-testnet">above</a>): a Docker image, a local 3-node setup, every setting in one table, a policy for consensus changes. <a href="https://github.com/polkastats/naivecoin-pq/issues/45">#45</a></li>
 </ol>
 <p>
 Two ideas from earlier chapters don't block a testnet and stay open for later: a <strong>fresh address per
@@ -310,7 +367,8 @@ hex JSON (<a href="08-costs.html#winning-bytes-back">Chapter 8</a>).
 <p>
 Contributions follow GitHub flow: open an issue, branch, and send a pull request that references it. CI
 (<a href="https://github.com/polkastats/naivecoin-pq/blob/master/.github/workflows/ci.yml">.github/workflows/ci.yml</a>)
-runs the unit tests, the docs link checker, the integration tests and the browser test on Node 22 and 24 for every pull request.
+runs the unit tests, the docs link checker, the integration tests and the browser test on Node 22 and 24, and builds and
+smoke-tests the Docker image, for every pull request.
 <code>master</code> is protected: a pull request can merge only when both jobs pass, and nobody, admins included, can
 push to <code>master</code> directly.
 </p>
