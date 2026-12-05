@@ -214,6 +214,17 @@ const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
     return true;
 };
 
+// The difficulty a block claims must be the one the chain before it requires; otherwise a miner
+// could claim difficulty 0 and collect a coinbase reward per hash.
+const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean => {
+    const required = getDifficulty(chainBefore);
+    if (newBlock.difficulty !== required) {
+        console.log('wrong difficulty: block claims %d, chain requires %d', newBlock.difficulty, required);
+        return false;
+    }
+    return true;
+};
+
 const getAccumulatedDifficulty = (aBlockchain: Block[]): number => {
     return aBlockchain
         .map((block) => block.difficulty)
@@ -272,7 +283,8 @@ const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => {
 
     for (let i = 0; i < blockchainToValidate.length; i++) {
         const currentBlock: Block = blockchainToValidate[i];
-        if (i !== 0 && !isValidNewBlock(blockchainToValidate[i], blockchainToValidate[i - 1])) {
+        if (i !== 0 && (!isValidNewBlock(blockchainToValidate[i], blockchainToValidate[i - 1])
+                || !hasRequiredDifficulty(blockchainToValidate[i], blockchainToValidate.slice(0, i)))) {
             return null;
         }
 
@@ -286,7 +298,7 @@ const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => {
 };
 
 const addBlockToChain = (newBlock: Block): boolean => {
-    if (isValidNewBlock(newBlock, getLatestBlock())) {
+    if (isValidNewBlock(newBlock, getLatestBlock()) && hasRequiredDifficulty(newBlock, getBlockchain())) {
         const retVal: UnspentTxOut[] = processTransactions(newBlock.data, getUnspentTxOuts(), newBlock.index);
         if (retVal === null) {
             console.log('block is not valid in terms of transactions');
@@ -325,5 +337,5 @@ export {
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
     getAccountBalance, isValidBlockStructure, isValidNewBlock, replaceChain, addBlockToChain,
-    calculateHash, getDifficulty, MAX_BLOCK_BYTES
+    calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };

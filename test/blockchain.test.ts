@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
-import { Block, calculateHash, getDifficulty, getLatestBlock, isValidNewBlock } from '../src/blockchain.js';
+import { Block, calculateHash, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock } from '../src/blockchain.js';
 import { getAddressFromSeed, getCoinbaseTransaction, Transaction } from '../src/transaction.js';
 import { hexToBinary } from '../src/util.js';
 
@@ -70,4 +70,24 @@ test('difficulty adjusts on the chain it is given (not the node\'s global chain)
 
 test('difficulty never drops below 0 (slow manual mining at difficulty 0)', () => {
     assert.equal(getDifficulty(fakeChain(0, 100)), 0);
+});
+
+// A real chain: genesis + n coinbase-only blocks, all at the same timestamp (i.e. "too fast").
+const buildChain = (n: number, difficultyAt: (index: number) => number): Block[] => {
+    const chain = [genesis], ts = now();
+    for (let i = 1; i <= n; i++) {
+        const prev = chain[i - 1], data = [getCoinbaseTransaction(addr, i)], d = difficultyAt(i);
+        for (let nonce = 0; ; nonce++) {
+            const hash = calculateHash(i, prev.hash, ts, data, d, nonce);
+            if (hexToBinary(hash).startsWith('0'.repeat(d))) { chain.push(new Block(i, hash, prev.hash, ts, data, d, nonce)); break; }
+        }
+    }
+    return chain;
+};
+
+test('every block must use the required difficulty, not a self-chosen one', () => {
+    // 10 instant blocks -> block 11 must be mined at difficulty 1
+    assert.notEqual(isValidChain(buildChain(11, (i) => (i === 11 ? 1 : 0))), null);
+    assert.equal(isValidChain(buildChain(11, () => 0)), null, 'under-claimed difficulty (free coinbase rewards)');
+    assert.equal(isValidChain(buildChain(2, (i) => (i === 2 ? 3 : 0))), null, 'claimed difficulty differs from required');
 });
