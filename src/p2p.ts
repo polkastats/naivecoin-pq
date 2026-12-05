@@ -7,7 +7,7 @@ import {
 import {Transaction} from './transaction.js';
 import {loadPeers, savePeers} from './storage.js';
 import {getTransactionPool} from './transactionPool.js';
-import {takeWithinBudget} from './util.js';
+import {isLoopback, normalizeIp, takeWithinBudget, tokenBucket} from './util.js';
 
 const sockets: WebSocket[] = [];
 
@@ -156,9 +156,71 @@ interface LocatorEntry {
 const MAX_LOCATOR_ENTRIES = 128;
 const syncs = new Map<WebSocket, ChainSync>();
 
+// Misbehaving peers. Every connection gets a message rate limit and a budget of transactions it may make us verify,
+// and collects points for invalid data. At MISBEHAVIOUR_LIMIT points it is disconnected and its IP banned for
+// BAN_SECONDS. Transactions earn no points: an honest peer relaying its pool right after a block sends transactions
+// that are double spends for us; the budget bounds the signature checks instead. Loopback peers (this machine) are
+// only disconnected, never banned or capped per IP.
+const MISBEHAVIOUR_LIMIT = 100;
+const banMs: number = (parseInt(process.env.BAN_SECONDS) || 3600) * 1000;
+const MAX_INBOUND_PER_IP = 4;
+const banned = new Map<string, number>(); // IP -> banned until (ms)
+
+interface PeerLimits {
+    ip: string;
+    messages: () => boolean;  // 100 at once, 20 per second
+    txs: () => boolean;       // transactions verified: 500 at once, 50 per second
+    score: number;
+}
+const limits = new Map<WebSocket, PeerLimits>();
+
+const remoteIp = (ws: WebSocket): string => normalizeIp((ws as any)._socket?.remoteAddress ?? '');
+
+const isBanned = (ip: string): boolean => {
+    const until = banned.get(ip);
+    if (until !== undefined && Date.now() >= until) {
+        banned.delete(ip);
+    }
+    return banned.has(ip);
+};
+
+const penalize = (ws: WebSocket, points: number, why: string): void => {
+    const peer = limits.get(ws);
+    if (peer === undefined) {
+        return;
+    }
+    peer.score += points;
+    console.log('peer %s misbehaved (%s): +%d, score %d', peer.ip, why, points, peer.score);
+    if (peer.score < MISBEHAVIOUR_LIMIT) {
+        return;
+    }
+    if (isLoopback(peer.ip)) {
+        console.log('disconnecting misbehaving peer %s (loopback peers are never banned)', peer.ip);
+    } else {
+        banned.set(peer.ip, Date.now() + banMs);
+        console.log('banning %s for %d s', peer.ip, banMs / 1000);
+        if (peerUrls.has(ws)) {
+            forgetPeer(peerUrls.get(ws));
+        }
+    }
+    limits.delete(ws);
+    ws.close();
+};
+
 const initP2PServer = (p2pPort: number) => {
     const server = new WebSocketServer({port: p2pPort, maxPayload: MAX_P2P_MESSAGE_BYTES});
-    server.on('connection', (ws: WebSocket) => {
+    server.on('connection', (ws: WebSocket, req) => {
+        const ip = normalizeIp(req.socket.remoteAddress ?? '');
+        if (isBanned(ip)) {
+            console.log('refusing banned peer %s', ip);
+            ws.close();
+            return;
+        }
+        if (!isLoopback(ip) && [...inbound].filter((s) => remoteIp(s) === ip).length >= MAX_INBOUND_PER_IP) {
+            console.log('too many connections from %s (max %d): refusing', ip, MAX_INBOUND_PER_IP);
+            ws.close();
+            return;
+        }
         if (inbound.size >= MAX_INBOUND) {
             console.log('inbound connection limit (%d) reached: refusing', MAX_INBOUND);
             ws.close();
@@ -176,6 +238,7 @@ const initP2PServer = (p2pPort: number) => {
 const getSockets = () => sockets;
 
 const initConnection = (ws: WebSocket) => {
+    limits.set(ws, {ip: remoteIp(ws), messages: tokenBucket(100, 20), txs: tokenBucket(500, 50), score: 0});
     sockets.push(ws);
     initMessageHandler(ws);
     initErrorHandler(ws);
@@ -274,10 +337,15 @@ const initMessageHandler = (ws: WebSocket) => {
     ws.on('message', (raw: WebSocket.RawData) => {
         const data: string = raw.toString();
 
+        if (limits.has(ws) && !limits.get(ws).messages()) {
+            penalize(ws, 1, 'message rate exceeded');
+            return;
+        }
         try {
             const message: Message = JSONToObject<Message>(data);
             if (!isValidMessage(message)) {
                 console.log('invalid message received: %s', data.slice(0, 200));
+                penalize(ws, 10, 'invalid message');
                 return;
             }
             if (message.type === MessageType.HELLO) {
@@ -297,6 +365,7 @@ const initMessageHandler = (ws: WebSocket) => {
                     const receivedBlocks: Block[] = JSONToObject<Block[]>(message.data);
                     if (!Array.isArray(receivedBlocks)) {
                         console.log('invalid blocks received: %s', String(message.data).slice(0, 200));
+                        penalize(ws, 10, 'invalid RESPONSE_BLOCKCHAIN');
                         break;
                     }
                     handleBlockchainResponse(ws, receivedBlocks);
@@ -306,6 +375,7 @@ const initMessageHandler = (ws: WebSocket) => {
                     const from = startOfBlocksQuery(JSONToObject(message.data));
                     if (from === null) {
                         console.log('invalid QUERY_BLOCKS: %s', String(message.data).slice(0, 200));
+                        penalize(ws, 10, 'invalid QUERY_BLOCKS');
                         break;
                     }
                     write(ws, responseBlocksMsg(from));
@@ -315,6 +385,7 @@ const initMessageHandler = (ws: WebSocket) => {
                     const receivedBlocks: Block[] = JSONToObject<Block[]>(message.data);
                     if (!Array.isArray(receivedBlocks)) {
                         console.log('invalid RESPONSE_BLOCKS: %s', String(message.data).slice(0, 200));
+                        penalize(ws, 10, 'invalid RESPONSE_BLOCKS');
                         break;
                     }
                     handleBlocksResponse(ws, receivedBlocks);
@@ -330,6 +401,7 @@ const initMessageHandler = (ws: WebSocket) => {
                     const urls = JSONToObject<string[]>(message.data);
                     if (!Array.isArray(urls) || urls.length > MAX_SHARED_PEERS) {
                         console.log('invalid RESPONSE_PEERS ignored');
+                        penalize(ws, 10, 'invalid RESPONSE_PEERS');
                         break;
                     }
                     urls.filter(isValidPeerUrl).forEach(rememberPeer);
@@ -340,10 +412,16 @@ const initMessageHandler = (ws: WebSocket) => {
                     const receivedTransactions: Transaction[] = JSONToObject<Transaction[]>(message.data);
                     if (!Array.isArray(receivedTransactions)) {
                         console.log('invalid transaction received: %s', String(message.data).slice(0, 200));
+                        penalize(ws, 10, 'invalid RESPONSE_TRANSACTION_POOL');
                         break;
                     }
                     let added = false;
+                    let overBudget = 0;
                     receivedTransactions.forEach((transaction: Transaction) => {
+                        if (!limits.get(ws)?.txs()) {
+                            overBudget++; // not verified, and no points: gossip will offer it again
+                            return;
+                        }
                         try {
                             handleReceivedTransaction(transaction); // throws if not added to the pool
                             added = true;
@@ -351,6 +429,9 @@ const initMessageHandler = (ws: WebSocket) => {
                             console.log(e.message);
                         }
                     });
+                    if (overBudget > 0) {
+                        console.log('%d transactions over this peer\'s verification budget: skipped', overBudget);
+                    }
                     // Once per batch: re-broadcasting the (up to 4 MiB) pool after every tx was quadratic traffic.
                     if (added) {
                         broadCastTransactionPool();
@@ -440,6 +521,7 @@ const initErrorHandler = (ws: WebSocket) => {
     const closeConnection = (myWs: WebSocket) => {
         console.log('connection failed to peer: ' + myWs.url);
         syncs.delete(myWs);
+        limits.delete(myWs);
         ready.delete(myWs);
         peerNodeIds.delete(myWs);
         if (!outbound.has(peerUrls.get(myWs))) {
@@ -463,6 +545,7 @@ const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
     const latestBlockReceived: Block = receivedBlocks[0];
     if (!isValidBlockStructure(latestBlockReceived)) {
         console.log('block structuture not valid');
+        penalize(ws, 10, 'invalid announced block');
         return;
     }
     const latestBlockHeld: Block = getLatestBlock();
@@ -523,6 +606,7 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         const first = receivedBlocks[0], chain = getBlockchain();
         if (first == null || !Number.isSafeInteger(first.index) || first.index < 1 || first.index > chain.length) {
             console.log('RESPONSE_BLOCKS does not start right after a block we hold: sync aborted');
+            penalize(ws, 20, 'sync answer not after a block we hold');
             syncs.delete(ws);
             return;
         }
@@ -536,6 +620,7 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
     for (const block of receivedBlocks) {
         if (!extendsSync(sync, block)) {
             console.log('invalid block %s during sync: sync aborted', String(block && block.index));
+            penalize(ws, 50, 'invalid block during sync');
             syncs.delete(ws);
             return;
         }

@@ -1,0 +1,98 @@
+// Integration: misbehaving peers and greedy HTTP clients. Bans are per IP and never apply to loopback, so the ban tests
+// connect through this machine's LAN address (skipped if it has none).
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import WebSocket from 'ws';
+import { get, makeNode, rawPeer, sleep, startNode, stopNode, waitFor } from './helpers.js';
+
+const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-misbehaviour-'));
+const A = makeNode('A', 3171, 6171, dir);
+A.env = { BAN_SECONDS: '3', PUBLIC_HTTP_PORT: '3172' };
+const lan = Object.values(networkInterfaces()).flat().find((i) => i!.family === 'IPv4' && !i!.internal)?.address;
+
+before(() => startNode(A));
+after(async () => {
+    await stopNode(A);
+    rmSync(dir, { recursive: true, force: true });
+});
+
+const closed = (ws: WebSocket) => new Promise<void>((resolve) => {
+    if (ws.readyState === WebSocket.CLOSED) { resolve(); } else { ws.once('close', () => resolve()); }
+});
+// A connection the node accepts sends HELLO (type 7) first; a refused one is closed without it.
+const greeted = (ws: WebSocket) => new Promise<boolean>((resolve) => {
+    ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 7) { resolve(true); } });
+    ws.once('close', () => resolve(false));
+});
+const handshakes = async (host: string) => {
+    const ws = await rawPeer(A, {}, host);
+    const ok = await greeted(ws);
+    ws.close();
+    return ok;
+};
+
+test('junk from a loopback peer: disconnected at 100 points, but never banned', async () => {
+    const ws = await rawPeer(A);
+    for (let i = 0; i < 10; i++) { ws.send('not json'); }
+    await closed(ws);
+    await waitFor('disconnect logged', async () => /disconnecting misbehaving peer .* \(loopback peers are never banned\)/.test(A.log));
+    assert.equal(await handshakes('localhost'), true, 'the same address may connect again');
+});
+
+test('a flooding peer is banned for BAN_SECONDS; loopback peers are unaffected', async (t) => {
+    if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
+    const ws = await rawPeer(A, {}, lan);
+    for (let i = 0; i < 400; i++) { ws.send(JSON.stringify({ type: 0, data: null })); } // 100 at once, 20/s allowed
+    await closed(ws);
+    await waitFor('ban logged', async () => new RegExp(`banning ${lan.replace(/\./g, '\\.')} for 3 s`).test(A.log));
+
+    assert.equal(await handshakes(lan), false, 'refused while banned');
+    await waitFor('refusal logged', async () => /refusing banned peer/.test(A.log));
+    assert.equal(await handshakes('localhost'), true, 'loopback peers still welcome');
+    await sleep(3200);
+    assert.equal(await handshakes(lan), true, 'welcome again after the ban');
+});
+
+test('a peer serving invalid blocks during sync is banned', async (t) => {
+    if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
+    const tip = (await get(A, '/blocks')).at(-1);
+    const ws = await rawPeer(A, {}, lan);
+    let queries = 0;
+    ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 5) { queries++; } });
+    const fake = { index: 1000, hash: 'ab'.repeat(32), previousHash: 'cd'.repeat(32), timestamp: Math.round(Date.now() / 1000), data: [], difficulty: 0, nonce: 0 };
+    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash }; // its hash doesn't match its contents
+    for (let round = 1; round <= 2; round++) {
+        ws.send(JSON.stringify({ type: 2, data: JSON.stringify([fake]) }));     // "I'm at block 1000"
+        await waitFor(`query ${round}`, async () => queries === round);
+        ws.send(JSON.stringify({ type: 6, data: JSON.stringify([forged]) }));
+    }
+    await closed(ws); // 50 + 50 points
+    await waitFor('ban logged', async () => /misbehaved \(invalid block during sync\): \+50, score 100/.test(A.log));
+    assert.equal(await handshakes(lan), false);
+    await sleep(3200);
+});
+
+test('at most 4 inbound connections per IP', async (t) => {
+    if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
+    const peers = [];
+    for (let i = 0; i < 4; i++) { peers.push(await rawPeer(A, {}, lan)); }
+    assert.equal(await handshakes(lan), false, 'the fifth is refused');
+    await waitFor('refusal logged', async () => new RegExp(`too many connections from ${lan.replace(/\./g, '\\.')}`).test(A.log));
+    peers.forEach((p) => p.close());
+});
+
+test('the public API limits each client; loopback clients are exempt', async (t) => {
+    if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
+    const statuses = async (host: string) => {
+        const codes: number[] = [];
+        for (let i = 0; i < 80; i++) { codes.push((await fetch(`http://${host}:3172/transactionPool`)).status); }
+        return codes;
+    };
+    const fromLan = await statuses(lan);
+    assert.ok(fromLan.includes(429), 'a burst over 60 requests is cut off');
+    assert.ok(fromLan.slice(0, 60).every((c) => c === 200), 'the first 60 are served');
+    assert.ok((await statuses('localhost')).every((c) => c === 200));
+});

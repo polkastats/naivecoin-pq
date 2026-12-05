@@ -220,7 +220,10 @@ wallet, the sync responder. A node that builds what it then rejects has stalled 
 <p>
 New transactions spread by gossip. When a node accepts new transactions, it broadcasts its pool to every peer
 (<code>RESPONSE_TRANSACTION_POOL</code>), once per batch received. Each peer tries to add every transaction it
-receives, and re-broadcasts if something was new. A node also asks for its peers' pools shortly after connecting.
+receives, and re-broadcasts if something was new. Most of each batch is transactions the receiver already has, so the
+pool checks for those by id first. Before that change it verified every duplicate's signatures, several milliseconds per input,
+only to reject it as a conflict. A per-peer verification budget bounds the rest
+(<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>). A node also asks for its peers' pools shortly after connecting.
 </p>
 <p>
 With hybrid transactions, "the whole pool in one message" can get big: about 1,500 single-input transactions already

@@ -12,6 +12,10 @@ const getTransactionPool = () => {
 };
 
 const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) => {
+    // Peers re-send their whole pool whenever it changes: skip what we already hold before verifying any signature.
+    if (transactionPool.some((t) => t.id === tx?.id)) {
+        throw Error('transaction already in the pool');
+    }
 
     if (!validateTransaction(tx, unspentTxOuts)) {
         throw Error('Trying to add invalid tx to pool');

@@ -147,15 +147,18 @@ test('malformed and oversized WebSocket messages do not crash the node', async (
         '{"type":5,"data":"{\\"from\\":\\"x\\"}"}', '{"type":5,"data":"{\\"from\\":1e99}"}', '{"type":5,"data":"{\\"from\\":999999}"}',
         '{"type":6,"data":"[]"}', '{"type":6,"data":"[null]"}', '{"type":6,"data":"{}"}',
     ];
+    // Each malformed message costs 10 points: the peer is cut off at 100, and the node keeps running.
+    const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
     for (const m of junk) { ws.send(m); }
     ws.send(Buffer.from([0xff, 0x00, 0xfe]));
-    await sleep(500);
+    await cutOff;
     assert.equal(await alive(A), true);
-    assert.equal(ws.readyState, WebSocket.OPEN, 'small junk is dropped, not fatal');
+    await waitFor('disconnected for misbehaving', async () => /disconnecting misbehaving peer/.test(A.log));
 
     // > 16 MiB: ws closes this connection with 1009 (message too big); the node keeps running.
-    const closed = new Promise<number>((r) => ws.once('close', (code) => r(code)));
-    ws.send('x'.repeat(16 * 1024 * 1024 + 1));
+    const big = await rawPeer(A);
+    const closed = new Promise<number>((r) => big.once('close', (code) => r(code)));
+    big.send('x'.repeat(16 * 1024 * 1024 + 1));
     assert.equal(await closed, 1009);
     await sleep(300);
     assert.equal(await alive(A), true);
@@ -185,6 +188,8 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     await waitFor('A asks with a locator', async () => queries.length === 1 && Array.isArray(queries[0].locator));
     serve([{ ...fake, index: tip.index + 5 }]);
     await waitFor('sync aborted', async () => /does not start right after a block we hold: sync aborted/.test(A.log));
+    serve([{ ...fake, index: tip.index + 1, previousHash: tip.hash }]); // now unsolicited: ignored, no points
+    await waitFor('unsolicited response ignored', async () => /unsolicited RESPONSE_BLOCKS ignored/.test(A.log));
 
     // ...and link to it.
     announce();
@@ -196,10 +201,11 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     announce();
     await waitFor('A asks a third time', async () => queries.length === 3);
     const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash };
+    const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
     serve([forged]);
     await waitFor('sync aborted', async () => new RegExp(`invalid block ${forged.index} during sync: sync aborted`).test(A.log));
-    serve([forged]); // now unsolicited
-    await waitFor('unsolicited response ignored', async () => /unsolicited RESPONSE_BLOCKS ignored/.test(A.log));
+    // 20 + 50 + 50 points: this peer is cut off (from loopback: disconnected, not banned).
+    await cutOff;
 
     assert.deepEqual(await get(A, '/blocks'), chainBefore);
     assert.equal(queries.length, 3, 'no further requests to a peer whose sync was aborted');

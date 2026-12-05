@@ -32,4 +32,26 @@ const takeWithinBudget = <T>(items: T[], maxBytes: number): T[] => {
     return items.slice(0, n);
 };
 
-export {hexToBinary, takeWithinBudget};
+// A token bucket: up to `capacity` events at once, refilled at `perSecond`. Each call says whether one more event is
+// allowed (and counts it if so).
+const tokenBucket = (capacity: number, perSecond: number): (() => boolean) => {
+    let tokens = capacity;
+    let last = Date.now();
+    return () => {
+        const now = Date.now();
+        tokens = Math.min(capacity, tokens + (now - last) / 1000 * perSecond);
+        last = now;
+        if (tokens < 1) {
+            return false;
+        }
+        tokens -= 1;
+        return true;
+    };
+};
+
+// "::ffff:1.2.3.4" (an IPv4 client on an IPv6 socket) -> "1.2.3.4".
+const normalizeIp = (ip: string): string => ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+
+const isLoopback = (ip: string): boolean => ip === '::1' || ip.startsWith('127.');
+
+export {hexToBinary, isLoopback, normalizeIp, takeWithinBudget, tokenBucket};
