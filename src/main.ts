@@ -7,7 +7,7 @@ import {
 import {connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {UnspentTxOut} from './transaction.js';
 import {getTransactionPool} from './transactionPool.js';
-import {getPublicFromWallet, initWallet} from './wallet.js';
+import {getAddressFromWallet, initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
 const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
@@ -81,7 +81,7 @@ const initHttpServer = (myHttpPort: number) => {
     });
 
     app.get('/address', (req, res) => {
-        const address: string = getPublicFromWallet();
+        const address: string = getAddressFromWallet();
         res.send({'address': address});
     });
 

@@ -1,42 +1,31 @@
-import elliptic from 'elliptic';
 import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'fs';
 import _ from 'lodash';
-import {getPublicKey, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction.js';
+import {newSeed} from './crypto.js';
+import {getAddressFromSeed, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction.js';
 
-const EC = new elliptic.ec('secp256k1');
-const privateKeyLocation = process.env.PRIVATE_KEY || 'node/wallet/private_key';
+// The wallet is a single 32-byte seed (hex); both the ECDSA and the ML-DSA keys derive from it.
+const seedLocation = process.env.SEED_FILE || 'node/wallet/seed';
 
-const getPrivateFromWallet = (): string => {
-    const buffer = readFileSync(privateKeyLocation, 'utf8');
-    return buffer.toString();
+const getSeedFromWallet = (): string => {
+    return readFileSync(seedLocation, 'utf8').trim();
 };
 
-const getPublicFromWallet = (): string => {
-    const privateKey = getPrivateFromWallet();
-    const key = EC.keyFromPrivate(privateKey, 'hex');
-    return key.getPublic().encode('hex');
-};
-
-const generatePrivateKey = (): string => {
-    const keyPair = EC.genKeyPair();
-    const privateKey = keyPair.getPrivate();
-    return privateKey.toString(16);
+const getAddressFromWallet = (): string => {
+    return getAddressFromSeed(getSeedFromWallet());
 };
 
 const initWallet = () => {
-    // let's not override existing private keys
-    if (existsSync(privateKeyLocation)) {
+    // let's not override an existing seed
+    if (existsSync(seedLocation)) {
         return;
     }
-    const newPrivateKey = generatePrivateKey();
-
-    writeFileSync(privateKeyLocation, newPrivateKey);
-    console.log('new wallet with private key created to : %s', privateKeyLocation);
+    writeFileSync(seedLocation, newSeed(), {mode: 0o600});
+    console.log('new wallet with seed created to : %s', seedLocation);
 };
 
 const deleteWallet = () => {
-    if (existsSync(privateKeyLocation)) {
-        unlinkSync(privateKeyLocation);
+    if (existsSync(seedLocation)) {
+        unlinkSync(seedLocation);
     }
 };
 
@@ -98,11 +87,11 @@ const filterTxPoolTxs = (unspentTxOuts: UnspentTxOut[], transactionPool: Transac
     return _.without(unspentTxOuts, ...removable);
 };
 
-const createTransaction = (receiverAddress: string, amount: number, privateKey: string,
+const createTransaction = (receiverAddress: string, amount: number, seed: string,
                            unspentTxOuts: UnspentTxOut[], txPool: Transaction[]): Transaction => {
 
     console.log('txPool: %s', JSON.stringify(txPool));
-    const myAddress: string = getPublicKey(privateKey);
+    const myAddress: string = getAddressFromSeed(seed);
     const myUnspentTxOutsA = unspentTxOuts.filter((uTxO: UnspentTxOut) => uTxO.address === myAddress);
 
     const myUnspentTxOuts = filterTxPoolTxs(myUnspentTxOutsA, txPool);
@@ -125,12 +114,12 @@ const createTransaction = (receiverAddress: string, amount: number, privateKey: 
     tx.id = getTransactionId(tx);
 
     tx.txIns = tx.txIns.map((txIn: TxIn, index: number) => {
-        txIn.signature = signTxIn(tx, index, privateKey, unspentTxOuts);
+        txIn.witness = signTxIn(tx, index, seed, unspentTxOuts);
         return txIn;
     });
 
     return tx;
 };
 
-export {createTransaction, getPublicFromWallet,
-    getPrivateFromWallet, getBalance, generatePrivateKey, initWallet, deleteWallet, findUnspentTxOuts};
+export {createTransaction, getAddressFromWallet,
+    getSeedFromWallet, getBalance, initWallet, deleteWallet, findUnspentTxOuts};

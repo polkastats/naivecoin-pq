@@ -1,0 +1,128 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import _ from 'lodash';
+import { newSeed, signHybrid } from '../src/crypto.js';
+import {
+    getAddressFromSeed, getCoinbaseTransaction, getTransactionId, isValidAddress, processTransactions,
+    signTxIn, Transaction, UnspentTxOut, validateTransaction,
+} from '../src/transaction.js';
+import { createTransaction } from '../src/wallet.js';
+
+const seedA = newSeed(), addrA = getAddressFromSeed(seedA);
+const seedB = newSeed(), addrB = getAddressFromSeed(seedB);
+
+// Block 1 pays 50 coins to A.
+const coinbase1 = getCoinbaseTransaction(addrA, 1);
+const utxos: UnspentTxOut[] = processTransactions([coinbase1], [], 1);
+const tx: Transaction = createTransaction(addrB, 30, seedA, utxos, []);
+
+const withWitness = (t: Transaction, patch: object): Transaction => {
+    const c = _.cloneDeep(t);
+    c.txIns[0].witness = { ...c.txIns[0].witness, ...patch };
+    return c;
+};
+
+test('valid hybrid-signed transaction is accepted', () => {
+    assert.ok(utxos);
+    assert.equal(tx.txIns.length, 1);
+    assert.equal(validateTransaction(tx, utxos), true);
+});
+
+test('block with coinbase + spending tx is processed; balances move', () => {
+    const coinbase2 = getCoinbaseTransaction(addrB, 2);
+    const next = processTransactions([coinbase2, tx], utxos, 2);
+    assert.ok(next);
+    const sum = (a: string) => next.filter((u) => u.address === a).reduce((s, u) => s + u.amount, 0);
+    assert.equal(sum(addrA), 20);
+    assert.equal(sum(addrB), 80);
+});
+
+test('coinbase transaction (no witness) is still valid via its special-case path', () => {
+    assert.equal(coinbase1.txIns[0].witness, null);
+    assert.notEqual(processTransactions([coinbase1], [], 1), null);
+    assert.equal(processTransactions([coinbase1], [], 2), null); // wrong height
+});
+
+test('ECDSA valid + ML-DSA invalid -> tx rejected', () => {
+    const wrong = signHybrid(seedA, 'cd'.repeat(32));
+    assert.equal(validateTransaction(withWitness(tx, { pqSig: wrong.pqSig }), utxos), false);
+});
+
+test('ML-DSA valid + ECDSA invalid -> tx rejected', () => {
+    const wrong = signHybrid(seedA, 'cd'.repeat(32));
+    assert.equal(validateTransaction(withWitness(tx, { ecSig: wrong.ecSig }), utxos), false);
+});
+
+test('valid signatures by keys that do not hash to the UTXO address -> rejected', () => {
+    const t = _.cloneDeep(tx);
+    t.txIns[0].witness = signHybrid(seedB, t.id); // B signs A's coins
+    assert.equal(validateTransaction(t, utxos), false);
+});
+
+test('witness reused from another transaction -> rejected', () => {
+    const other = createTransaction(addrB, 10, seedA, utxos, []);
+    assert.notEqual(other.id, tx.id);
+    const t = _.cloneDeep(other);
+    t.txIns[0].witness = tx.txIns[0].witness;
+    assert.equal(validateTransaction(t, utxos), false);
+});
+
+test('malformed witnesses are rejected without throwing', () => {
+    const bad: unknown[] = [undefined, null, '', 'abcd', 42, [], {}, { ecPub: 1, pqPub: 2, ecSig: 3, pqSig: 4 }];
+    for (const w of bad) {
+        const t = _.cloneDeep(tx);
+        (t.txIns[0] as any).witness = w;
+        assert.doesNotThrow(() => validateTransaction(t, utxos));
+        assert.equal(validateTransaction(t, utxos), false);
+    }
+    assert.equal(validateTransaction(withWitness(tx, { pqSig: tx.txIns[0].witness.pqSig + '00' }), utxos), false);
+    assert.equal(validateTransaction(withWitness(tx, { ecPub: 'xy' + tx.txIns[0].witness.ecPub.slice(2) }), utxos), false);
+});
+
+test('garbage transactions are rejected without throwing', () => {
+    for (const t of [null, undefined, 1, 'tx', {}, { id: 'x', txIns: 'no', txOuts: [] }]) {
+        assert.doesNotThrow(() => validateTransaction(t as any, utxos));
+        assert.equal(validateTransaction(t as any, utxos), false);
+    }
+});
+
+test('changing an amount invalidates the tx (id no longer matches)', () => {
+    const t = _.cloneDeep(tx);
+    t.txOuts[0].amount = 31;
+    assert.equal(validateTransaction(t, utxos), false);
+});
+
+test('signTxIn refuses a seed that does not own the referenced UTXO', () => {
+    assert.throws(() => signTxIn(tx, 0, seedB, utxos));
+});
+
+test('tx id excludes the witness and keeps the original algorithm/encoding', () => {
+    const t = _.cloneDeep(tx);
+    t.txIns[0].witness = null;
+    assert.equal(getTransactionId(t), tx.id);
+    // Original naivecoin genesis tx: same id as the crypto-js implementation produced.
+    const oldGenesis = {
+        txIns: [{ witness: null, txOutId: '', txOutIndex: 0 }],
+        txOuts: [{
+            address: '04bfcab8722991ae774db48f934ca79cfb7dd991229153b9f732ba5334aafcd8e7266e47076996b55a14bf9913ee3145ce0cfc1372ada8ada74bd287450313534a',
+            amount: 50,
+        }],
+        id: '',
+    } as Transaction;
+    assert.equal(getTransactionId(oldGenesis), 'e655f6a5f26dc9b4cac6e46f52336428287759cf81ef5ff10854f69d68f43fa3');
+});
+
+test('isValidAddress accepts only 64 lowercase hex characters', () => {
+    assert.equal(isValidAddress(addrA), true);
+    assert.equal(isValidAddress(addrA.toUpperCase()), false);
+    assert.equal(isValidAddress(addrA.slice(1)), false);
+    assert.equal(isValidAddress('04' + 'ab'.repeat(64)), false); // old public-key format
+    assert.equal(isValidAddress(undefined as any), false);
+});
+
+test('outputs to an invalid address make the tx invalid', () => {
+    const t = _.cloneDeep(tx);
+    t.txOuts[0].address = '04' + 'ab'.repeat(64);
+    t.id = getTransactionId(t);
+    assert.equal(validateTransaction(t, utxos), false);
+});

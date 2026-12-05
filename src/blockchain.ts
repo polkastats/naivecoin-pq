@@ -6,7 +6,7 @@ import {
 } from './transaction.js';
 import {addToTransactionPool, getTransactionPool, updateTransactionPool} from './transactionPool.js';
 import {hexToBinary} from './util.js';
-import {createTransaction, findUnspentTxOuts, getBalance, getPrivateFromWallet, getPublicFromWallet} from './wallet.js';
+import {createTransaction, findUnspentTxOuts, getBalance, getSeedFromWallet, getAddressFromWallet} from './wallet.js';
 
 class Block {
 
@@ -31,7 +31,7 @@ class Block {
 }
 
 const genesisTransaction = {
-    'txIns': [{'signature': '', 'txOutId': '', 'txOutIndex': 0}],
+    'txIns': [{'witness': null, 'txOutId': '', 'txOutIndex': 0}],
     'txOuts': [{
         'address': '04bfcab8722991ae774db48f934ca79cfb7dd991229153b9f732ba5334aafcd8e7266e47076996b55a14bf9913ee3145ce0cfc1372ada8ada74bd287450313534a',
         'amount': 50
@@ -107,11 +107,11 @@ const generateRawNextBlock = (blockData: Transaction[]) => {
 
 // gets the unspent transaction outputs owned by the wallet
 const getMyUnspentTransactionOutputs = () => {
-    return findUnspentTxOuts(getPublicFromWallet(), getUnspentTxOuts());
+    return findUnspentTxOuts(getAddressFromWallet(), getUnspentTxOuts());
 };
 
 const generateNextBlock = () => {
-    const coinbaseTx: Transaction = getCoinbaseTransaction(getPublicFromWallet(), getLatestBlock().index + 1);
+    const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
     const blockData: Transaction[] = [coinbaseTx].concat(getTransactionPool());
     return generateRawNextBlock(blockData);
 };
@@ -123,8 +123,8 @@ const generatenextBlockWithTransaction = (receiverAddress: string, amount: numbe
     if (typeof amount !== 'number') {
         throw Error('invalid amount');
     }
-    const coinbaseTx: Transaction = getCoinbaseTransaction(getPublicFromWallet(), getLatestBlock().index + 1);
-    const tx: Transaction = createTransaction(receiverAddress, amount, getPrivateFromWallet(), getUnspentTxOuts(), getTransactionPool());
+    const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
+    const tx: Transaction = createTransaction(receiverAddress, amount, getSeedFromWallet(), getUnspentTxOuts(), getTransactionPool());
     const blockData: Transaction[] = [coinbaseTx, tx];
     return generateRawNextBlock(blockData);
 };
@@ -141,11 +141,11 @@ const findBlock = (index: number, previousHash: string, timestamp: number, data:
 };
 
 const getAccountBalance = (): number => {
-    return getBalance(getPublicFromWallet(), getUnspentTxOuts());
+    return getBalance(getAddressFromWallet(), getUnspentTxOuts());
 };
 
 const sendTransaction = (address: string, amount: number): Transaction => {
-    const tx: Transaction = createTransaction(address, amount, getPrivateFromWallet(), getUnspentTxOuts(), getTransactionPool());
+    const tx: Transaction = createTransaction(address, amount, getSeedFromWallet(), getUnspentTxOuts(), getTransactionPool());
     addToTransactionPool(tx, getUnspentTxOuts());
     broadCastTransactionPool();
     return tx;

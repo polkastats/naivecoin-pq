@@ -1,8 +1,7 @@
-import CryptoJS from 'crypto-js';
-import ecdsa from 'elliptic';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import _ from 'lodash';
-
-const ec = new ecdsa.ec('secp256k1');
+import { addressFromSeed, HybridWitness, signHybrid, verifyHybrid } from './crypto.js';
 
 const COINBASE_AMOUNT: number = 50;
 
@@ -23,7 +22,8 @@ class UnspentTxOut {
 class TxIn {
     public txOutId: string;
     public txOutIndex: number;
-    public signature: string;
+    // Both public keys + both signatures. Absent (null) in the coinbase input.
+    public witness: HybridWitness | null;
 }
 
 class TxOut {
@@ -53,7 +53,8 @@ const getTransactionId = (transaction: Transaction): string => {
         .map((txOut: TxOut) => txOut.address + txOut.amount)
         .reduce((a, b) => a + b, '');
 
-    return CryptoJS.SHA256(txInContent + txOutContent).toString();
+    // Witnesses are deliberately NOT part of the id (no malleability of ids).
+    return bytesToHex(sha256(utf8ToBytes(txInContent + txOutContent)));
 };
 
 const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean => {
@@ -140,7 +141,7 @@ const validateCoinbaseTx = (transaction: Transaction, blockIndex: number): boole
     }
     if (transaction.txIns.length !== 1) {
         console.log('one txIn must be specified in the coinbase transaction');
-        return;
+        return false;
     }
     if (transaction.txIns[0].txOutIndex !== blockIndex) {
         console.log('the txIn signature in coinbase tx must be the block height');
@@ -164,12 +165,9 @@ const validateTxIn = (txIn: TxIn, transaction: Transaction, aUnspentTxOuts: Unsp
         console.log('referenced txOut not found: ' + JSON.stringify(txIn));
         return false;
     }
-    const address = referencedUTxOut.address;
-
-    const key = ec.keyFromPublic(address, 'hex');
-    const validSignature: boolean = key.verify(transaction.id, txIn.signature);
-    if (!validSignature) {
-        console.log('invalid txIn signature: %s txId: %s address: %s', txIn.signature, transaction.id, referencedUTxOut.address);
+    // Keys must hash to the UTXO address, and BOTH ECDSA and ML-DSA signatures must verify.
+    if (!verifyHybrid(referencedUTxOut.address, transaction.id, txIn.witness)) {
+        console.log('invalid txIn witness, txId: %s address: %s', transaction.id, referencedUTxOut.address);
         return false;
     }
     return true;
@@ -186,7 +184,7 @@ const findUnspentTxOut = (transactionId: string, index: number, aUnspentTxOuts: 
 const getCoinbaseTransaction = (address: string, blockIndex: number): Transaction => {
     const t = new Transaction();
     const txIn: TxIn = new TxIn();
-    txIn.signature = '';
+    txIn.witness = null;
     txIn.txOutId = '';
     txIn.txOutIndex = blockIndex;
 
@@ -197,10 +195,9 @@ const getCoinbaseTransaction = (address: string, blockIndex: number): Transactio
 };
 
 const signTxIn = (transaction: Transaction, txInIndex: number,
-                  privateKey: string, aUnspentTxOuts: UnspentTxOut[]): string => {
+                  seed: string, aUnspentTxOuts: UnspentTxOut[]): HybridWitness => {
     const txIn: TxIn = transaction.txIns[txInIndex];
 
-    const dataToSign = transaction.id;
     const referencedUnspentTxOut: UnspentTxOut = findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts);
     if (referencedUnspentTxOut == null) {
         console.log('could not find referenced txOut');
@@ -208,15 +205,12 @@ const signTxIn = (transaction: Transaction, txInIndex: number,
     }
     const referencedAddress = referencedUnspentTxOut.address;
 
-    if (getPublicKey(privateKey) !== referencedAddress) {
-        console.log('trying to sign an input with private' +
-            ' key that does not match the address that is referenced in txIn');
+    if (getAddressFromSeed(seed) !== referencedAddress) {
+        console.log('trying to sign an input with a seed' +
+            ' that does not match the address that is referenced in txIn');
         throw Error();
     }
-    const key = ec.keyFromPrivate(privateKey, 'hex');
-    const signature: string = toHexString(key.sign(dataToSign).toDER());
-
-    return signature;
+    return signHybrid(seed, transaction.id);
 };
 
 const updateUnspentTxOuts = (aTransactions: Transaction[], aUnspentTxOuts: UnspentTxOut[]): UnspentTxOut[] => {
@@ -247,22 +241,20 @@ const processTransactions = (aTransactions: Transaction[], aUnspentTxOuts: Unspe
     return updateUnspentTxOuts(aTransactions, aUnspentTxOuts);
 };
 
-const toHexString = (byteArray): string => {
-    return Array.from(byteArray, (byte: any) => {
-        return ('0' + (byte & 0xFF).toString(16)).slice(-2);
-    }).join('');
-};
+const getAddressFromSeed = (seed: string): string => addressFromSeed(seed);
 
-const getPublicKey = (aPrivateKey: string): string => {
-    return ec.keyFromPrivate(aPrivateKey, 'hex').getPublic().encode('hex');
-};
+// Shape only; exact byte lengths are checked by verifyHybrid.
+const isValidWitnessStructure = (w: HybridWitness): boolean =>
+    w != null && typeof w === 'object'
+    && typeof w.ecPub === 'string' && typeof w.pqPub === 'string'
+    && typeof w.ecSig === 'string' && typeof w.pqSig === 'string';
 
 const isValidTxInStructure = (txIn: TxIn): boolean => {
     if (txIn == null) {
         console.log('txIn is null');
         return false;
-    } else if (typeof txIn.signature !== 'string') {
-        console.log('invalid signature type in txIn');
+    } else if (!isValidWitnessStructure(txIn.witness)) {
+        console.log('invalid witness in txIn');
         return false;
     } else if (typeof txIn.txOutId !== 'string') {
         console.log('invalid txOutId type in txIn');
@@ -294,6 +286,10 @@ const isValidTxOutStructure = (txOut: TxOut): boolean => {
 };
 
 const isValidTransactionStructure = (transaction: Transaction) => {
+    if (transaction == null || typeof transaction !== 'object') {
+        console.log('transaction is not an object');
+        return false;
+    }
     if (typeof transaction.id !== 'string') {
         console.log('transactionId missing');
         return false;
@@ -321,17 +317,10 @@ const isValidTransactionStructure = (transaction: Transaction) => {
     return true;
 };
 
-// valid address is a valid ecdsa public key in the 04 + X-coordinate + Y-coordinate format
+// valid address = hex(SHA3-256(ecPub || pqPub)): exactly 64 lowercase hex characters
 const isValidAddress = (address: string): boolean => {
-    if (address.length !== 130) {
-        console.log(address);
-        console.log('invalid public key length');
-        return false;
-    } else if (address.match('^[a-fA-F0-9]+$') === null) {
-        console.log('public key must contain only hex characters');
-        return false;
-    } else if (!address.startsWith('04')) {
-        console.log('public key must start with 04');
+    if (typeof address !== 'string' || !/^[0-9a-f]{64}$/.test(address)) {
+        console.log('invalid address (expected 64 lowercase hex characters): %s', String(address).slice(0, 140));
         return false;
     }
     return true;
@@ -339,6 +328,6 @@ const isValidAddress = (address: string): boolean => {
 
 export {
     processTransactions, signTxIn, getTransactionId, isValidAddress, validateTransaction,
-    UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, getPublicKey, hasDuplicates,
+    UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, getAddressFromSeed, hasDuplicates,
     Transaction
 };
