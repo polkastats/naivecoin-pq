@@ -102,7 +102,9 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 <table>
 <thead><tr><th>Method</th><th>Path</th><th>Does</th><th>Public</th></tr></thead>
 <tbody>
-<tr><td>GET</td><td><code>/blocks</code></td><td>The whole chain</td><td></td></tr>
+<tr><td>GET</td><td><code>/blocks</code></td><td>The whole chain (admin); <code>?from=&amp;limit=</code> for a page of up to 100 blocks (public default: the latest 20)</td><td>yes, paged</td></tr>
+<tr><td>GET</td><td><code>/info</code></td><td>Height, tip, genesis, next difficulty, pool size, peers</td><td>yes</td></tr>
+<tr><td>GET</td><td><code>/explorer/</code></td><td>The block explorer (<a href="#the-explorer">below</a>)</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/block/:hash</code></td><td>One block by hash</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/transaction/:id</code></td><td>One mined transaction by id</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/address</code></td><td>This node's addresses: <code>{"address": "01…", "coldAddress": "02…"}</code></td><td></td></tr>
@@ -136,8 +138,8 @@ answered 200 with an empty body for things that don't exist, and 500 with an HTM
 <p>
 The table above is the <strong>admin</strong> API: every route, on <code>127.0.0.1</code>. Set
 <code>PUBLIC_HTTP_PORT</code> and the node also serves a <strong>public</strong> API, on every interface by default
-(<code>PUBLIC_HTTP_HOST</code>). It has only the routes marked "Public": single blocks and transactions, an address's
-coins, the pool, transaction submission, the faucet and the browser wallet. Nothing on it spends the node's coins, mines, lists
+(<code>PUBLIC_HTTP_HOST</code>). It has only the routes marked "Public": blocks a page at a time, single blocks and
+transactions, an address's coins, the pool, transaction submission, the faucet, the browser wallet and the explorer. Nothing on it spends the node's coins, mines, lists
 the whole chain or UTXO set, adds peers or stops the node. Those answer 404 there. It accepts bodies of at most
 128&nbsp;KiB, room for one transaction, and each client IP gets 60 requests at once, refilled at 2 per second
 (loopback clients are exempt); beyond that it answers 429. A testnet node can serve its wallet to everyone while its operator keeps the
@@ -162,6 +164,22 @@ none are free, the faucet answers 503 and asks to try again after the next block
 </p>
 <pre><code data-lang="bash">MINE=1 FAUCET_AMOUNT=10 PUBLIC_HTTP_PORT=8080 npm start
 curl -H "Content-Type: application/json" --data '{"address": "01…"}' http://localhost:8080/faucet</code></pre>
+
+<h3 id="the-explorer">The explorer</h3>
+<p>
+Every node serves a small block explorer at <code>/explorer/</code>. Like the wallet it's plain HTML plus one ES module,
+and it reads only the public API. It shows the latest blocks a page at a time, a block's transactions with each input
+marked by the scheme that signed it (hybrid or SLH-DSA), a transaction, and an address's coins. The search box takes a
+block hash, a transaction id or an address. Views live in the URL's <code>#</code> part
+(<code>#block/&lt;hash&gt;</code>, <code>#tx/&lt;id&gt;</code>, <code>#address/&lt;address&gt;</code>), so they can be linked.
+It's also the quickest way to see the post-quantum costs on a live chain: a block with a cold spend is visibly bigger.
+</p>
+<p>
+It relies on two new routes. <code>GET /info</code> sums up the chain. <code>GET /blocks?from=&amp;limit=</code> serves
+blocks a page at a time, because sending the whole chain, as <code>/blocks</code> did, stops working once a chain
+holds megabytes of hybrid signatures. The public API only serves pages; the admin API still answers a bare
+<code>/blocks</code> with everything.
+</p>
 
 <div class="callout bug"><span class="callout-title">Upstream bug: the API listened on every interface</span>
 <p>
@@ -190,6 +208,7 @@ API instead.
 <tr><td><code>src/storage.ts</code></td><td>The chain on disk</td><td><a href="01-blockchain.html#keeping-the-chain-on-disk">1</a></td></tr>
 <tr><td><code>src/p2p.ts</code></td><td>WebSocket protocol, paginated sync</td><td><a href="07-p2p-network.html">7</a></td></tr>
 <tr><td><code>src/main.ts</code></td><td>HTTP API, serves the browser wallet</td><td>10</td></tr>
+<tr><td><code>explorer/</code></td><td>Block explorer: <code>index.html</code>, <code>app.js</code></td><td><a href="#the-explorer">10</a></td></tr>
 <tr><td><code>wallet/</code></td><td>Browser wallet: <code>index.html</code>, <code>app.js</code></td><td><a href="05-wallet.html#a-wallet-in-the-browser">5</a></td></tr>
 <tr><td><code>test/</code></td><td>Unit tests; <code>test/integration/</code> spawns real nodes; <code>test/browser/</code> drives the wallet page</td><td>10</td></tr>
 <tr><td><code>scripts/</code></td><td><code>measure.ts</code> (<a href="08-costs.html">Chapter 8</a>), <code>genesis.ts</code></td><td>8</td></tr>
@@ -232,7 +251,7 @@ ones.
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer and a peer serving forged blocks: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick requests (all through the LAN address)</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
-<tr><td>Public API</td><td>Reads, the wallet and transaction submission work; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 128&nbsp;KiB refused; public on every interface, admin on loopback</td></tr>
+<tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 128&nbsp;KiB refused; public on every interface, admin on loopback</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
@@ -250,7 +269,8 @@ ones.
 <pre><code data-lang="bash">npm run test:browser        # needs Chrome or Edge; set CHROME_PATH to choose one</code></pre>
 <p>
 <code>test/browser/wallet.test.ts</code> starts a node and a headless browser, then drives the wallet page through the
-DevTools protocol: create a wallet, receive, pay from hot, pay from cold, reject bad input, no page errors. Without a
+DevTools protocol: create a wallet, receive, pay from hot (with a fee), pay from cold, reject bad input, get faucet
+coins. Then it opens the explorer, follows a block and finds an address by search, with no page errors. Without a
 browser it skips; CI sets <code>REQUIRE_BROWSER=1</code> and uses the Chrome that GitHub's runners come with.
 </p>
 
@@ -279,7 +299,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 <li><strong>Abandoned transactions back to the pool</strong> (done): a payment on the losing fork of a race isn’t silently dropped. <a href="https://github.com/polkastats/naivecoin-pq/issues/41">#41</a></li>
 <li><strong>Fees and fee-based eviction</strong> (done): so a full pool ranks transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/42">#42</a></li>
 <li><strong>Tighter timestamp rules</strong> (done): median time past, so miners can’t skew difficulty. <a href="https://github.com/polkastats/naivecoin-pq/issues/43">#43</a></li>
-<li><strong>Paginated blocks and an explorer</strong>: <code>/blocks</code> pages instead of the whole chain, and a page to look around. <a href="https://github.com/polkastats/naivecoin-pq/issues/44">#44</a></li>
+<li><strong>Paginated blocks and an explorer</strong> (done): <code>/blocks</code> pages instead of the whole chain, and a page to look around. <a href="https://github.com/polkastats/naivecoin-pq/issues/44">#44</a></li>
 <li><strong>Deployment and a "Join the testnet" guide</strong>: a Docker image, a local 3-node setup, every setting in one table, a policy for consensus changes. <a href="https://github.com/polkastats/naivecoin-pq/issues/45">#45</a></li>
 </ol>
 <p>
