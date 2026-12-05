@@ -85,7 +85,8 @@ const getAdjustedDifficulty = (latestBlock: Block, aBlockchain: Block[]) => {
     if (timeTaken < timeExpected / 2) {
         return prevAdjustmentBlock.difficulty + 1;
     } else if (timeTaken > timeExpected * 2) {
-        return prevAdjustmentBlock.difficulty - 1;
+        // never below 0: '0'.repeat(-1) throws, which crashed mining after slow blocks at difficulty 0
+        return Math.max(0, prevAdjustmentBlock.difficulty - 1);
     } else {
         return prevAdjustmentBlock.difficulty;
     }
@@ -324,5 +325,5 @@ export {
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
     getAccountBalance, isValidBlockStructure, isValidNewBlock, replaceChain, addBlockToChain,
-    calculateHash, MAX_BLOCK_BYTES
+    calculateHash, getDifficulty, MAX_BLOCK_BYTES
 };

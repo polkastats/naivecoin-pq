@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
-import { Block, calculateHash, getLatestBlock, isValidNewBlock } from '../src/blockchain.js';
+import { Block, calculateHash, getDifficulty, getLatestBlock, isValidNewBlock } from '../src/blockchain.js';
 import { getAddressFromSeed, getCoinbaseTransaction, Transaction } from '../src/transaction.js';
 import { hexToBinary } from '../src/util.js';
 
@@ -55,4 +55,13 @@ test('genesis hash is the real hash of the genesis block', () => {
     assert.equal(genesis.index, 0);
     assert.equal(calculateHash(genesis.index, genesis.previousHash, genesis.timestamp, genesis.data,
         genesis.difficulty, genesis.nonce), genesis.hash);
+});
+
+// Blocks 1..10 after genesis; getDifficulty only looks at index, timestamp and difficulty.
+const fakeChain = (difficulty: number, secondsBetweenBlocks: number): Block[] => [genesis].concat(
+    Array.from({ length: 10 }, (_, i) =>
+        new Block(i + 1, 'h', 'p', genesis.timestamp + (i + 1) * secondsBetweenBlocks, [], difficulty, 0)));
+
+test('difficulty never drops below 0 (slow manual mining at difficulty 0)', () => {
+    assert.equal(getDifficulty(fakeChain(0, 100)), 0);
 });
