@@ -5,6 +5,12 @@ import { addressFromSeed, HybridWitness, signHybrid, verifyHybrid } from './cryp
 
 const COINBASE_AMOUNT: number = 50;
 
+// Max serialized (JSON, UTF-8) size of one transaction. Each hybrid input is ~10.9 KB of JSON
+// (~5.4 KB of keys + signatures, doubled by hex), so 64 KiB allows up to 6 inputs. See docs/results.md.
+const MAX_TX_BYTES: number = 64 * 1024;
+
+const getTxSize = (transaction: Transaction): number => Buffer.byteLength(JSON.stringify(transaction), 'utf8');
+
 class UnspentTxOut {
     public readonly txOutId: string;
     public readonly txOutIndex: number;
@@ -60,6 +66,11 @@ const getTransactionId = (transaction: Transaction): string => {
 const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean => {
 
     if (!isValidTransactionStructure(transaction)) {
+        return false;
+    }
+
+    if (getTxSize(transaction) > MAX_TX_BYTES) {
+        console.log('transaction too large: %d bytes > %d', getTxSize(transaction), MAX_TX_BYTES);
         return false;
     }
 
@@ -141,6 +152,10 @@ const validateCoinbaseTx = (transaction: Transaction, blockIndex: number): boole
     }
     if (transaction.txIns.length !== 1) {
         console.log('one txIn must be specified in the coinbase transaction');
+        return false;
+    }
+    if (transaction.txIns[0] == null || transaction.txIns[0].witness != null) {
+        console.log('the coinbase txIn must not carry a witness');
         return false;
     }
     if (transaction.txIns[0].txOutIndex !== blockIndex) {
@@ -329,5 +344,5 @@ const isValidAddress = (address: string): boolean => {
 export {
     processTransactions, signTxIn, getTransactionId, isValidAddress, validateTransaction,
     UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, getAddressFromSeed, hasDuplicates,
-    Transaction
+    Transaction, MAX_TX_BYTES, getTxSize
 };

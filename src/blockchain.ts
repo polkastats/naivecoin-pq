@@ -1,4 +1,5 @@
-import CryptoJS from 'crypto-js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import _ from 'lodash';
 import {broadcastLatest, broadCastTransactionPool} from './p2p.js';
 import {
@@ -30,17 +31,19 @@ class Block {
     }
 }
 
+// New chain for the hybrid-signature format (no migration from the original naivecoin chain).
+// Generated with scripts/genesis.ts; the seed owning this output was discarded.
 const genesisTransaction = {
     'txIns': [{'witness': null, 'txOutId': '', 'txOutIndex': 0}],
     'txOuts': [{
-        'address': '04bfcab8722991ae774db48f934ca79cfb7dd991229153b9f732ba5334aafcd8e7266e47076996b55a14bf9913ee3145ce0cfc1372ada8ada74bd287450313534a',
+        'address': 'c7875086ba908f9c621c577a260c930b47f02e1ff2109f5ae9ae5f2dc79fe1bc',
         'amount': 50
     }],
-    'id': 'e655f6a5f26dc9b4cac6e46f52336428287759cf81ef5ff10854f69d68f43fa3'
+    'id': '6823249f2142c5a3bd1e80431c8c0155aa38661d063b8d128690047dc33bcad9'
 };
 
 const genesisBlock: Block = new Block(
-    0, '91a73664bc84c0baa1fc75ea6e4aa6d1d20c5df664c724e3159aefc2e1186627', '', 1465154705, [genesisTransaction], 0, 0
+    0, '542ebedb95753ce26ad307a8e5f1935e3a8113719dad97920ffc83237ae1a152', '', 1796465161, [genesisTransaction], 0, 0
 );
 
 let blockchain: Block[] = [genesisBlock];
@@ -156,19 +159,29 @@ const calculateHashForBlock = (block: Block): string =>
 
 const calculateHash = (index: number, previousHash: string, timestamp: number, data: Transaction[],
                        difficulty: number, nonce: number): string =>
-    CryptoJS.SHA256(index + previousHash + timestamp + data + difficulty + nonce).toString();
+    bytesToHex(sha256(utf8ToBytes(index + previousHash + timestamp + data + difficulty + nonce)));
+
+// Max serialized (JSON, UTF-8) size of one block: ~94 single-input hybrid txs. See docs/results.md.
+const MAX_BLOCK_BYTES: number = 1024 * 1024;
+
+const getBlockSize = (block: Block): number => Buffer.byteLength(JSON.stringify(block), 'utf8');
 
 const isValidBlockStructure = (block: Block): boolean => {
-    return typeof block.index === 'number'
+    return block != null
+        && typeof block.index === 'number'
         && typeof block.hash === 'string'
         && typeof block.previousHash === 'string'
         && typeof block.timestamp === 'number'
-        && typeof block.data === 'object';
+        && Array.isArray(block.data);
 };
 
 const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
     if (!isValidBlockStructure(newBlock)) {
-        console.log('invalid block structure: %s', JSON.stringify(newBlock));
+        console.log('invalid block structure: %s', String(JSON.stringify(newBlock)).slice(0, 500));
+        return false;
+    }
+    if (getBlockSize(newBlock) > MAX_BLOCK_BYTES) {
+        console.log('block too large: %d bytes > %d', getBlockSize(newBlock), MAX_BLOCK_BYTES);
         return false;
     }
     if (previousBlock.index + 1 !== newBlock.index) {
@@ -227,7 +240,7 @@ const hashMatchesDifficulty = (hash: string, difficulty: number): boolean => {
  */
 const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => {
     console.log('isValidChain:');
-    console.log(JSON.stringify(blockchainToValidate));
+    console.log('validating chain of %d blocks', Array.isArray(blockchainToValidate) ? blockchainToValidate.length : -1);
     const isValidGenesis = (block: Block): boolean => {
         return JSON.stringify(block) === JSON.stringify(genesisBlock);
     };
@@ -295,5 +308,6 @@ export {
     Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
-    getAccountBalance, isValidBlockStructure, replaceChain, addBlockToChain
+    getAccountBalance, isValidBlockStructure, isValidNewBlock, replaceChain, addBlockToChain,
+    calculateHash, MAX_BLOCK_BYTES
 };

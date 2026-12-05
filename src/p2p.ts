@@ -8,6 +8,11 @@ import {getTransactionPool} from './transactionPool.js';
 
 const sockets: WebSocket[] = [];
 
+// Largest WebSocket message we accept (ws closes the connection with code 1009 above this).
+// Must fit one MAX_BLOCK_BYTES block or a full pool; naivecoin also syncs the WHOLE chain in one
+// message, so a fresh node can only sync chains whose JSON is below this. See docs/results.md.
+const MAX_P2P_MESSAGE_BYTES: number = 16 * 1024 * 1024;
+
 enum MessageType {
     QUERY_LATEST = 0,
     QUERY_ALL = 1,
@@ -22,7 +27,7 @@ class Message {
 }
 
 const initP2PServer = (p2pPort: number) => {
-    const server = new WebSocketServer({port: p2pPort});
+    const server = new WebSocketServer({port: p2pPort, maxPayload: MAX_P2P_MESSAGE_BYTES});
     server.on('connection', (ws: WebSocket) => {
         initConnection(ws);
     });
@@ -52,17 +57,23 @@ const JSONToObject = <T>(data: string): T => {
     }
 };
 
+// Untrusted input: only {type: <known MessageType>, data: string | null} is accepted.
+const isValidMessage = (m: any): m is Message =>
+    m != null && typeof m === 'object'
+    && Number.isInteger(m.type) && MessageType[m.type] !== undefined
+    && (m.data === null || typeof m.data === 'string');
+
 const initMessageHandler = (ws: WebSocket) => {
     ws.on('message', (raw: WebSocket.RawData) => {
         const data: string = raw.toString();
 
         try {
             const message: Message = JSONToObject<Message>(data);
-            if (message === null) {
-                console.log('could not parse received JSON message: ' + data);
+            if (!isValidMessage(message)) {
+                console.log('invalid message received: %s', data.slice(0, 200));
                 return;
             }
-            console.log('Received message: %s', JSON.stringify(message));
+            console.log('Received message type %d (%d bytes)', message.type, data.length);
             switch (message.type) {
                 case MessageType.QUERY_LATEST:
                     write(ws, responseLatestMsg());
@@ -72,8 +83,8 @@ const initMessageHandler = (ws: WebSocket) => {
                     break;
                 case MessageType.RESPONSE_BLOCKCHAIN:
                     const receivedBlocks: Block[] = JSONToObject<Block[]>(message.data);
-                    if (receivedBlocks === null) {
-                        console.log('invalid blocks received: %s', JSON.stringify(message.data));
+                    if (!Array.isArray(receivedBlocks)) {
+                        console.log('invalid blocks received: %s', String(message.data).slice(0, 200));
                         break;
                     }
                     handleBlockchainResponse(receivedBlocks);
@@ -83,8 +94,8 @@ const initMessageHandler = (ws: WebSocket) => {
                     break;
                 case MessageType.RESPONSE_TRANSACTION_POOL:
                     const receivedTransactions: Transaction[] = JSONToObject<Transaction[]>(message.data);
-                    if (receivedTransactions === null) {
-                        console.log('invalid transaction received: %s', JSON.stringify(message.data));
+                    if (!Array.isArray(receivedTransactions)) {
+                        console.log('invalid transaction received: %s', String(message.data).slice(0, 200));
                         break;
                     }
                     receivedTransactions.forEach((transaction: Transaction) => {
@@ -134,7 +145,10 @@ const responseTransactionPoolMsg = (): Message => ({
 const initErrorHandler = (ws: WebSocket) => {
     const closeConnection = (myWs: WebSocket) => {
         console.log('connection failed to peer: ' + myWs.url);
-        sockets.splice(sockets.indexOf(myWs), 1);
+        const i = sockets.indexOf(myWs);
+        if (i >= 0) { // 'error' and 'close' can both fire: never splice(-1) another peer away
+            sockets.splice(i, 1);
+        }
     };
     ws.on('close', () => closeConnection(ws));
     ws.on('error', () => closeConnection(ws));
@@ -175,7 +189,7 @@ const broadcastLatest = (): void => {
 };
 
 const connectToPeers = (newPeer: string): void => {
-    const ws: WebSocket = new WebSocket(newPeer);
+    const ws: WebSocket = new WebSocket(newPeer, {maxPayload: MAX_P2P_MESSAGE_BYTES});
     ws.on('open', () => {
         initConnection(ws);
     });

@@ -2,7 +2,7 @@ import express from 'express';
 import _ from 'lodash';
 import {
     Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance,
-    getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, sendTransaction
+    getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, MAX_BLOCK_BYTES, sendTransaction
 } from './blockchain.js';
 import {connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {UnspentTxOut} from './transaction.js';
@@ -14,7 +14,7 @@ const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
 
 const initHttpServer = (myHttpPort: number) => {
     const app = express();
-    app.use(express.json());
+    app.use(express.json({limit: MAX_BLOCK_BYTES})); // /mineRawBlock carries a whole block
 
     app.use((err, req, res, next) => {
         if (err) {
