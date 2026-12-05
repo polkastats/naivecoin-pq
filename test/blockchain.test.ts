@@ -62,6 +62,12 @@ const fakeChain = (difficulty: number, secondsBetweenBlocks: number): Block[] =>
     Array.from({ length: 10 }, (_, i) =>
         new Block(i + 1, 'h', 'p', genesis.timestamp + (i + 1) * secondsBetweenBlocks, [], difficulty, 0)));
 
+test('difficulty adjusts on the chain it is given (not the node\'s global chain)', () => {
+    assert.equal(getDifficulty(fakeChain(3, 1)), 4);    // 10 blocks in 9 s: too fast -> harder
+    assert.equal(getDifficulty(fakeChain(3, 10)), 3);   // on target
+    assert.equal(getDifficulty(fakeChain(3, 100)), 2);  // too slow -> easier
+});
+
 test('difficulty never drops below 0 (slow manual mining at difficulty 0)', () => {
     assert.equal(getDifficulty(fakeChain(0, 100)), 0);
 });
