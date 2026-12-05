@@ -1,0 +1,53 @@
+# Threat model — naivecoin-pq
+
+Goal: transaction authorization that survives **both** a quantum attacker (Shor breaks ECDSA)
+**and** a classical break of the new post-quantum scheme. Everything else stays a toy.
+
+## Attackers
+
+| Attacker | Capability | In scope? |
+|---|---|---|
+| Quantum (CRQC) | Runs Shor: recovers a secp256k1 private key from its public key. Runs Grover: square-root speedup on hash preimages / PoW. | Yes |
+| Classical cryptanalyst | Finds a break in ML-DSA (young lattice scheme) or exploits a library bug. | Yes |
+| Network peer | Sends arbitrary WebSocket messages: malformed JSON, huge payloads, tampered txs/blocks. | Yes (DoS + validation) |
+| Majority miner | 51% hash power, reorgs. | No (PoW unchanged) |
+| Local attacker | Reads the wallet file, times signing on the same machine. | No |
+
+## Components
+
+| Component | Quantum | Classical | Action |
+|---|---|---|---|
+| ECDSA signatures | **Broken** (Shor) | `elliptic` has had CVEs | **Hybrid ECDSA + ML-DSA-65**, both must verify; move to noble libraries |
+| Address = raw public key | Key is exposed as soon as coins are received, before any spend | — | **Address = SHA3-256(ecPub ‖ pqPub)**; keys revealed only when spending |
+| SHA-256 (tx id, block hash, PoW) | Grover leaves ~128-bit preimage security | Fine | Keep |
+| PoW | Grover speedup is theoretical (huge circuit depth) | 51% attacks | Keep (out of scope) |
+| P2P transport | Data is public, no confidentiality needed | **DoS via oversized / malformed messages** (txs are ~25× bigger now) | `maxPayload`, `MAX_TX_BYTES`, `MAX_BLOCK_BYTES`, safe JSON parsing |
+| Amounts as JS floats | — | Precision bugs | Stretch goal: integer units |
+
+## Why hybrid, and why AND
+
+- ECDSA alone: dead once a CRQC exists ("harvest now, forge later" against every exposed key).
+- ML-DSA alone: standardized in 2024 (FIPS 204), much less cryptanalysis than ECDSA, and the JS
+  implementation is not independently audited.
+- **ECDSA AND ML-DSA**: an attacker must break *both*. Security is the max of the two, at the cost of
+  size (each input ≈ 5.4 KB instead of ≈ 200 B).
+
+## Why hash the address
+
+With address = public key, every received output publishes the key that guards it — a quantum attacker
+has unlimited time to run Shor. With address = SHA3-256(keys), the keys appear only in the spending
+input; the attacker's window shrinks to "between broadcast and inclusion". Reusing an address after
+spending re-opens the window for the ECDSA half, but the ML-DSA half still holds.
+
+## Decoding rules (classical robustness)
+
+- Every public key and signature has an exact byte length (ecPub 33, ecSig 64, pqPub 1952, pqSig 3309).
+- Any decode error (non-hex, odd length, wrong length) ⇒ invalid. Validation returns `false`; it never throws.
+- Signed message = `"naivecoin-pq-v1|" ‖ txId` (domain separation from any other use of the keys).
+- The tx id excludes witnesses, so signature malleability cannot change ids.
+
+## Known limitations (accepted)
+
+- `@noble/post-quantum` is not constant-time and not independently audited (self-audit at 0.6.1).
+- No P2P authentication or encryption; no HTTP API authentication.
+- Address reuse exposes the ECDSA public key from the first spend onward.
