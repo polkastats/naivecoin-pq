@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
 import { Block, calculateHash, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock } from '../src/blockchain.js';
-import { getAddressFromSeed, getCoinbaseTransaction, Transaction } from '../src/transaction.js';
+import { getAddressFromSeed, getCoinbaseTransaction, isValidAddress, processTransactions, Transaction } from '../src/transaction.js';
 import { hexToBinary } from '../src/util.js';
 
 const addr = getAddressFromSeed(newSeed());
@@ -55,6 +55,11 @@ test('genesis hash is the real hash of the genesis block', () => {
     assert.equal(genesis.index, 0);
     assert.equal(calculateHash(genesis.index, genesis.previousHash, genesis.timestamp, genesis.data,
         genesis.difficulty, genesis.nonce), genesis.hash);
+});
+
+test('the genesis coinbase is valid and pays a current-format address', () => {
+    assert.notEqual(processTransactions(genesis.data, [], 0), null);
+    assert.equal(isValidAddress(genesis.data[0].txOuts[0].address), true);
 });
 
 // Blocks 1..10 after genesis; getDifficulty only looks at index, timestamp and difficulty.

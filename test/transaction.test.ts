@@ -112,11 +112,13 @@ test('tx id excludes the witness and keeps the original algorithm/encoding', () 
     assert.equal(getTransactionId(oldGenesis), 'e655f6a5f26dc9b4cac6e46f52336428287759cf81ef5ff10854f69d68f43fa3');
 });
 
-test('isValidAddress accepts only 64 lowercase hex characters', () => {
+test('isValidAddress accepts only a known version byte + 64 lowercase hex characters', () => {
     assert.equal(isValidAddress(addrA), true);
     assert.equal(isValidAddress(addrA.toUpperCase()), false);
     assert.equal(isValidAddress(addrA.slice(1)), false);
-    assert.equal(isValidAddress('04' + 'ab'.repeat(64)), false); // old public-key format
+    assert.equal(isValidAddress(addrA.slice(2)), false); // unversioned 64-hex format
+    assert.equal(isValidAddress('ff' + addrA.slice(2)), false); // unknown version: coins would be unspendable
+    assert.equal(isValidAddress('04' + 'ab'.repeat(64)), false); // original naivecoin public-key format
     assert.equal(isValidAddress(undefined as any), false);
 });
 

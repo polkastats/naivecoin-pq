@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressFromSeed, HybridWitness, newSeed, signHybrid, SIZES, verifyHybrid } from '../src/crypto.js';
+import { sha3_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
+import {
+  addressFromSeed, HybridWitness, keysFromSeed, newSeed, signHybrid, SIZES, verifyHybrid, verifyWitness,
+} from '../src/crypto.js';
 
 const seed = newSeed();
 const address = addressFromSeed(seed);
@@ -14,7 +18,26 @@ test('witness fields have the exact expected sizes', () => {
   assert.equal(w.pqPub.length, SIZES.pqPub * 2);
   assert.equal(w.ecSig.length, SIZES.ecSig * 2);
   assert.equal(w.pqSig.length, SIZES.pqSig * 2);
-  assert.match(address, /^[0-9a-f]{64}$/);
+  assert.match(address, /^01[0-9a-f]{64}$/);
+});
+
+test('address = version || SHA3-256(version || ecPub || pqPub), version 01 = hybrid', () => {
+  const k = keysFromSeed(seed);
+  const v = Uint8Array.of(0x01);
+  assert.equal(address, '01' + bytesToHex(sha3_256(concatBytes(v, k.ecPub, k.pqPub))));
+  // the version is part of the hash input, not just a prefix on the old address
+  assert.notEqual(address.slice(2), bytesToHex(sha3_256(concatBytes(k.ecPub, k.pqPub))));
+});
+
+test('verifyWitness dispatches on the address version; unknown versions are invalid', () => {
+  assert.equal(verifyWitness(address, txA, w), true);
+  for (const v of ['00', '02', 'ff']) {
+    assert.equal(verifyWitness(v + address.slice(2), txA, w), false, `version ${v}`);
+  }
+  assert.equal(verifyWitness(address.slice(2), txA, w), false, 'unversioned (old) address');
+  assert.equal(verifyWitness(undefined as unknown as string, txA, w), false);
+  assert.doesNotThrow(() => verifyWitness(address, txA, 'junk'));
+  assert.equal(verifyWitness(address, txA, 'junk'), false);
 });
 
 test('valid hybrid signature is accepted', () => {
