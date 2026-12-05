@@ -38,9 +38,17 @@ const pageErrors: string[] = [];
 const openPage = async (url: string) => {
     const profile = join(dir, 'profile');
     browser = spawn(browserPath!, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-        '--no-first-run', '--no-default-browser-check', '--no-sandbox', 'about:blank'], { stdio: 'ignore' });
+        '--no-first-run', '--no-default-browser-check', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+        'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let browserErr = '';
+    browser.stderr!.on('data', (d) => { browserErr = (browserErr + d).slice(-2000); });
     const portFile = join(profile, 'DevToolsActivePort');
-    await waitFor('browser DevTools port', async () => existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n'));
+    try {
+        // A cold start on a CI runner can take well over 10 s.
+        await waitFor('browser DevTools port', async () => existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n'), 30000);
+    } catch (e) {
+        throw Error(`${e.message}; browser exit code ${browser.exitCode}; stderr: ${browserErr || '(empty)'}`);
+    }
     const [port, path] = readFileSync(portFile, 'utf8').split('\n');
     cdp = new WebSocket(`ws://127.0.0.1:${port}${path}`);
     await new Promise((resolve, reject) => { cdp!.once('open', resolve); cdp!.once('error', reject); });
