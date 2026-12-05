@@ -19,9 +19,21 @@ export function keysFromSeed(seedHex: string) {
   return { ecSk, ecPub: secp256k1.getPublicKey(ecSk), pqSk: pq.secretKey, pqPub: pq.publicKey };
 }
 
-// Address = SHA3-256(ecPub33 || pqPub1952): public keys stay hidden until the first spend.
+// Address = version || SHA3-256(version || public keys), hex: 66 characters. Public keys stay hidden until the
+// first spend. The version byte says which scheme protects the coins (crypto-agility); it is hashed too, so the
+// key bytes of one scheme can never produce another scheme's address.
+export const ADDRESS_VERSIONS: Record<string, string> = {
+  '01': 'hybrid secp256k1 ECDSA + ML-DSA-65',
+};
+const V_HYBRID = 0x01;
+
+const versionedAddress = (version: number, publicKeys: Uint8Array): string => {
+  const v = Uint8Array.of(version);
+  return bytesToHex(concatBytes(v, sha3_256(concatBytes(v, publicKeys))));
+};
+
 export const addressOf = (ecPub: Uint8Array, pqPub: Uint8Array): string =>
-  bytesToHex(sha3_256(concatBytes(ecPub, pqPub)));
+  versionedAddress(V_HYBRID, concatBytes(ecPub, pqPub));
 
 export const addressFromSeed = (seedHex: string): string => {
   const k = keysFromSeed(seedHex);
@@ -40,6 +52,16 @@ export function signHybrid(seedHex: string, txId: string): HybridWitness {
     ecSig: bytesToHex(secp256k1.sign(m, k.ecSk)),   // 64 B compact, low-S enforced
     pqSig: bytesToHex(ml_dsa65.sign(m, k.pqSk)),
   };
+}
+
+// Spending: the version of the address being spent picks the verifier. Unknown version: invalid.
+// Never throws.
+export function verifyWitness(address: string, txId: string, witness: unknown): boolean {
+  if (typeof address !== 'string') return false;
+  switch (address.slice(0, 2)) {
+    case '01': return verifyHybrid(address, txId, witness as HybridWitness);
+    default: return false;
+  }
 }
 
 // Never throws: any decoding problem means "invalid".

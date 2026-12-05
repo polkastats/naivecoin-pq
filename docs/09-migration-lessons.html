@@ -75,7 +75,7 @@ Before touching code, write down what you're defending against, component by com
 <thead><tr><th>Component</th><th>Quantum</th><th>Classical</th><th>Action</th></tr></thead>
 <tbody>
 <tr><td>ECDSA signatures</td><td>Broken (Shor)</td><td><code>elliptic</code> has had CVEs</td><td>Hybrid ECDSA + ML-DSA, both verified</td></tr>
-<tr><td>Address = public key</td><td>Key exposed before any spend</td><td>—</td><td>Address = SHA3-256 of both keys</td></tr>
+<tr><td>Address = public key</td><td>Key exposed before any spend</td><td>—</td><td>Address = version byte + SHA3-256 of both keys</td></tr>
 <tr><td>SHA-256 (ids, PoW)</td><td>~128-bit after Grover: fine</td><td>Fine</td><td>Keep</td></tr>
 <tr><td>P2P transport</td><td>Public data anyway</td><td>DoS from oversized messages</td><td>Size limits, strict parsing</td></tr>
 </tbody>
@@ -146,7 +146,7 @@ the keys, and the genesis block. It also makes address reuse a security question
 <h2 id="size-is-the-bill">8. Size is the bill: measure, then set limits</h2>
 <p>
 Hybrid inputs are 43× larger. Verification only doubles. Before setting any limit, measure real transactions;
-our 64&nbsp;KiB limit allows six inputs with 64 bytes to spare, a fact wallets need to know. Then enforce limits
+our 64&nbsp;KiB limit allows six inputs with 60 bytes to spare, a fact wallets need to know. Then enforce limits
 <em>in consensus</em> (transaction validation), not only at the pool, or miners can bypass them
 (<a href="06-transaction-pool.html#size-limits">Chapter 6</a>).
 </p>
@@ -214,9 +214,10 @@ exercise the AND logic instead of stopping at a decoding error.
 <h2 id="plan-the-next-migration">12. Plan for the next migration</h2>
 <p>
 Today's post-quantum choice won't be the last. Naivecoin-PQ leaves the door open in small ways: the signed message is
-versioned (<code>v1</code>), cryptographic dependencies are pinned to exact versions, and the project's stretch goals
-include an address <strong>version byte</strong> (<code>01</code> = hybrid v1) so a future scheme can coexist with this
-one, and <strong>SLH-DSA</strong> addresses for cold storage. Being able to change cryptography without another
+versioned (<code>v1</code>), cryptographic dependencies are pinned to exact versions, and every address starts with a
+<strong>version byte</strong> (<code>01</code> = hybrid v1, <a href="04-hybrid-signatures.html#versioned-addresses">Chapter 4</a>)
+so a future scheme can coexist with this one. A stretch goal, <strong>SLH-DSA</strong> addresses for cold storage, would
+be the second version. Being able to change cryptography without another
 flag-day migration is called <em>crypto-agility</em>.
 </p>
 <div class="callout note"><span class="callout-title">Library maturity is part of the design</span>

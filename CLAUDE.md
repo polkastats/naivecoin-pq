@@ -67,7 +67,7 @@ Key facts:
 
 1. **Hybrid signature per input**: secp256k1 ECDSA (compact 64 B, low-S) **and** ML-DSA-65 (FIPS 204).
    An input is valid only if **both** verify.
-2. **Address** = `hex(SHA3-256(ecPub33 ‖ pqPub1952))` → 64 hex characters.
+2. **Address** = `hex(01 ‖ SHA3-256(01 ‖ ecPub33 ‖ pqPub1952))` → 66 hex characters (version byte `01` = hybrid, added in #25).
    Outputs store only the address. **Inputs carry both public keys**, like Bitcoin's P2PKH.
 3. **Wallet** stores a **single 32-byte seed** (hex).
    - ML-DSA keys: `ml_dsa65.keygen(seed)`
@@ -219,7 +219,8 @@ Integration:
 
 ## 10. Stretch goals (only after phases 0–6)
 
-1. **Address version byte** (`01` = hybrid v1) for crypto-agility.
+1. ~~**Address version byte** (`01` = hybrid v1) for crypto-agility.~~ Done (#25): address =
+   `hex(01 ‖ SHA3-256(01 ‖ ecPub ‖ pqPub))`, 66 hex characters; `verifyWitness` dispatches on the version.
 2. **SLH-DSA** (`@noble/post-quantum/slh-dsa.js`) as an alternative scheme for "cold" addresses:
    security rests on hash functions only, signatures roughly 8–17 KB.
 3. ~~**Integer amounts** instead of JS floats.~~ Done (#5).

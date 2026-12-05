@@ -31,19 +31,20 @@ class Block {
     }
 }
 
-// New chain for the hybrid-signature format (no migration from the original naivecoin chain).
+// New chain for the versioned hybrid-address format (no migration from earlier chains).
 // Generated with scripts/genesis.ts; the seed owning this output was discarded.
+// Key order matters: the block hash covers JSON.stringify(data), so this literal keeps scripts/genesis.ts's order.
 const genesisTransaction = {
-    'txIns': [{'witness': null, 'txOutId': '', 'txOutIndex': 0}],
+    'id': 'a32747f307652a0520625a9eb5711e010b8687337a3870af844aafcd98038967',
+    'txIns': [{'txOutId': '', 'txOutIndex': 0, 'witness': null}],
     'txOuts': [{
-        'address': 'c7875086ba908f9c621c577a260c930b47f02e1ff2109f5ae9ae5f2dc79fe1bc',
+        'address': '01a091945aa2db984679d0fec9b4a8395d59befaf0cf3b8d0364b9017d608dfa45',
         'amount': 50
-    }],
-    'id': '6823249f2142c5a3bd1e80431c8c0155aa38661d063b8d128690047dc33bcad9'
+    }]
 };
 
 const genesisBlock: Block = new Block(
-    0, 'd76603f1b3d70f0c87bcfa258b72c033f7dfffa0c809d930099d3abb387cadd1', '', 1796465161, [genesisTransaction], 0, 0
+    0, '3cdd05e11afffdbf44a846fe01e70baa64d55341353385a07542b4651e4b9904', '', 1796479930, [genesisTransaction], 0, 0
 );
 
 let blockchain: Block[] = [genesisBlock];

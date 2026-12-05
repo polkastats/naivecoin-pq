@@ -111,12 +111,13 @@ the weaker of the two, worse than either alone. The price of AND is carrying bot
 </p>
 
 <h2>Hiding public keys behind a hash</h2>
-<p>A Naivecoin-PQ address is a hash of both public keys:</p>
-<pre><code data-lang="text">address = hex( SHA3-256( ecPub (33 B) ‖ pqPub (1,952 B) ) )      → 64 hex characters</code></pre>
+<p>A Naivecoin-PQ address is a version byte followed by a hash of both public keys:</p>
+<pre><code data-lang="text">address = hex( 01 ‖ SHA3-256( 01 ‖ ecPub (33 B) ‖ pqPub (1,952 B) ) )      → 66 hex characters</code></pre>
 <p>
 Outputs store only that hash. The keys appear on chain for the first time when the owner spends, inside the input's
 witness. The verifier then checks two things: that the keys hash to the address being spent, and that both
-signatures verify under those keys. Bitcoin's pay-to-public-key-hash (P2PKH) outputs work the same way.
+signatures verify under those keys. Bitcoin's pay-to-public-key-hash (P2PKH) outputs work the same way. The
+leading <code>01</code> is the address version (<a href="#versioned-addresses">below</a>).
 </p>
 <figure class="diagram" aria-labelledby="addr-cap">
 <svg viewBox="0 0 760 270" role="img" aria-label="Seed derives ECDSA and ML-DSA keys; their public keys hash to the address">
@@ -146,7 +147,7 @@ signatures verify under those keys. Bitcoin's pay-to-public-key-hash (P2PKH) out
 
     <rect x="620" y="101" width="130" height="64" rx="10" class="box-accent"/>
     <text x="685" y="126" text-anchor="middle" font-weight="700">address</text>
-    <text x="685" y="146" text-anchor="middle" class="mono muted" font-size="11">SHA3-256(…)</text>
+    <text x="685" y="146" text-anchor="middle" class="mono muted" font-size="11">01 ‖ SHA3-256(…)</text>
   </g>
   <path d="M140,125 C170,125 170,62 198,62" class="line" marker-end="url(#arr4)"/>
   <path d="M140,141 C170,141 170,204 198,204" class="line" marker-end="url(#arr4)"/>
@@ -156,12 +157,12 @@ signatures verify under those keys. Bitcoin's pay-to-public-key-hash (P2PKH) out
   <path d="M580,204 C605,204 600,142 618,142" class="line" marker-end="url(#arr4)"/>
   <text x="380" y="262" text-anchor="middle" class="muted" font-size="11">Outputs store only the address. The two public keys are revealed in the witness when the coins are spent.</text>
 </svg>
-<figcaption id="addr-cap">One seed derives both key pairs (<a href="05-wallet.html">Chapter 5</a>); the address is a hash of both public keys.</figcaption>
+<figcaption id="addr-cap">One seed derives both key pairs (<a href="05-wallet.html">Chapter 5</a>); the address is a version byte plus a hash of both public keys.</figcaption>
 </figure>
 <div class="callout pq"><span class="callout-title">Post-quantum change: what the hash buys</span>
 With hashed addresses, a quantum attacker gets the ECDSA key only when the owner broadcasts a spend, and has until
 the transaction is mined to forge a competing one. The ML-DSA half still has to be broken too. The hash also
-<em>shrinks</em> outputs: 64 hex characters instead of 130. One caveat: reusing an address after spending from it
+<em>shrinks</em> outputs: 66 hex characters instead of 130. One caveat: reusing an address after spending from it
 re-exposes the ECDSA key for good (<a href="05-wallet.html#address-reuse">Chapter 5</a>).
 </div>
 <div class="compare">
@@ -171,12 +172,52 @@ const key = ec.keyFromPublic(address, 'hex');
 const validSignature: boolean =
     key.verify(transaction.id, txIn.signature);</code></pre></div>
 <div class="after"><p class="label">Naivecoin-PQ: validateTxIn</p>
-<pre><code>// Keys must hash to the UTXO address, and
-// BOTH ECDSA and ML-DSA signatures must verify.
-if (!verifyHybrid(referencedUTxOut.address,
-                  transaction.id, txIn.witness)) {
+<pre><code>// The address version picks the verifier. For 01:
+// the keys must hash to the address, and BOTH
+// ECDSA and ML-DSA signatures must verify.
+if (!verifyWitness(referencedUTxOut.address,
+                   transaction.id, txIn.witness)) {
     return false;
 }</code></pre></div>
+</div>
+
+<h3 id="versioned-addresses">Versioned addresses</h3>
+<p>
+Nothing in a bare hash says which scheme protects the coins behind it. That's fine while there's only one scheme, but
+this migration won't be the last (<a href="09-migration-lessons.html#plan-the-next-migration">Chapter 9</a>). So every
+address starts with a <strong>version byte</strong>. <code>01</code> means hybrid secp256k1 ECDSA + ML-DSA-65, the
+only version so far. A second scheme gets the next number and lives side by side with the first, and old coins
+never have to move. Being able to change cryptography without a flag day is called <em>crypto-agility</em>.
+</p>
+<p>Three details make the version byte work:</p>
+<ul>
+<li><strong>It's hashed as well as prefixed.</strong> The hash input starts with the version too, so the key bytes of
+one scheme can never produce another scheme's address, even if a future key format happened to have the same length.</li>
+<li><strong>The address picks the verifier.</strong> The witness carries no version; the address being spent already
+says how to check it. An unknown version is simply invalid:</li>
+</ul>
+<pre><code>export function verifyWitness(address: string, txId: string, witness: unknown): boolean {
+  if (typeof address !== 'string') return false;
+  switch (address.slice(0, 2)) {
+    case '01': return verifyHybrid(address, txId, witness as HybridWitness);
+    default: return false;
+  }
+}</code></pre>
+<ul>
+<li><strong>Outputs must use a known version.</strong> <code>isValidAddress</code> rejects an output to version
+<code>ff</code>, because no node could ever verify a spend from it, and the coins would be burned.</li>
+</ul>
+<div class="callout lesson"><span class="callout-title">Trade-off: hard fork or soft fork</span>
+<p>
+Refusing unknown versions protects users from typos, but it means adding a version is a <em>hard fork</em>: nodes that
+don't know <code>02</code> reject blocks paying to it, so everyone must upgrade at once.
+</p>
+<p>
+Bitcoin's SegWit made the opposite choice: outputs to unknown witness versions are valid and <em>anyone</em> can spend
+them. That's only safe because nobody sends coins there before the new rules are active. Old nodes keep accepting the
+new outputs, and upgraded nodes enforce the new rules on top, so a new version is a <em>soft fork</em>. It's more
+flexible, but harder to explain and easier to get wrong. For a toy chain the hard-fork rule is the simpler lesson.
+</p>
 </div>
 
 <h2>The witness</h2>
@@ -229,9 +270,14 @@ export function keysFromSeed(seedHex: string) {
   return { ecSk, ecPub: secp256k1.getPublicKey(ecSk), pqSk: pq.secretKey, pqPub: pq.publicKey };
 }
 
-// Address = SHA3-256(ecPub33 || pqPub1952): public keys stay hidden until the first spend.
+// Address = version || SHA3-256(version || public keys), hex: 66 characters.
+const versionedAddress = (version: number, publicKeys: Uint8Array): string =&gt; {
+  const v = Uint8Array.of(version);
+  return bytesToHex(concatBytes(v, sha3_256(concatBytes(v, publicKeys))));
+};
+
 export const addressOf = (ecPub: Uint8Array, pqPub: Uint8Array): string =&gt;
-  bytesToHex(sha3_256(concatBytes(ecPub, pqPub)));
+  versionedAddress(V_HYBRID, concatBytes(ecPub, pqPub));   // V_HYBRID = 0x01
 
 // Domain separation: these keys never sign a bare tx id.
 const msgFor = (txId: string) =&gt; concatBytes(DOMAIN, hexToBytes(txId));

@@ -8,7 +8,7 @@ Node 22.14, `@noble/post-quantum` 0.7.1, `@noble/curves` 2.4.0. Times are means;
 
 | | Original naivecoin | naivecoin-pq (hybrid) | Change |
 |---|---|---|---|
-| 1-input, 2-output tx | 659 B | 11,141 B | **16.9×** |
+| 1-input, 2-output tx | 659 B | 11,145 B | **16.9×** |
 | Each extra input | 251 B | 10,866 B | **43×** |
 | Txs per 1 MiB block (1-in/2-out) | ~1,588 | **94** | **17× fewer** |
 | Throughput at 10 s blocks | ~159 tx/s | **~9.4 tx/s** | 17× lower |
@@ -38,16 +38,16 @@ does not affect consensus.
 
 Byte budget of one input (binary): ML-DSA public key 1,952 + signature 3,309 + ECDSA compressed key 33 +
 compact signature 64 = **5,358 B**. Hex in JSON doubles that, plus field names: **10,866 B per input**.
-Outputs shrink slightly: the address is 64 hex characters instead of a 130-hex public key.
+Outputs shrink slightly: the address is 66 hex characters (version byte + hash) instead of a 130-hex public key.
 
 | inputs | old JSON bytes | new JSON bytes | growth | fits `MAX_TX_BYTES` | validate ms |
 |---|---|---|---|---|---|
-| 1 | 659 | 11,141 | 16.9× | yes | 11.3 |
-| 2 | 910 | 22,007 | 24.2× | yes | 22.6 |
-| 4 | 1,412 | 43,740 | 31.0× | yes | 45.9 |
-| 6 | 1,914 | 65,472 | 34.2× | yes | 67.0 |
-| 7 | 2,165 | 76,338 | 35.3× | **no** | 90.3 |
-| 10 | 2,918 | 108,936 | 37.3× | **no** | 115.1 |
+| 1 | 659 | 11,145 | 16.9× | yes | 11.3 |
+| 2 | 910 | 22,011 | 24.2× | yes | 22.6 |
+| 4 | 1,412 | 43,744 | 31.0× | yes | 45.9 |
+| 6 | 1,914 | 65,476 | 34.2× | yes | 67.0 |
+| 7 | 2,165 | 76,342 | 35.3× | **no** | 90.3 |
+| 10 | 2,918 | 108,940 | 37.3× | **no** | 115.1 |
 
 "Old" sizes are the same tx shape in the original format, using a typical 71-byte DER signature.
 
@@ -55,7 +55,7 @@ Outputs shrink slightly: the address is 64 hex characters instead of a 130-hex p
 
 | Limit | Value | Reasoning |
 |---|---|---|
-| `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **6 inputs** (65,472 B). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
+| `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **6 inputs** (65,476 B). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
 | `MAX_BLOCK_BYTES` (`blockchain.ts`) | 1 MiB | 94 typical txs, ~1.1 s to validate on a laptop: safely under the 10 s block interval. |
 | `MAX_POOL_BYTES` (`transactionPool.ts`) | 4 MiB | About 4 blocks of waiting payments; equal to `MAX_BATCH_BYTES`, so the whole pool fits in one gossip message. A full pool refuses new txs (no fees, so nothing to rank for eviction). `/mineBlock` fills each block within `MAX_BLOCK_BYTES`, oldest first. |
 | `MAX_P2P_MESSAGE_BYTES` (`p2p.ts`, ws `maxPayload`) | 16 MiB | Hard cap on any incoming message; bigger ones close the connection (code 1009). |
@@ -68,9 +68,12 @@ JSON would halve every size here. It's an obvious next step, but out of scope.
 
 - **Hybrid AND, not OR.** A forger must break secp256k1 **and** ML-DSA-65. ECDSA guards against an undiscovered
   classical break of young lattice crypto (or a bug in an unaudited JS library); ML-DSA guards against Shor.
-- **Address = SHA3-256(ecPub ‖ pqPub).** Outputs reveal no public key, so Shor has nothing to work on until the
-  owner spends. Inputs carry both keys (like Bitcoin's P2PKH), and the verifier checks that they hash to the
-  address before checking signatures.
+- **Address = version ‖ SHA3-256(version ‖ ecPub ‖ pqPub).** Outputs reveal no public key, so Shor has nothing to
+  work on until the owner spends. Inputs carry both keys (like Bitcoin's P2PKH), and the verifier checks that they
+  hash to the address before checking signatures.
+- **Version byte** (`01` = hybrid). It picks the verifier (`verifyWitness`), so a second scheme can be added later
+  without moving old coins. It is hashed as well as prefixed (domain separation). Outputs to unknown versions are
+  refused, so they can't burn coins; the price is that adding a version is a hard fork.
 - **One 32-byte seed** derives both key pairs: a single secret to back up.
 - **Domain-separated message** (`"naivecoin-pq-v1|" ‖ txId`): signatures can't be replayed into another protocol
   that signs raw 32-byte hashes with the same keys.

@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import _ from 'lodash';
-import { addressFromSeed, HybridWitness, signHybrid, verifyHybrid } from './crypto.js';
+import { ADDRESS_VERSIONS, addressFromSeed, HybridWitness, signHybrid, verifyWitness } from './crypto.js';
 
 const COINBASE_AMOUNT: number = 50;
 
@@ -181,7 +181,7 @@ const validateTxIn = (txIn: TxIn, transaction: Transaction, aUnspentTxOuts: Unsp
         return false;
     }
     // Keys must hash to the UTXO address, and BOTH ECDSA and ML-DSA signatures must verify.
-    if (!verifyHybrid(referencedUTxOut.address, transaction.id, txIn.witness)) {
+    if (!verifyWitness(referencedUTxOut.address, transaction.id, txIn.witness)) {
         console.log('invalid txIn witness, txId: %s address: %s', transaction.id, referencedUTxOut.address);
         return false;
     }
@@ -258,7 +258,7 @@ const processTransactions = (aTransactions: Transaction[], aUnspentTxOuts: Unspe
 
 const getAddressFromSeed = (seed: string): string => addressFromSeed(seed);
 
-// Shape only; exact byte lengths are checked by verifyHybrid.
+// Shape only; exact byte lengths are checked by the verifier (verifyWitness).
 const isValidWitnessStructure = (w: HybridWitness): boolean =>
     w != null && typeof w === 'object'
     && typeof w.ecPub === 'string' && typeof w.pqPub === 'string'
@@ -348,10 +348,11 @@ const isValidTransactionStructure = (transaction: Transaction) => {
     return true;
 };
 
-// valid address = hex(SHA3-256(ecPub || pqPub)): exactly 64 lowercase hex characters
+// valid address = known version byte + SHA3-256 hash: exactly 66 lowercase hex characters. Outputs to an unknown
+// version are refused: no node could ever verify a spend from them, so the coins would be burned.
 const isValidAddress = (address: string): boolean => {
-    if (typeof address !== 'string' || !/^[0-9a-f]{64}$/.test(address)) {
-        console.log('invalid address (expected 64 lowercase hex characters): %s', String(address).slice(0, 140));
+    if (typeof address !== 'string' || !/^[0-9a-f]{66}$/.test(address) || !(address.slice(0, 2) in ADDRESS_VERSIONS)) {
+        console.log('invalid address (expected a known version byte + 64 hex characters): %s', String(address).slice(0, 140));
         return false;
     }
     return true;

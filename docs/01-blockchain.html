@@ -169,24 +169,26 @@ the swap changed nothing.
 The first block is hard-coded. Every node starts from it, and a chain whose block 0 differs is rejected
 outright:
 </p>
-<pre><code>// New chain for the hybrid-signature format (no migration from the original naivecoin chain).
+<pre><code>// New chain for the versioned hybrid-address format (no migration from earlier chains).
 const genesisTransaction = {
-    'txIns': [{'witness': null, 'txOutId': '', 'txOutIndex': 0}],
+    'id': 'a32747f307652a0520625a9eb5711e010b8687337a3870af844aafcd98038967',
+    'txIns': [{'txOutId': '', 'txOutIndex': 0, 'witness': null}],
     'txOuts': [{
-        'address': 'c7875086ba908f9c621c577a260c930b47f02e1ff2109f5ae9ae5f2dc79fe1bc',
+        'address': '01a091945aa2db984679d0fec9b4a8395d59befaf0cf3b8d0364b9017d608dfa45',
         'amount': 50
-    }],
-    'id': '6823249f2142c5a3bd1e80431c8c0155aa38661d063b8d128690047dc33bcad9'
+    }]
 };
 
 const genesisBlock: Block = new Block(
-    0, 'd76603f1b3d70f0c87bcfa258b72c033f7dfffa0c809d930099d3abb387cadd1', '', 1796465161, [genesisTransaction], 0, 0
+    0, '3cdd05e11afffdbf44a846fe01e70baa64d55341353385a07542b4651e4b9904', '', 1796479930, [genesisTransaction], 0, 0
 );</code></pre>
 <p>
-The address is 64 hex characters: a hash of two public keys (<a href="04-hybrid-signatures.html">Chapter 4</a>).
+The address is 66 hex characters: a version byte and a hash of two public keys
+(<a href="04-hybrid-signatures.html#versioned-addresses">Chapter 4</a>).
 The original genesis paid a 130-character raw ECDSA public key, which the new address rules reject, so the
 migration started a new chain. <code>scripts/genesis.ts</code> generated this block from a random seed and then
-threw the seed away, so nobody can spend the genesis coins.
+threw the seed away, so nobody can spend the genesis coins. The order of the keys in the literal matters: the block
+hash covers the transactions' JSON, so the literal keeps the order in which the script hashed them.
 </p>
 <div class="callout bug"><span class="callout-title">Upstream curiosity: a genesis hash nobody computed</span>
 While pinning the hash function, the original genesis hash <code>91a73664…</code> turned out not to be the

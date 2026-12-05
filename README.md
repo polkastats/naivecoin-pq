@@ -9,7 +9,8 @@ Still a toy, kept as simple as possible.
 **📖 Tutorial: [polkastats.github.io/naivecoin-pq](https://polkastats.github.io/naivecoin-pq/)**: the full life cycle of the
 chain, chapter by chapter, and what migrating it to hybrid post-quantum signatures taught us. Sources in [docs/](docs/).
 
-- **Address** = `hex(SHA3-256(ecPub33 ‖ pqPub1952))` (64 hex characters). Public keys stay hidden until you spend.
+- **Address** = `hex(01 ‖ SHA3-256(01 ‖ ecPub33 ‖ pqPub1952))` (66 hex characters). The version byte `01` names
+  the scheme (hybrid ECDSA + ML-DSA-65), so others can be added later. Public keys stay hidden until you spend.
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
 - **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
 - New genesis block: this chain is incompatible with the original naivecoin.
@@ -65,7 +66,7 @@ curl http://localhost:3001/address
 
 ##### Send transaction
 ```
-curl -H "Content-type: application/json" --data '{"address": "<64-hex address>", "amount" : 35}' http://localhost:3001/sendTransaction
+curl -H "Content-type: application/json" --data '{"address": "<66-hex address>", "amount" : 35}' http://localhost:3001/sendTransaction
 ```
 
 ##### Query transaction pool
@@ -75,7 +76,7 @@ curl http://localhost:3001/transactionPool
 
 ##### Mine transaction
 ```
-curl -H "Content-type: application/json" --data '{"address": "<64-hex address>", "amount" : 35}' http://localhost:3001/mineTransaction
+curl -H "Content-type: application/json" --data '{"address": "<66-hex address>", "amount" : 35}' http://localhost:3001/mineTransaction
 ```
 
 ##### Get balance
@@ -85,7 +86,7 @@ curl http://localhost:3001/balance
 
 ##### Query information about a specific address
 ```
-curl http://localhost:3001/address/<64-hex address>
+curl http://localhost:3001/address/<66-hex address>
 ```
 
 ##### Add peer

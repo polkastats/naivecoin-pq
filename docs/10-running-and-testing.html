@@ -95,7 +95,7 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 <tr><td>GET</td><td><code>/blocks</code></td><td>The whole chain</td></tr>
 <tr><td>GET</td><td><code>/block/:hash</code></td><td>One block by hash</td></tr>
 <tr><td>GET</td><td><code>/transaction/:id</code></td><td>One mined transaction by id</td></tr>
-<tr><td>GET</td><td><code>/address</code></td><td>This node's address (64 hex characters)</td></tr>
+<tr><td>GET</td><td><code>/address</code></td><td>This node's address (66 hex characters, starting <code>01</code>)</td></tr>
 <tr><td>GET</td><td><code>/address/:address</code></td><td>Unspent outputs of any address</td></tr>
 <tr><td>GET</td><td><code>/balance</code></td><td>This node's balance</td></tr>
 <tr><td>GET</td><td><code>/unspentTransactionOutputs</code></td><td>The whole UTXO set</td></tr>
@@ -197,7 +197,6 @@ spend the genesis coins.
 <h2>Where to go next</h2>
 <p>The project's stretch goals are good exercises, roughly from easiest to hardest:</p>
 <ol>
-<li><strong>An address version byte</strong> (<code>01</code> = hybrid v1), the first step towards crypto-agility.</li>
 <li><strong>Fork-point search</strong> in chain sync, so resolving a fork near the tip doesn't re-download everything.</li>
 <li><strong>SLH-DSA cold addresses</strong> using <code>@noble/post-quantum/slh-dsa.js</code>: security from hash functions alone, at 8–17&nbsp;KB per signature.</li>
 <li><strong>A browser wallet</strong>: the noble libraries run in the browser, so keys never need to leave the user's machine.</li>
