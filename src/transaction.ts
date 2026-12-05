@@ -1,6 +1,6 @@
-import * as CryptoJS from 'crypto-js';
-import * as ecdsa from 'elliptic';
-import * as _ from 'lodash';
+import CryptoJS from 'crypto-js';
+import ecdsa from 'elliptic';
+import _ from 'lodash';
 
 const ec = new ecdsa.ec('secp256k1');
 

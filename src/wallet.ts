@@ -1,9 +1,9 @@
-import {ec} from 'elliptic';
+import elliptic from 'elliptic';
 import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'fs';
-import * as _ from 'lodash';
-import {getPublicKey, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction';
+import _ from 'lodash';
+import {getPublicKey, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction.js';
 
-const EC = new ec('secp256k1');
+const EC = new elliptic.ec('secp256k1');
 const privateKeyLocation = process.env.PRIVATE_KEY || 'node/wallet/private_key';
 
 const getPrivateFromWallet = (): string => {

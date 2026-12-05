@@ -1,21 +1,20 @@
-import * as  bodyParser from 'body-parser';
-import * as express from 'express';
-import * as _ from 'lodash';
+import express from 'express';
+import _ from 'lodash';
 import {
     Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance,
     getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, sendTransaction
-} from './blockchain';
-import {connectToPeers, getSockets, initP2PServer} from './p2p';
-import {UnspentTxOut} from './transaction';
-import {getTransactionPool} from './transactionPool';
-import {getPublicFromWallet, initWallet} from './wallet';
+} from './blockchain.js';
+import {connectToPeers, getSockets, initP2PServer} from './p2p.js';
+import {UnspentTxOut} from './transaction.js';
+import {getTransactionPool} from './transactionPool.js';
+import {getPublicFromWallet, initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
 const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
 
 const initHttpServer = (myHttpPort: number) => {
     const app = express();
-    app.use(bodyParser.json());
+    app.use(express.json());
 
     app.use((err, req, res, next) => {
         if (err) {

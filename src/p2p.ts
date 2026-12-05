@@ -1,11 +1,10 @@
-import * as WebSocket from 'ws';
-import {Server} from 'ws';
+import WebSocket, {WebSocketServer} from 'ws';
 import {
     addBlockToChain, Block, getBlockchain, getLatestBlock, handleReceivedTransaction, isValidBlockStructure,
     replaceChain
-} from './blockchain';
-import {Transaction} from './transaction';
-import {getTransactionPool} from './transactionPool';
+} from './blockchain.js';
+import {Transaction} from './transaction.js';
+import {getTransactionPool} from './transactionPool.js';
 
 const sockets: WebSocket[] = [];
 
@@ -23,7 +22,7 @@ class Message {
 }
 
 const initP2PServer = (p2pPort: number) => {
-    const server: Server = new WebSocket.Server({port: p2pPort});
+    const server = new WebSocketServer({port: p2pPort});
     server.on('connection', (ws: WebSocket) => {
         initConnection(ws);
     });
@@ -54,7 +53,8 @@ const JSONToObject = <T>(data: string): T => {
 };
 
 const initMessageHandler = (ws: WebSocket) => {
-    ws.on('message', (data: string) => {
+    ws.on('message', (raw: WebSocket.RawData) => {
+        const data: string = raw.toString();
 
         try {
             const message: Message = JSONToObject<Message>(data);

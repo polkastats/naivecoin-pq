@@ -1,12 +1,12 @@
-import * as CryptoJS from 'crypto-js';
-import * as _ from 'lodash';
-import {broadcastLatest, broadCastTransactionPool} from './p2p';
+import CryptoJS from 'crypto-js';
+import _ from 'lodash';
+import {broadcastLatest, broadCastTransactionPool} from './p2p.js';
 import {
     getCoinbaseTransaction, isValidAddress, processTransactions, Transaction, UnspentTxOut
-} from './transaction';
-import {addToTransactionPool, getTransactionPool, updateTransactionPool} from './transactionPool';
-import {hexToBinary} from './util';
-import {createTransaction, findUnspentTxOuts, getBalance, getPrivateFromWallet, getPublicFromWallet} from './wallet';
+} from './transaction.js';
+import {addToTransactionPool, getTransactionPool, updateTransactionPool} from './transactionPool.js';
+import {hexToBinary} from './util.js';
+import {createTransaction, findUnspentTxOuts, getBalance, getPrivateFromWallet, getPublicFromWallet} from './wallet.js';
 
 class Block {
 

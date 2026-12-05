@@ -1,5 +1,5 @@
-import * as _ from 'lodash';
-import {Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction';
+import _ from 'lodash';
+import {Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction.js';
 
 let transactionPool: Transaction[] = [];
 

@@ -1,5 +1,8 @@
 node_modules
 npm-debug.log
 .idea
+dist
 src/*.js
 src/*.map
+node/wallet/*
+!node/wallet/.gitignore
