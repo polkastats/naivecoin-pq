@@ -115,6 +115,7 @@ sync (issue #1), described next.
 | Message | Data | Purpose |
 |---|---|---|
 | `HELLO` (7) | `{protocol, genesis, nodeId, url?}` | Handshake, first in both directions; nothing else is processed before it. Wrong protocol or genesis, or our own node id: disconnect (#35) |
+| `QUERY_PEERS` (8) / `RESPONSE_PEERS` (9) | — / `string[]` | Peer exchange: up to 32 dialable `ws://` URLs (#36) |
 | `QUERY_LATEST` (0) | — | Ask for the peer's tip |
 | `RESPONSE_BLOCKCHAIN` (2) | `[latestBlock]` | Announce a tip (exactly one block) |
 | `QUERY_BLOCKS` (5) | `{"from": n}` or `{"locator": [{index, hash}, …]}` | Ask for blocks from index `n`, or from just after the last block in common (#27) |

@@ -160,8 +160,8 @@ test('malformed and oversized WebSocket messages do not crash the node', async (
     await sleep(300);
     assert.equal(await alive(A), true);
 
-    // The honest peer B is still connected to A and the network still works end to end.
-    assert.equal((await get(A, '/peers')).length, 1);
+    // The honest peers are still connected to A: B, and C, which found A through B (peer exchange).
+    assert.equal((await get(A, '/peers')).length, 2);
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await waitFor('new block reaches C', async () => (await height(C)) === 4);
     assert.equal((await get(C, '/transactionPool')).length, 0, 'mined tx left the pool');
