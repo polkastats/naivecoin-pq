@@ -209,18 +209,31 @@ npx tsx scripts/genesis.ts   # print a fresh genesis transaction and block hash<
 spend the genesis coins.
 </p>
 
-<h2>Where to go next</h2>
+<h2>Towards a public testnet</h2>
 <p>
-Every stretch goal in the project plan is done. These are the next steps the chapters point at, roughly from easiest to
-hardest:
+Every stretch goal in the project plan is done. The next step is a small public testnet that anyone can join and play
+with. A local network of nodes works today; a public one needs these, in this order (tracked in <a href="https://github.com/polkastats/naivecoin-pq/issues/46">#46</a>):
 </p>
 <ol>
-<li><strong>Authentication on the HTTP API</strong>, so it can listen beyond <code>127.0.0.1</code>.</li>
-<li><strong>A fresh address per payment</strong> (hierarchical deterministic derivation), so keys stay hidden until spent (<a href="05-wallet.html#address-reuse">Chapter 5</a>).</li>
-<li><strong>Fees and mempool eviction</strong>, so a full pool can rank transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>).</li>
-<li><strong>Binary encoding</strong> instead of hex JSON, which halves every size (<a href="08-costs.html#winning-bytes-back">Chapter 8</a>).</li>
-<li><strong>UTXO undo data</strong>, so a fork re-validates only the blocks after the fork point (<a href="07-p2p-network.html#trade-offs-we-accepted">Chapter 7</a>).</li>
+<li><strong>Persistent disk storage</strong>: a restarted node keeps its chain instead of re-downloading it. <a href="https://github.com/polkastats/naivecoin-pq/issues/33">#33</a></li>
+<li><strong>A miner that doesn’t freeze the node</strong>: today <code>findBlock</code> blocks the event loop until it finds a block. <a href="https://github.com/polkastats/naivecoin-pq/issues/34">#34</a></li>
+<li><strong>A P2P handshake</strong>: peers check protocol version and genesis before talking, and learn each other’s public address. <a href="https://github.com/polkastats/naivecoin-pq/issues/35">#35</a></li>
+<li><strong>Peer discovery</strong>: bootstrap peers, peer exchange, reconnect with backoff, connection caps. <a href="https://github.com/polkastats/naivecoin-pq/issues/36">#36</a></li>
+<li><strong>Separate public and admin APIs</strong>: serve the wallet and read-only data to everyone, keep spending and mining on loopback. <a href="https://github.com/polkastats/naivecoin-pq/issues/37">#37</a></li>
+<li><strong>A faucet</strong>: test coins for newcomers, rate-limited per address and per client. <a href="https://github.com/polkastats/naivecoin-pq/issues/38">#38</a></li>
+<li><strong>Limits on misbehaving peers</strong>: message rate limits, a misbehaviour score, temporary bans. <a href="https://github.com/polkastats/naivecoin-pq/issues/39">#39</a></li>
+<li><strong>UTXO undo data</strong>: a fork re-validates only the blocks after the fork point (<a href="07-p2p-network.html#trade-offs-we-accepted">Chapter 7</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/40">#40</a></li>
+<li><strong>Abandoned transactions back to the pool</strong>: a payment on the losing fork of a race isn’t silently dropped. <a href="https://github.com/polkastats/naivecoin-pq/issues/41">#41</a></li>
+<li><strong>Fees and fee-based eviction</strong>: so a full pool ranks transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/42">#42</a></li>
+<li><strong>Tighter timestamp rules</strong>: median time past, so miners can’t skew difficulty. <a href="https://github.com/polkastats/naivecoin-pq/issues/43">#43</a></li>
+<li><strong>Paginated blocks and an explorer</strong>: <code>/blocks</code> pages instead of the whole chain, and a page to look around. <a href="https://github.com/polkastats/naivecoin-pq/issues/44">#44</a></li>
+<li><strong>Deployment and a "Join the testnet" guide</strong>: a Docker image, a local 3-node setup, every setting in one table, a policy for consensus changes. <a href="https://github.com/polkastats/naivecoin-pq/issues/45">#45</a></li>
 </ol>
+<p>
+Two ideas from earlier chapters don't block a testnet and stay open for later: a <strong>fresh address per
+payment</strong> (<a href="05-wallet.html#address-reuse">Chapter 5</a>) and <strong>binary encoding</strong> instead of
+hex JSON (<a href="08-costs.html#winning-bytes-back">Chapter 8</a>).
+</p>
 <p>
 Contributions follow GitHub flow: open an issue, branch, and send a pull request that references it. CI
 (<a href="https://github.com/polkastats/naivecoin-pq/blob/master/.github/workflows/ci.yml">.github/workflows/ci.yml</a>)
