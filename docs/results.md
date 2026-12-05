@@ -86,7 +86,8 @@ a test that failed before the fix:
 
 | Bug | Impact | Fix |
 |---|---|---|
-| Output amounts only had to be `typeof 'number'` | A validly signed tx with 50 in and `[+1000 to self, −950 to anyone]` out minted 950 coins | Amounts must be positive and finite |
+| Output amounts only had to be `typeof 'number'` | A validly signed tx with 50 in and `[+1000 to self, −950 to anyone]` out minted 950 coins | Amounts must be positive |
+| Amounts were floats | `50 + 3e-15 === 50`: a 50-coin input could pay 50 plus any number of 3e-15 outputs, minting coins and spamming the UTXO set | Amounts must be safe integers in the smallest unit (`Number.isSafeInteger`); the wallet refuses anything else |
 | `hasValidHash` logged "difficulty not satisfied" but returned `true` | Blocks needed no proof of work | Return `false`; difficulty must be an integer in [0, 256] and nonce a non-negative integer |
 | Block hash concatenated the tx array (`"[object Object]"`) | A relaying peer could swap the coinbase to itself, or replace txs, without changing hash or PoW | Header includes SHA-256 of the JSON tx list (witnesses included), computed once per mining attempt |
 | Blocks chose their own difficulty | Claim difficulty 0 and collect a 50-coin coinbase per hash | Difficulty must equal `getDifficulty()` of the chain before the block |

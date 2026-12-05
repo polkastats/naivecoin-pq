@@ -140,11 +140,29 @@ test('negative amounts cannot mint coins (50 in -> +1000 / -950 out)', () => {
     assert.equal(validateTransaction(resigned([{ address: addrA, amount: 1000 }, { address: addrB, amount: -950 }]), utxos), false);
 });
 
-test('zero and non-finite amounts are rejected; a re-signed honest split is accepted', () => {
+test('zero and non-finite amounts are rejected; a re-signed honest integer split is accepted', () => {
     assert.equal(validateTransaction(resigned([{ address: addrA, amount: 50 }, { address: addrB, amount: 0 }]), utxos), false);
     assert.equal(validateTransaction(resigned([{ address: addrB, amount: NaN }]), utxos), false);
     assert.equal(validateTransaction(resigned([{ address: addrB, amount: Infinity }]), utxos), false);
     assert.equal(validateTransaction(resigned([{ address: addrA, amount: 25 }, { address: addrB, amount: 25 }]), utxos), true);
+});
+
+test('float rounding cannot create coins (50 in -> 50 + 5 x 3e-15 out)', () => {
+    // 50 + 3e-15 === 50 in floating point, so these outputs "balance" the input with floats.
+    const dust = Array.from({ length: 5 }, () => ({ address: addrB, amount: 3e-15 }));
+    assert.equal(validateTransaction(resigned([{ address: addrA, amount: 50 }, ...dust]), utxos), false);
+});
+
+test('amounts must be safe integers in the smallest unit', () => {
+    assert.equal(validateTransaction(resigned([{ address: addrA, amount: 49.5 }, { address: addrB, amount: 0.5 }]), utxos), false);
+    assert.equal(validateTransaction(resigned([{ address: addrB, amount: 2 ** 53 }]), utxos), false);
+    assert.equal(validateTransaction(resigned([{ address: addrB, amount: '50' as unknown as number }]), utxos), false);
+});
+
+test('the wallet refuses non-integer and non-positive amounts', () => {
+    for (const bad of [0.1, 0, -5, NaN, '30']) {
+        assert.throws(() => createTransaction(addrB, bad as number, seedA, utxos, []), /positive integer/);
+    }
 });
 
 test('a non-coinbase tx without inputs is rejected (free pool spam otherwise)', () => {

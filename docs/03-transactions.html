@@ -228,7 +228,7 @@ address, the transaction id and the witness to <code>verifyHybrid</code>, covere
     return verifyHybrid(referencedUTxOut.address, transaction.id, txIn.witness);
 };</code></pre>
 
-<h3>Two missing structure rules</h3>
+<h3>Missing structure rules</h3>
 <div class="callout bug"><span class="callout-title">Upstream bug: negative amounts minted coins</span>
 <p>
 The original structure check only required <code>typeof amount === 'number'</code>. Step 5 compares sums, and sums
@@ -237,12 +237,29 @@ can balance with a negative term. This transaction spends a 50-coin output, is v
 <pre><code data-lang="json">{ "txIns":  [ { "txOutId": "…", "txOutIndex": 0, "witness": { … } } ],
   "txOuts": [ { "address": "&lt;mine&gt;",   "amount": 1000 },
               { "address": "&lt;anyone&gt;", "amount": -950 } ] }</code></pre>
-<p>50 in, 1000 − 950 = 50 out, and 950 coins created from nothing. Zero, <code>NaN</code> and <code>Infinity</code> were accepted too. Outputs must now be positive and finite:</p>
-<pre><code>} else if (!Number.isFinite(txOut.amount) || txOut.amount &lt;= 0) {
-    // without this, outputs [+1000, -950] balance a 50-coin input and mint 950 coins
-    console.log('txOut amount must be a positive finite number');
+<p>50 in, 1000 − 950 = 50 out, and 950 coins created from nothing. Zero, <code>NaN</code> and <code>Infinity</code> were accepted too.</p>
+</div>
+<div class="callout bug"><span class="callout-title">Upstream bug: float rounding minted coins</span>
+<p>
+Amounts were JavaScript floats, so rounding decided whether a transaction balanced. In floating point
+<code>50 + 3e-15 === 50</code>, so a validly signed transaction spending 50 coins could pay out 50 coins
+<em>plus</em> any number of <code>3e-15</code> outputs: free coins, and free entries in every node's UTXO set.
+Fractions also leaked into the wallet: paying 0.3 from outputs of 0.1 and 0.2 left change of <code>5.55e-17</code>.
+</p>
+<p>
+Real chains count integers in a smallest unit (satoshis, wei). Outputs must now be positive <em>safe integers</em>,
+which rules out both bugs. Integer sums below 2<sup>53</sup> are exact, so step 5's comparison is exact too:
+</p>
+<pre><code>} else if (!Number.isSafeInteger(txOut.amount) || txOut.amount &lt;= 0) {
+    // Amounts are integers in the smallest unit. Negative outputs [+1000, -950] would balance a 50-coin input
+    // and mint 950 coins; float outputs [50, 3e-15, ...] would too, because 50 + 3e-15 === 50.
+    console.log('txOut amount must be a positive integer');
     return false;
 }</code></pre>
+<p>
+The unit didn't change (the coinbase is still 50), so the genesis block and every transaction id stayed the same.
+A chain that wants fractions raises the reward instead, for example to 50 × 10<sup>8</sup> units as Bitcoin does.
+</p>
 </div>
 <div class="callout bug"><span class="callout-title">Upstream bug: transactions with no inputs</span>
 A transaction with no inputs and no outputs passed every check: 0 coins in, 0 out. Having no inputs, it could never
@@ -270,10 +287,6 @@ same output (<code>hasDuplicates</code>):
         .filter(((uTxO) =&gt; !findUnspentTxOut(uTxO.txOutId, uTxO.txOutIndex, consumedTxOuts)))
         .concat(newUnspentTxOuts);
 };</code></pre>
-<div class="callout note"><span class="callout-title">Still a toy: floating-point amounts</span>
-Amounts are JavaScript numbers, so <code>0.1 + 0.2 !== 0.3</code> applies. Real chains count integer base units
-(satoshis, wei). Switching to integers is listed as a stretch goal in the project plan.
-</div>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>
 <footer class="site-footer">

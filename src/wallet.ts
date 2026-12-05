@@ -89,6 +89,9 @@ const filterTxPoolTxs = (unspentTxOuts: UnspentTxOut[], transactionPool: Transac
 
 const createTransaction = (receiverAddress: string, amount: number, seed: string,
                            unspentTxOuts: UnspentTxOut[], txPool: Transaction[]): Transaction => {
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+        throw Error('amount must be a positive integer (smallest unit): ' + JSON.stringify(amount));
+    }
 
     console.log('txPool: %s', JSON.stringify(txPool));
     const myAddress: string = getAddressFromSeed(seed);
