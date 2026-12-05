@@ -102,6 +102,7 @@ These came from the original naivecoin, not from the post-quantum change. Each f
 | Each accepted gossip tx re-broadcast the whole pool | Quadratic traffic: ~1.5 GB per peer for a full pool | Broadcast once per received batch |
 | Duplicate inputs were only checked per block | The pool accepted a tx spending one UTXO twice; `/mineBlock` then built invalid blocks forever, on every node it was gossiped to | Reject duplicate inputs in `isValidTransactionStructure` |
 | The unauthenticated HTTP API listened on every interface | Anyone on the network could spend the node's coins (`/sendTransaction`) or stop it (`/stop`) | Listen on `127.0.0.1` by default; `HTTP_HOST` opts in |
+| A chain switch dropped the abandoned blocks' transactions | A payment mined on the losing side of a race vanished | Re-offer them to the pool after the switch (#41) |
 | HTTP API status codes | Unknown blocks/transactions and missing `data` answered 200; a bad `/addPeer` URL answered 500 with an HTML stack trace (local paths) | 404/400 with plain messages; the error handler runs after the routes |
 
 The block hash is no longer identical to upstream's output, by design. The tx id rule is still unchanged.
