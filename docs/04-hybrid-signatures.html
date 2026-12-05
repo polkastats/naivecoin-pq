@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4. Hybrid post-quantum signatures · Naivecoin-PQ</title>
+<meta name="description" content="Why ECDSA must go, ML-DSA (FIPS 204), why both signatures are required, addresses that hide public keys, domain separation and strict decoding.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="04-hybrid-signatures.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 4</p>
+<h1>Hybrid post-quantum signatures</h1>
+<p class="lede">
+This is the heart of the migration. Every input is now authorized by two signatures, classical ECDSA <em>and</em>
+post-quantum ML-DSA, and both must verify. The public keys hide behind a hash until the moment they're used. All of
+it fits in one 60-line file.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>What a quantum computer does to ECDSA, and why Naivecoin was the worst case</li>
+<li>ML-DSA in one page: sizes, speed, maturity</li>
+<li>Why hybrid, and why the rule is AND rather than OR</li>
+<li>Hashed addresses, the witness, domain separation and strict decoding</li>
+<li>A walk through <code>src/crypto.ts</code>, line by line</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/crypto.ts">src/crypto.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/test/crypto.test.ts">test/crypto.test.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/docs/threat-model.md">docs/threat-model.md</a></li>
+</ul>
+</div>
+
+<h2>Why ECDSA must go</h2>
+<p>
+ECDSA's security rests on the elliptic-curve discrete logarithm problem: given a public key, finding the private
+key is infeasible for classical computers. <strong>Shor's algorithm</strong> solves that problem efficiently on a large
+fault-tolerant quantum computer. That machine doesn't exist yet, but when it does, every exposed secp256k1 public key
+gives up its private key.
+</p>
+<p>
+"Exposed" is the important word. A quantum attacker needs the public key, and in Naivecoin
+<strong>the address was the public key</strong>: 130 hex characters, <code>04</code> + X + Y. Every coin ever
+received published the key that guards it, years before it might be spent. Attackers can record those keys today and
+forge spends once the hardware arrives, an attack usually called <em>harvest now, forge later</em>.
+</p>
+<p>So the migration has two jobs: replace the signature scheme, and stop publishing public keys before they're needed.</p>
+
+<h2>Meet ML-DSA</h2>
+<p>
+<strong>ML-DSA</strong> (Module-Lattice Digital Signature Algorithm, standardized by NIST as FIPS 204 in 2024; formerly
+CRYSTALS-Dilithium) is a signature scheme whose security rests on lattice problems that have no known efficient
+quantum algorithm. We use the middle parameter set, <strong>ML-DSA-65</strong> (NIST security category 3).
+</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Scheme</th><th class="num">Public key</th><th class="num">Signature</th><th>Quantum-safe</th><th>Track record</th></tr></thead>
+<tbody>
+<tr><td>ECDSA secp256k1 (compressed key, compact signature)</td><td class="num">33&nbsp;B</td><td class="num">64&nbsp;B</td><td>No (Shor)</td><td>Decades of cryptanalysis</td></tr>
+<tr><td>ML-DSA-65</td><td class="num">1,952&nbsp;B</td><td class="num">3,309&nbsp;B</td><td>Yes, as far as we know</td><td>Standardized 2024</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+That table is the whole trade-off. ML-DSA verifies about as fast as ECDSA in pure JavaScript
+(<a href="08-costs.html">Chapter 8</a>), but its keys are 59× larger and its signatures 52× larger.
+</p>
+
+<h2>Why hybrid, and why AND</h2>
+<p>
+If ML-DSA is quantum-safe, why keep ECDSA at all? Because ML-DSA is <em>young</em>. Lattice cryptography has had far
+less scrutiny than elliptic curves, other post-quantum candidates have been broken late in standardization
+(SIKE, and Rainbow, a signature scheme), and the JavaScript implementation we use has not been independently
+audited. Keeping ECDSA hedges against a classical break of the new scheme.
+</p>
+<p>A hybrid can combine the two signatures in two ways, and only one of them is a hedge:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>If the attacker can break…</th><th>Rule "ECDSA <strong>or</strong> ML-DSA"</th><th>Rule "ECDSA <strong>and</strong> ML-DSA" (ours)</th></tr></thead>
+<tbody>
+<tr><td>Neither</td><td>Safe</td><td>Safe</td></tr>
+<tr><td>ECDSA only (quantum computer)</td><td><strong>Forged</strong></td><td>Safe</td></tr>
+<tr><td>ML-DSA only (lattice break or library bug)</td><td><strong>Forged</strong></td><td>Safe</td></tr>
+<tr><td>Both</td><td>Forged</td><td>Forged</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+With AND, a forger has to break <em>both</em> schemes, so security is the stronger of the two. With OR it would be
+the weaker of the two, worse than either alone. The price of AND is carrying both signatures in every input.
+</p>
+
+<h2>Hiding public keys behind a hash</h2>
+<p>A Naivecoin-PQ address is a hash of both public keys:</p>
+<pre><code data-lang="text">address = hex( SHA3-256( ecPub (33 B) ‖ pqPub (1,952 B) ) )      → 64 hex characters</code></pre>
+<p>
+Outputs store only that hash. The keys appear on chain for the first time when the owner spends, inside the input's
+witness. The verifier then checks two things: that the keys hash to the address being spent, and that both
+signatures verify under those keys. Bitcoin's pay-to-public-key-hash (P2PKH) outputs work the same way.
+</p>
+<figure class="diagram" aria-labelledby="addr-cap">
+<svg viewBox="0 0 760 270" role="img" aria-label="Seed derives ECDSA and ML-DSA keys; their public keys hash to the address">
+  <defs>
+    <marker id="arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="fill-muted"/>
+    </marker>
+  </defs>
+  <g font-size="12">
+    <rect x="10" y="105" width="130" height="56" rx="10" class="box-pq"/>
+    <text x="75" y="128" text-anchor="middle" font-weight="700" font-size="14">seed</text>
+    <text x="75" y="146" text-anchor="middle" class="muted">32 random bytes</text>
+
+    <rect x="200" y="30" width="200" height="64" rx="10" class="box"/>
+    <text x="300" y="54" text-anchor="middle" font-weight="700">ECDSA secret key</text>
+    <text x="300" y="74" text-anchor="middle" class="mono muted" font-size="11">SHA3-256(seed ‖ "ecdsa")</text>
+    <rect x="200" y="172" width="200" height="64" rx="10" class="box"/>
+    <text x="300" y="196" text-anchor="middle" font-weight="700">ML-DSA-65 key pair</text>
+    <text x="300" y="216" text-anchor="middle" class="mono muted" font-size="11">ml_dsa65.keygen(seed)</text>
+
+    <rect x="450" y="30" width="130" height="64" rx="10" class="box"/>
+    <text x="515" y="56" text-anchor="middle" font-weight="700">ecPub</text>
+    <text x="515" y="76" text-anchor="middle" class="muted">33 bytes</text>
+    <rect x="450" y="172" width="130" height="64" rx="10" class="box"/>
+    <text x="515" y="198" text-anchor="middle" font-weight="700">pqPub</text>
+    <text x="515" y="218" text-anchor="middle" class="muted">1,952 bytes</text>
+
+    <rect x="620" y="101" width="130" height="64" rx="10" class="box-accent"/>
+    <text x="685" y="126" text-anchor="middle" font-weight="700">address</text>
+    <text x="685" y="146" text-anchor="middle" class="mono muted" font-size="11">SHA3-256(…)</text>
+  </g>
+  <path d="M140,125 C170,125 170,62 198,62" class="line" marker-end="url(#arr4)"/>
+  <path d="M140,141 C170,141 170,204 198,204" class="line" marker-end="url(#arr4)"/>
+  <line x1="400" y1="62" x2="448" y2="62" class="line" marker-end="url(#arr4)"/>
+  <line x1="400" y1="204" x2="448" y2="204" class="line" marker-end="url(#arr4)"/>
+  <path d="M580,62 C605,62 600,124 618,124" class="line" marker-end="url(#arr4)"/>
+  <path d="M580,204 C605,204 600,142 618,142" class="line" marker-end="url(#arr4)"/>
+  <text x="380" y="262" text-anchor="middle" class="muted" font-size="11">Outputs store only the address. The two public keys are revealed in the witness when the coins are spent.</text>
+</svg>
+<figcaption id="addr-cap">One seed derives both key pairs (<a href="05-wallet.html">Chapter 5</a>); the address is a hash of both public keys.</figcaption>
+</figure>
+<div class="callout pq"><span class="callout-title">Post-quantum change: what the hash buys</span>
+With hashed addresses, a quantum attacker gets the ECDSA key only when the owner broadcasts a spend, and has until
+the transaction is mined to forge a competing one. The ML-DSA half still has to be broken too. The hash also
+<em>shrinks</em> outputs: 64 hex characters instead of 130. One caveat: reusing an address after spending from it
+re-exposes the ECDSA key for good (<a href="05-wallet.html#address-reuse">Chapter 5</a>).
+</div>
+<div class="compare">
+<div class="before"><p class="label">Naivecoin: validateTxIn</p>
+<pre><code>const address = referencedUTxOut.address;
+const key = ec.keyFromPublic(address, 'hex');
+const validSignature: boolean =
+    key.verify(transaction.id, txIn.signature);</code></pre></div>
+<div class="after"><p class="label">Naivecoin-PQ: validateTxIn</p>
+<pre><code>// Keys must hash to the UTXO address, and
+// BOTH ECDSA and ML-DSA signatures must verify.
+if (!verifyHybrid(referencedUTxOut.address,
+                  transaction.id, txIn.witness)) {
+    return false;
+}</code></pre></div>
+</div>
+
+<h2>The witness</h2>
+<p>Each input carries a witness with four hex strings:</p>
+<pre><code>export interface HybridWitness { ecPub: string; pqPub: string; ecSig: string; pqSig: string; }</code></pre>
+<pre><code data-lang="json">"witness": {
+  "ecPub": "03949fa10b51a23b6f9d29540b9ff3a73dd1ad2e7f07ef90342240b6bb3be57509",
+  "pqPub": "8df2cf8e…  (3,904 hex characters)",
+  "ecSig": "5b0c71e2…  (128 hex characters)",
+  "pqSig": "1e93a0d4…  (6,618 hex characters)"
+}</code></pre>
+<p>
+Binary, that's 33 + 1,952 + 64 + 3,309 = <strong>5,358 bytes</strong> per input. Hex in JSON doubles it, and with
+field names an input costs about <strong>10,866 bytes</strong> on the wire, against about 251 for an original
+Naivecoin input.
+</p>
+
+<h2>What exactly is signed</h2>
+<p>Both signatures cover the same message: a fixed domain tag followed by the transaction id.</p>
+<pre><code data-lang="text">message = utf8("naivecoin-pq-v1|") ‖ bytes(txId)</code></pre>
+<p>
+The tag is <strong>domain separation</strong>. Without it the keys would sign a bare 32-byte hash, and a signature
+produced here could be replayed in any other protocol that also signs bare hashes with the same keys, or in a future
+version of this one. The <code>v1</code> leaves room to change the format later. It costs 16 bytes of hashing, and
+nothing on the wire.
+</p>
+
+<h2>Walking through crypto.ts</h2>
+<p>
+The whole scheme lives in one file, the only new abstraction the migration added. It uses three of Paul Miller's
+noble libraries: <code>@noble/curves</code> for secp256k1, <code>@noble/post-quantum</code> for ML-DSA, and
+<code>@noble/hashes</code> for SHA3. Strings are hex at the boundary; inside, everything is <code>Uint8Array</code>.
+</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/crypto.ts">src/crypto.ts</a></p>
+<pre><code>import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { sha3_256 } from '@noble/hashes/sha3.js';
+import { bytesToHex, hexToBytes, concatBytes, utf8ToBytes, randomBytes } from '@noble/hashes/utils.js';
+
+const DOMAIN = utf8ToBytes('naivecoin-pq-v1|');
+export const SIZES = { ecPub: 33, ecSig: 64, pqPub: 1952, pqSig: 3309 };
+
+export const newSeed = (): string =&gt; bytesToHex(randomBytes(32));
+
+// One 32-byte seed drives both key pairs.
+export function keysFromSeed(seedHex: string) {
+  const seed = hexToBytes(seedHex);
+  const pq = ml_dsa65.keygen(seed);
+  const ecSk = sha3_256(concatBytes(seed, utf8ToBytes('ecdsa')));
+  return { ecSk, ecPub: secp256k1.getPublicKey(ecSk), pqSk: pq.secretKey, pqPub: pq.publicKey };
+}
+
+// Address = SHA3-256(ecPub33 || pqPub1952): public keys stay hidden until the first spend.
+export const addressOf = (ecPub: Uint8Array, pqPub: Uint8Array): string =&gt;
+  bytesToHex(sha3_256(concatBytes(ecPub, pqPub)));
+
+// Domain separation: these keys never sign a bare tx id.
+const msgFor = (txId: string) =&gt; concatBytes(DOMAIN, hexToBytes(txId));
+
+export function signHybrid(seedHex: string, txId: string): HybridWitness {
+  const k = keysFromSeed(seedHex), m = msgFor(txId);
+  return {
+    ecPub: bytesToHex(k.ecPub), pqPub: bytesToHex(k.pqPub),
+    ecSig: bytesToHex(secp256k1.sign(m, k.ecSk)),   // 64 B compact, low-S enforced
+    pqSig: bytesToHex(ml_dsa65.sign(m, k.pqSk)),
+  };
+}
+
+// Never throws: any decoding problem means "invalid".
+export function verifyHybrid(address: string, txId: string, w: HybridWitness): boolean {
+  try {
+    const ecPub = hexToBytes(w.ecPub), pqPub = hexToBytes(w.pqPub);
+    const ecSig = hexToBytes(w.ecSig), pqSig = hexToBytes(w.pqSig);
+    if (ecPub.length !== SIZES.ecPub || pqPub.length !== SIZES.pqPub ||
+        ecSig.length !== SIZES.ecSig || pqSig.length !== SIZES.pqSig) return false;
+    if (addressOf(ecPub, pqPub) !== address) return false;
+    const m = msgFor(txId);
+    return secp256k1.verify(ecSig, m, ecPub) &amp;&amp; ml_dsa65.verify(pqSig, m, pqPub); // BOTH must pass
+  } catch { return false; }
+}</code></pre>
+<p>Read <code>verifyHybrid</code> top to bottom: it's the entire authorization rule for spending a coin.</p>
+<ol>
+<li><strong>Decode</strong> all four fields. Non-hex or odd-length input makes <code>hexToBytes</code> throw, which the <code>catch</code> turns into <code>false</code>.</li>
+<li><strong>Check exact lengths.</strong> Anything other than 33 / 1,952 / 64 / 3,309 bytes is rejected before any curve or lattice code runs.</li>
+<li><strong>Check the address.</strong> The keys must hash to the output being spent; otherwise anyone could sign with their own keys.</li>
+<li><strong>Verify both signatures</strong> over the domain-separated message. <code>&amp;&amp;</code> is the AND from the table above.</li>
+</ol>
+
+<h2>Strict decoding</h2>
+<p>
+A verifier that throws on malformed input is a remote crash button, and a verifier that accepts several encodings of
+one signature invites malleability bugs. The rule is: <strong>exact byte lengths, and any decoding problem means
+invalid, never an exception</strong>. The tests try every way we could think of to break that:
+</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Test</th><th>Expected</th></tr></thead>
+<tbody>
+<tr><td>Valid hybrid signature</td><td>Accepted</td></tr>
+<tr><td>ECDSA valid, ML-DSA from another message</td><td>Rejected</td></tr>
+<tr><td>ML-DSA valid, ECDSA from another message</td><td>Rejected</td></tr>
+<tr><td>Valid signatures, keys that don't hash to the address</td><td>Rejected</td></tr>
+<tr><td>Signature for transaction A reused on transaction B</td><td>Rejected</td></tr>
+<tr><td>Each of the four fields ±1 byte, non-hex, odd length, empty, <code>undefined</code>, a number</td><td>Rejected, no throw</td></tr>
+<tr><td>Witness <code>null</code>, <code>undefined</code>, a string, an array</td><td>Rejected, no throw</td></tr>
+<tr><td>Same seed twice / two different seeds</td><td>Same address / different addresses</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+The "one half invalid" tests use a <em>well-formed</em> signature by the same key over a different message, not random
+bytes. That way the rejection comes from the AND logic, not from a decoding failure that would hide a bug in it. We
+checked that the tests have teeth: changing the last line to verify only ECDSA makes two unit tests and two
+integration tests fail.
+</p>
+
+<h2>Working with the noble libraries</h2>
+<ul>
+<li><strong>Argument order.</strong> Current noble is <code>sign(message, secretKey)</code> and <code>verify(signature, message, publicKey)</code>. Older tutorials and blog posts use other orders, and a swapped call fails in confusing ways.</li>
+<li><strong>ESM only, with <code>.js</code> suffixes.</strong> Imports look like <code>@noble/curves/secp256k1.js</code>. The packages are ES modules, which is why the first step of the migration was moving the whole project to ESM (<a href="09-migration-lessons.html#upgrade-the-toolchain-first">Chapter 9</a>).</li>
+<li><strong>Keep the secp256k1 defaults.</strong> <code>secp256k1.sign</code> hashes the message with SHA-256 and returns a 64-byte compact signature with low-S enforced, so there's exactly one valid encoding. <code>verify</code> rejects high-S.</li>
+<li><strong>Audit status.</strong> <code>@noble/curves</code> and <code>@noble/hashes</code> are independently audited. <code>@noble/post-quantum</code> 0.7.1 was self-audited at 0.6.1 (April 2026), has <em>not</em> had an independent audit, and doesn't claim constant-time execution. That's fine for a learning project and a real gap for anything holding value.</li>
+<li><strong>Pin exact versions</strong> of cryptographic dependencies (<code>"@noble/post-quantum": "0.7.1"</code>, not <code>^0.7.1</code>), so an update is a deliberate decision.</li>
+</ul>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

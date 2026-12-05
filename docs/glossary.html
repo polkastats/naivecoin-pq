@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary · Naivecoin-PQ</title>
+<meta name="description" content="Every term used in the Naivecoin-PQ tutorial, from coinbase to witness.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="glossary.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Appendix</p>
+<h1>Glossary</h1>
+<p class="lede">The terms this tutorial uses, with the chapter where each one matters most.</p>
+
+<h2>A–D</h2>
+<dl class="glossary">
+<dt>Accumulated difficulty</dt>
+<dd>The sum of 2<sup>difficulty</sup> over a chain's blocks: the expected work behind it. Nodes keep the chain with the most. <a href="01-blockchain.html#choosing-between-chains">Ch. 1</a></dd>
+<dt>Address</dt>
+<dd>In Naivecoin-PQ, <code>hex(SHA3-256(ecPub ‖ pqPub))</code>, 64 hex characters. In Naivecoin it was the raw ECDSA public key. <a href="04-hybrid-signatures.html#hiding-public-keys-behind-a-hash">Ch. 4</a></dd>
+<dt>Address reuse</dt>
+<dd>Receiving coins at an address after spending from it. The public keys are then already on chain. <a href="05-wallet.html#address-reuse">Ch. 5</a></dd>
+<dt>Coinbase</dt>
+<dd>The first transaction of every block. It creates 50 new coins for the miner, and has one input that spends nothing and carries no witness. <a href="03-transactions.html#the-coinbase-transaction">Ch. 3</a></dd>
+<dt>Consolidation</dt>
+<dd>Spending many small outputs into one large output to yourself, so later payments need fewer (expensive) inputs. <a href="05-wallet.html#the-six-input-ceiling">Ch. 5</a></dd>
+<dt>Crypto-agility</dt>
+<dd>Being able to add or replace cryptographic schemes without a flag-day migration, for example with an address version byte. <a href="09-migration-lessons.html#plan-the-next-migration">Ch. 9</a></dd>
+<dt>Difficulty</dt>
+<dd>The number of leading zero bits a block hash must have. Adjusted every 10 blocks to aim for one block per 10 seconds. <a href="02-proof-of-work.html">Ch. 2</a></dd>
+<dt>Domain separation</dt>
+<dd>Prefixing signed data with a fixed tag (<code>naivecoin-pq-v1|</code>) so a signature can't be replayed in another context. <a href="04-hybrid-signatures.html#what-exactly-is-signed">Ch. 4</a></dd>
+</dl>
+
+<h2>E–L</h2>
+<dl class="glossary">
+<dt>ECDSA</dt>
+<dd>Elliptic Curve Digital Signature Algorithm; here over the secp256k1 curve, as in Bitcoin. Broken by Shor's algorithm. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
+<dt>Genesis block</dt>
+<dd>Block 0, hard-coded in every node. Naivecoin-PQ has a new one, because the address format changed. <a href="01-blockchain.html#the-genesis-block">Ch. 1</a></dd>
+<dt>Grover's algorithm</dt>
+<dd>A quantum search algorithm with a quadratic speedup. It weakens hash functions (SHA-256 keeps ~128-bit preimage security) and proof of work, but doesn't break them. <a href="02-proof-of-work.html#proof-of-work-and-quantum-computers">Ch. 2</a></dd>
+<dt>Harvest now, forge later</dt>
+<dd>Recording public keys today in order to forge signatures once a quantum computer exists. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
+<dt>Hybrid signature</dt>
+<dd>Two signatures from different schemes over the same message. Naivecoin-PQ requires both ECDSA and ML-DSA to verify (AND). <a href="04-hybrid-signatures.html#why-hybrid-and-why-and">Ch. 4</a></dd>
+</dl>
+
+<h2>M–P</h2>
+<dl class="glossary">
+<dt>Malleability</dt>
+<dd>Changing a transaction's encoding without invalidating it. Excluding witnesses from the transaction id keeps ids stable anyway. <a href="03-transactions.html#the-transaction-id">Ch. 3</a></dd>
+<dt>Mempool</dt>
+<dd>See <em>transaction pool</em>.</dd>
+<dt>ML-DSA</dt>
+<dd>Module-Lattice Digital Signature Algorithm, NIST FIPS 204 (formerly CRYSTALS-Dilithium). ML-DSA-65: 1,952-byte public keys, 3,309-byte signatures. <a href="04-hybrid-signatures.html#meet-ml-dsa">Ch. 4</a></dd>
+<dt>Mutation check</dt>
+<dd>Breaking the code on purpose to confirm a test fails, proving the test actually tests something. <a href="09-migration-lessons.html#test-the-test">Ch. 9</a></dd>
+<dt>Nonce</dt>
+<dd>The number a miner increments until the block hash meets the difficulty. <a href="02-proof-of-work.html#mining">Ch. 2</a></dd>
+<dt>Paginated sync</dt>
+<dd>Downloading a peer's chain in batches of up to 4&nbsp;MiB (<code>QUERY_BLOCKS</code> / <code>RESPONSE_BLOCKS</code>), checking each block on arrival. <a href="07-p2p-network.html#paginated-sync">Ch. 7</a></dd>
+<dt>Proof of work</dt>
+<dd>Finding a nonce that makes the block hash meet the difficulty. It makes rewriting history as expensive as writing it. <a href="02-proof-of-work.html">Ch. 2</a></dd>
+</dl>
+
+<h2>S–W</h2>
+<dl class="glossary">
+<dt>Seed</dt>
+<dd>The wallet's single secret: 32 random bytes from which both key pairs derive. <a href="05-wallet.html#one-seed-two-key-pairs">Ch. 5</a></dd>
+<dt>Shor's algorithm</dt>
+<dd>A quantum algorithm that solves the discrete logarithm (and factoring) efficiently, breaking ECDSA and RSA. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
+<dt>SLH-DSA</dt>
+<dd>Stateless hash-based signatures, NIST FIPS 205 (formerly SPHINCS+). Security from hash functions alone; signatures of 8–17&nbsp;KB at the 128-bit level. A stretch goal here. <a href="08-costs.html#winning-bytes-back">Ch. 8</a></dd>
+<dt>Strict decoding</dt>
+<dd>Accepting exactly one encoding of each key and signature (exact byte lengths) and treating any decoding error as invalid, never as an exception. <a href="04-hybrid-signatures.html#strict-decoding">Ch. 4</a></dd>
+<dt>Transaction id</dt>
+<dd>SHA-256 over what the inputs spend and what the outputs pay. It excludes witnesses. <a href="03-transactions.html#the-transaction-id">Ch. 3</a></dd>
+<dt>Transaction pool</dt>
+<dd>Valid transactions waiting to be mined, gossiped between peers. <a href="06-transaction-pool.html">Ch. 6</a></dd>
+<dt>UTXO</dt>
+<dd>Unspent transaction output: coins that belong to an address and haven't been spent yet. A balance is the sum of an address's UTXOs. <a href="03-transactions.html#the-utxo-model">Ch. 3</a></dd>
+<dt>Witness</dt>
+<dd>The data that authorizes an input: <code>{ecPub, pqPub, ecSig, pqSig}</code>, 5,358 bytes binary, ~10.9&nbsp;KB in JSON. <a href="04-hybrid-signatures.html#the-witness">Ch. 4</a></dd>
+</dl>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2. Proof of work · Naivecoin-PQ</title>
+<meta name="description" content="Mining, difficulty as leading zero bits, the difficulty adjustment, and three upstream bugs that made proof of work optional.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="02-proof-of-work.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 2</p>
+<h1>Proof of work</h1>
+<p class="lede">
+Anyone can build a chain of hashes. Proof of work makes building one <em>expensive</em>, so rewriting history
+means redoing the work. This chapter covers mining and difficulty, and three inherited bugs that together made the
+work optional.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>Difficulty as a number of leading zero bits</li>
+<li>The mining loop and the difficulty adjustment</li>
+<li>Why validators must check the <em>required</em> difficulty, not just the claimed one</li>
+<li>What a quantum computer does (and doesn't do) to proof of work</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/blockchain.ts">src/blockchain.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/test/blockchain.test.ts">test/blockchain.test.ts</a></li>
+</ul>
+</div>
+
+<h2>Difficulty is leading zero bits</h2>
+<p>
+A block hash is 256 bits. A block with difficulty <em>d</em> is valid only if its hash, written in binary, starts
+with <em>d</em> zeros. Each extra zero halves the chance that a random hash qualifies, so on average a miner needs
+2<sup><em>d</em></sup> attempts:
+</p>
+<pre><code>const hashMatchesDifficulty = (hash: string, difficulty: number): boolean =&gt; {
+    const hashInBinary: string = hexToBinary(hash);
+    const requiredPrefix: string = '0'.repeat(difficulty);
+    return hashInBinary.startsWith(requiredPrefix);
+};</code></pre>
+<p>
+<code>hexToBinary</code> in <code>src/util.ts</code> maps each hex digit to four bits. Difficulty 4 means the
+hash starts with one <code>0</code> hex digit; difficulty 8 means <code>00</code>.
+</p>
+
+<h2>Mining</h2>
+<p>Mining is a loop: try nonce 0, 1, 2, … until the hash meets the difficulty.</p>
+<pre><code>const findBlock = (index: number, previousHash: string, timestamp: number, data: Transaction[], difficulty: number): Block =&gt; {
+    let nonce = 0;
+    const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
+    while (true) {
+        const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
+        if (hashMatchesDifficulty(hash, difficulty)) {
+            return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
+        }
+        nonce++;
+    }
+};</code></pre>
+<p>
+The node exposes this as <code>POST /mineBlock</code>: it takes a coinbase paying the node's own address, adds
+everything waiting in the transaction pool, mines the block, appends it and announces it to its peers.
+</p>
+
+<h2>Adjusting the difficulty</h2>
+<p>
+The network aims for one block every 10 seconds. Every 10 blocks, each node compares how long the last 10 blocks
+took with the expected 100 seconds and nudges the difficulty by one:
+</p>
+<pre><code>const BLOCK_GENERATION_INTERVAL: number = 10;      // seconds
+const DIFFICULTY_ADJUSTMENT_INTERVAL: number = 10; // blocks
+
+const getDifficulty = (aBlockchain: Block[]): number =&gt; {
+    const latestBlock: Block = aBlockchain[aBlockchain.length - 1];
+    if (latestBlock.index % DIFFICULTY_ADJUSTMENT_INTERVAL === 0 &amp;&amp; latestBlock.index !== 0) {
+        return getAdjustedDifficulty(latestBlock, aBlockchain);
+    } else {
+        return latestBlock.difficulty;
+    }
+};
+
+const getAdjustedDifficulty = (latestBlock: Block, aBlockchain: Block[]) =&gt; {
+    const prevAdjustmentBlock: Block = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL];
+    const timeExpected: number = BLOCK_GENERATION_INTERVAL * DIFFICULTY_ADJUSTMENT_INTERVAL;
+    const timeTaken: number = latestBlock.timestamp - prevAdjustmentBlock.timestamp;
+    if (timeTaken &lt; timeExpected / 2) {
+        return prevAdjustmentBlock.difficulty + 1;
+    } else if (timeTaken &gt; timeExpected * 2) {
+        // never below 0: '0'.repeat(-1) throws, which crashed mining after slow blocks at difficulty 0
+        return Math.max(0, prevAdjustmentBlock.difficulty - 1);
+    } else {
+        return prevAdjustmentBlock.difficulty;
+    }
+};</code></pre>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Last 10 blocks took</th><th>Next difficulty</th></tr></thead>
+<tbody>
+<tr><td>Less than 50&nbsp;s (too fast)</td><td>+1 (twice as hard)</td></tr>
+<tr><td>50–200&nbsp;s</td><td>unchanged</td></tr>
+<tr><td>More than 200&nbsp;s (too slow)</td><td>−1, but never below 0</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Three ways the work was optional</h2>
+<p>
+Proof of work only protects the chain if every node rejects blocks that didn't do the work. While testing the
+migration we found that the original code skipped that check in three different ways.
+</p>
+
+<h3>The check that didn't reject</h3>
+<div class="compare">
+<div class="before"><p class="label">Naivecoin</p>
+<pre><code>if (!hashMatchesDifficulty(block.hash, block.difficulty)) {
+    console.log('block difficulty not satisfied. Expected: '
+        + block.difficulty + 'got: ' + block.hash);
+}
+return true;</code></pre></div>
+<div class="after"><p class="label">Naivecoin-PQ</p>
+<pre><code>if (!hashMatchesDifficulty(block.hash, block.difficulty)) {
+    console.log('block difficulty not satisfied. Expected: '
+        + block.difficulty + ' got: ' + block.hash);
+    return false; // without this, blocks needed no work at all
+}
+return true;</code></pre></div>
+</div>
+<p>
+<code>hasValidHash</code> noticed a block that missed its difficulty, logged it, and accepted it anyway. Since
+the heaviest-chain rule adds up each block's <em>claimed</em> difficulty, anyone could produce a "heavier" chain
+with no work at all.
+</p>
+
+<h3>Blocks chose their own difficulty</h3>
+<p>
+Even with that fixed, a block was checked only against the difficulty <em>it claimed</em>. A miner could claim
+difficulty 0 forever and collect a 50-coin coinbase for every single hash, ignoring the adjustment entirely. The
+fix compares the claim with what the chain before the block requires:
+</p>
+<pre><code>const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean =&gt; {
+    const required = getDifficulty(chainBefore);
+    if (newBlock.difficulty !== required) {
+        console.log('wrong difficulty: block claims %d, chain requires %d', newBlock.difficulty, required);
+        return false;
+    }
+    return true;
+};</code></pre>
+<p>
+It runs when a block is appended and for every block of a chain received from a peer. Making it work exposed a
+smaller bug: <code>getDifficulty</code> indexed the chain it was given using the length of the node's own global
+chain. That was harmless while every caller passed the global chain, and wrong for anything else.
+</p>
+
+<h3>Difficulty −1 crashed the miner</h3>
+<p>
+Mining through the HTTP API is slow and manual. After 10 blocks that took more than 200 seconds at difficulty 0,
+the adjustment returned −1, and <code>'0'.repeat(-1)</code> throws a <code>RangeError</code> inside
+<code>findBlock</code>: the node could no longer mine. Hence the <code>Math.max(0, …)</code>. The block
+structure check now also requires an integer difficulty between 0 and 256, because <code>'0'.repeat('abc')</code>
+returns an empty string, which <em>every</em> hash starts with.
+</p>
+
+<div class="callout lesson"><span class="callout-title">Lesson: a migration is an audit</span>
+None of these bugs had anything to do with signatures. They surfaced because migrating forced us to write the
+first tests this codebase ever had, and to read every validation path closely. Budget for it: when you
+migrate a chain's cryptography, you'll find bugs in everything around it. <a href="09-migration-lessons.html#a-migration-is-an-audit">Chapter 9</a>
+lists all seven.
+</div>
+
+<h2>Proof of work and quantum computers</h2>
+<div class="callout pq"><span class="callout-title">Post-quantum note: PoW is left as it is</span>
+<p>
+Grover's algorithm gives a quadratic speedup on unstructured search, and finding a nonce is exactly that. In
+theory a quantum miner needs about √(2<sup><em>d</em></sup>) attempts instead of 2<sup><em>d</em></sup>. In
+practice each attempt is a full SHA-256 evaluation run as a fault-tolerant quantum circuit, much slower than an
+ASIC, and Grover's speedup doesn't parallelize the way classical mining does.
+</p>
+<p>
+So the threat to proof of work is a shift in mining economics, not a break, and the difficulty adjustment absorbs
+it like any faster hardware. Changing proof of work was out of scope for this project. The signatures are
+different: Shor's algorithm breaks ECDSA outright, which is what the next chapters are about.
+</p>
+</div>
+
+<h2>Try it</h2>
+<p>
+Start a node and mine 15 blocks quickly. The first 10 come in well under 50 seconds, so block 11 must be mined at
+difficulty 1:
+</p>
+<pre><code data-lang="bash">npm start &amp;
+for i in $(seq 1 15); do curl -s -X POST http://localhost:3001/mineBlock &gt; /dev/null; done
+curl -s http://localhost:3001/blocks | node -e \
+  'let s="";process.stdin.on("data",d=&gt;s+=d).on("end",()=&gt;console.log(JSON.parse(s).map(b=&gt;b.difficulty).join("")))'
+# 0000000000011111</code></pre>
+<p>
+A second node that syncs this chain checks every one of those difficulties, and rejects the chain if a single
+block claims 0 where 1 was required.
+</p>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

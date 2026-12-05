@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>9. Migration lessons · Naivecoin-PQ</title>
+<meta name="description" content="Twelve lessons from migrating a blockchain to hybrid ECDSA + ML-DSA signatures, what changes for a live chain, and a migration checklist.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="09-migration-lessons.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 9</p>
+<h1>Migration lessons</h1>
+<p class="lede">
+The cryptography took one 60-line file. Everything else in this tutorial is what the migration dragged along with it:
+a toolchain upgrade, new limits, a new sync protocol, and seven inherited bugs. These are the lessons we'd take to any
+chain, toy or not.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>Twelve lessons, in the order the project hit them</li>
+<li>What changes when the chain is live and can't restart from a new genesis</li>
+<li>A checklist for your own migration</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/docs/threat-model.md">docs/threat-model.md</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/docs/results.md">docs/results.md</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/commits/master">commit history</a></li>
+</ul>
+</div>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>Phase</th><th>Work</th><th>What it surfaced</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>Threat model</td><td>The address <em>was</em> the public key: the worst case for a quantum attack</td></tr>
+<tr><td>1</td><td>Toolchain: TypeScript 5, ESM, Node 20+</td><td>The old code already crashed on Node 22</td></tr>
+<tr><td>2</td><td><code>crypto.ts</code> + unit tests</td><td>API gotchas in the new libraries</td></tr>
+<tr><td>3</td><td>Witness format, validation, seed wallet</td><td>Id rules must stay byte-identical</td></tr>
+<tr><td>4</td><td>New genesis, size limits, P2P hardening</td><td>Peer bug that dropped honest connections</td></tr>
+<tr><td>5</td><td>Multi-node integration tests</td><td>Tests strong enough to catch regressions</td></tr>
+<tr><td>6</td><td>Measurements</td><td>Size, not CPU, is the bill</td></tr>
+<tr><td>+</td><td>Bug fixes, paginated sync</td><td>Seven consensus bugs; sync broke past 16&nbsp;MiB</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="threat-model-first">1. Start from a threat model, not a library</h2>
+<p>
+Before touching code, write down what you're defending against, component by component. Ours fits on one page
+(<code>docs/threat-model.md</code>) and decided most of the design:
+</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Component</th><th>Quantum</th><th>Classical</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td>ECDSA signatures</td><td>Broken (Shor)</td><td><code>elliptic</code> has had CVEs</td><td>Hybrid ECDSA + ML-DSA, both verified</td></tr>
+<tr><td>Address = public key</td><td>Key exposed before any spend</td><td>—</td><td>Address = SHA3-256 of both keys</td></tr>
+<tr><td>SHA-256 (ids, PoW)</td><td>~128-bit after Grover: fine</td><td>Fine</td><td>Keep</td></tr>
+<tr><td>P2P transport</td><td>Public data anyway</td><td>DoS from oversized messages</td><td>Size limits, strict parsing</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+The model also says what <em>not</em> to change. Hashing and proof of work stay, so the effort goes where Shor
+actually bites.
+</p>
+
+<h2 id="crypto-inventory">2. Find every place the old crypto leaks</h2>
+<p>
+"Replace the signature scheme" sounds like one function. In Naivecoin the assumption that keys are ECDSA was spread
+across the codebase: the address format (<code>isValidAddress</code> checked for <code>04</code> + 128 hex), the
+<code>signature</code> field of every input, the genesis block's address, the wallet's key file, wallet helpers named
+<code>getPublicKey</code>, and the README's examples. Grep for the old library, but also for its <em>shapes</em>:
+lengths, prefixes, field names.
+</p>
+
+<h2 id="upgrade-the-toolchain-first">3. Upgrade the toolchain first, with no behaviour change</h2>
+<p>
+The noble libraries are ES modules only, and Naivecoin was TypeScript 2 with CommonJS. So phase 1 was a pure toolchain
+upgrade (TypeScript 5, <code>"type": "module"</code>, <code>.js</code> import suffixes, new <code>ws</code> and
+<code>express</code>), with one acceptance test: two nodes mine, sync, send and reach exactly the same balances as
+before.
+</p>
+<p>
+We ran that smoke test on the <em>untouched</em> code first, to have a baseline. It half-failed: Express 4.11 computed
+ETags with MD4, which OpenSSL 3 (Node 17+) rejects, so <code>/blocks</code> crashed. Old toolchains rot even when
+nobody touches them. Upgrading first, separately, meant the crypto changes later landed on a working, tested base,
+and any breakage could only come from the crypto.
+</p>
+
+<h2 id="prove-equivalence">4. Prove equivalence when you swap libraries</h2>
+<p>
+Moving from <code>crypto-js</code> to <code>@noble/hashes</code> must not change a single transaction id. Comparing
+the two libraries once at the start is necessary but not enough; the guarantee has to live in a test that runs every
+time. Ours recomputes the original genesis transaction id (<code>e655f6a5…</code>) with the new code. The same trick
+then caught something unexpected: the old genesis <em>block</em> hash had never been produced by the code at all
+(<a href="01-blockchain.html#the-genesis-block">Chapter 1</a>).
+</p>
+
+<h2 id="hybrid-and">5. Go hybrid, and require both</h2>
+<p>
+A new signature scheme is a bet on young mathematics and young code. Requiring ECDSA <em>and</em> ML-DSA keeps the old
+guarantee while adding the new one, at a cost of 1.8% of the witness. Make sure the rule really is AND: our tests
+include valid ECDSA with invalid ML-DSA and the reverse, and we confirmed they fail when the code is changed to check
+only one (<a href="04-hybrid-signatures.html#why-hybrid-and-why-and">Chapter 4</a>).
+</p>
+
+<h2 id="hash-the-keys">6. Hash the keys, and reveal them only to spend</h2>
+<p>
+Changing the signature scheme without changing the address format leaves the biggest exposure in place. Hashed
+addresses (<code>SHA3-256(ecPub ‖ pqPub)</code>) shrink the window for a quantum attack on the ECDSA half from "since
+the coins arrived" to "between broadcast and confirmation". It changes the transaction format, since inputs must carry
+the keys, and the genesis block. It also makes address reuse a security question for wallets
+(<a href="05-wallet.html#address-reuse">Chapter 5</a>).
+</p>
+
+<h2 id="strict-everything">7. Domain-separate, decode strictly, never throw</h2>
+<p>Three small rules that cost almost nothing and close whole classes of bugs:</p>
+<ul>
+<li><strong>Domain separation.</strong> Sign <code>"naivecoin-pq-v1|" ‖ txId</code>, not the bare id, so signatures can't be replayed in another context or version.</li>
+<li><strong>Exact lengths.</strong> Every key and signature has one valid size, checked before any parsing library sees it.</li>
+<li><strong>Return false, never throw</strong> on untrusted input. A verifier that throws is a remote crash button.</li>
+</ul>
+
+<h2 id="size-is-the-bill">8. Size is the bill: measure, then set limits</h2>
+<p>
+Hybrid inputs are 43× larger. Verification only doubles. Before setting any limit, measure real transactions;
+our 64&nbsp;KiB limit allows six inputs with 64 bytes to spare, a fact wallets need to know. Then enforce limits
+<em>in consensus</em> (transaction validation), not only at the pool, or miners can bypass them
+(<a href="06-transaction-pool.html#size-limits">Chapter 6</a>).
+</p>
+
+<h2 id="bigger-data-breaks-assumptions">9. Bigger data breaks old assumptions</h2>
+<p>When every message gets 17–43× bigger, things that "always worked" stop working:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Assumption</th><th>What happened</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>The whole chain fits in one P2P message</td><td>Sync failed after ~17 full blocks (16&nbsp;MiB)</td><td>Paginated sync (<a href="07-p2p-network.html#paginated-sync">Chapter 7</a>)</td></tr>
+<tr><td>The whole pool fits in one message</td><td>~1,500 transactions would exceed it</td><td>Pool responses capped at 4&nbsp;MiB</td></tr>
+<tr><td>Request bodies are small</td><td>Express's default 100&nbsp;KB limit would block a block</td><td>Limit raised to <code>MAX_BLOCK_BYTES</code></td></tr>
+<tr><td>Logging a message is cheap</td><td>Nodes logged whole chains and messages: megabytes per sync</td><td>Log sizes and counts instead</td></tr>
+<tr><td>HTTP keep-alive is harmless</td><td>~1&nbsp;MiB uploads on reused sockets hit <code>ECONNRESET</code> in tests</td><td>Fresh connection per request in the test helper</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="a-migration-is-an-audit">10. A migration is an audit</h2>
+<p>
+To migrate safely we wrote the codebase's first tests and read every validation path. That turned up bugs that had
+nothing to do with quantum computers, and some of them were far more urgent:
+</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Upstream bug</th><th>Impact</th><th>Chapter</th></tr></thead>
+<tbody>
+<tr><td>Output amounts only had to be numbers</td><td>Negative outputs minted coins</td><td><a href="03-transactions.html#two-missing-structure-rules">3</a></td></tr>
+<tr><td>Transactions without inputs were valid</td><td>Free, unlimited pool spam</td><td><a href="03-transactions.html#two-missing-structure-rules">3</a></td></tr>
+<tr><td>Missed difficulty was logged, not rejected</td><td>Blocks needed no work</td><td><a href="02-proof-of-work.html#the-check-that-didn-t-reject">2</a></td></tr>
+<tr><td>Blocks chose their own difficulty</td><td>Claim 0, collect a reward per hash</td><td><a href="02-proof-of-work.html#blocks-chose-their-own-difficulty">2</a></td></tr>
+<tr><td>Difficulty could reach −1</td><td>The miner crashed</td><td><a href="02-proof-of-work.html#difficulty-1-crashed-the-miner">2</a></td></tr>
+<tr><td><code>getDifficulty</code> read the global chain</td><td>Wrong difficulty for any other chain</td><td><a href="02-proof-of-work.html#blocks-chose-their-own-difficulty">2</a></td></tr>
+<tr><td>Block hash ignored the transactions</td><td>Relayers could rewrite blocks</td><td><a href="01-blockchain.html#hashing-a-block">1</a></td></tr>
+<tr><td><code>splice(-1)</code> on double disconnect</td><td>One bad peer dropped an honest one</td><td><a href="07-p2p-network.html#peers-are-hostile">7</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>
+Budget time for this. If your chain's validation code has never been read this closely, the migration is when it
+will be.
+</p>
+
+<h2 id="test-the-test">11. Test the property, then test the test</h2>
+<p>
+A test that passes the first time might be testing nothing. For the important properties we broke the code on purpose
+and checked that the tests failed:
+</p>
+<ul>
+<li>Verify only ECDSA → two unit tests and two integration tests fail.</li>
+<li>Restore the old <code>splice</code> line → the oversized-message test fails (honest peer dropped).</li>
+<li>Send the whole chain in one batch → the 18&nbsp;MB sync test fails.</li>
+<li>Every upstream bug fix started as a test that failed on the old code.</li>
+</ul>
+<p>
+The "one half invalid" tests use well-formed signatures over a different message rather than random bytes, so they
+exercise the AND logic instead of stopping at a decoding error.
+</p>
+
+<h2 id="plan-the-next-migration">12. Plan for the next migration</h2>
+<p>
+Today's post-quantum choice won't be the last. Naivecoin-PQ leaves the door open in small ways: the signed message is
+versioned (<code>v1</code>), cryptographic dependencies are pinned to exact versions, and the project's stretch goals
+include an address <strong>version byte</strong> (<code>01</code> = hybrid v1) so a future scheme can coexist with this
+one, and <strong>SLH-DSA</strong> addresses for cold storage. Being able to change cryptography without another
+flag-day migration is called <em>crypto-agility</em>.
+</p>
+<div class="callout note"><span class="callout-title">Library maturity is part of the design</span>
+<code>@noble/curves</code> and <code>@noble/hashes</code> are independently audited; <code>@noble/post-quantum</code> is
+self-audited and doesn't claim constant-time signing. For a learning project that's acceptable. For real value it's
+the first thing to fix, together with side-channel resistance in whatever environment signs.
+</div>
+
+<h2 id="live-chain">From a toy to a live chain</h2>
+<p>
+Naivecoin-PQ took the easy way out: <strong>a new genesis block</strong>, a fresh chain, nothing to migrate. A chain
+holding real value can't do that. Its migration is a long process, not a release:
+</p>
+<ul>
+<li><strong>Add, then deprecate.</strong> Introduce the post-quantum output type alongside the old one. Wallets move coins voluntarily by spending old outputs into new addresses. Every such move still needs one last classical signature, so it has to happen before quantum attacks are practical.</li>
+<li><strong>Coins with exposed keys.</strong> Outputs whose public keys are already on chain (reused addresses, old pay-to-public-key outputs) are the first targets. The community must decide whether such coins are eventually frozen, or can be recovered by some other proof of ownership. That's as much a governance question as a technical one.</li>
+<li><strong>Block space.</strong> Migration transactions compete with normal traffic, and post-quantum spends are much bigger. Moving every coin takes months of block space, which is an argument for starting early.</li>
+<li><strong>Account-based chains</strong> have another option: verifying post-quantum signatures inside smart-contract wallets (account abstraction), which avoids a consensus change for users who opt in. A layer-2 network, though, is only as quantum-safe as the layer 1 it settles on.</li>
+</ul>
+<p>
+Everything in lessons 1–12 still applies. The engineering is the same; what a live chain adds is coordination and
+time.
+</p>
+
+<h2 id="checklist">Checklist</h2>
+<ol>
+<li>Write a one-page threat model: what's broken by Shor, what's weakened by Grover, what's merely bigger.</li>
+<li>Inventory every place the old keys, signatures and address formats appear, including APIs and docs.</li>
+<li>Upgrade the toolchain in a separate step, with a baseline smoke test run <em>before</em> and after.</li>
+<li>Pin identifiers (transaction ids, hashes) with tests before swapping any library.</li>
+<li>Use hybrid signatures with an AND rule; test each half failing alone.</li>
+<li>Hide public keys behind hashed addresses; decide how wallets avoid reuse.</li>
+<li>Domain-separate signed messages; enforce exact lengths; never throw on untrusted input.</li>
+<li>Measure real sizes and verify times, then set transaction, block and message limits and enforce them in consensus.</li>
+<li>Re-check every "fits in one message / request / log line" assumption in the network and APIs.</li>
+<li>Expect to find old bugs; write a failing test for each before fixing it.</li>
+<li>Mutation-check the critical tests.</li>
+<li>Record library versions and audit status; plan for crypto-agility.</li>
+</ol>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

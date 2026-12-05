@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>5. The wallet · Naivecoin-PQ</title>
+<meta name="description" content="One 32-byte seed for both key pairs, coin selection and change, signing every input, the six-input ceiling and address reuse.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="05-wallet.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 5</p>
+<h1>The wallet</h1>
+<p class="lede">
+The wallet holds one secret, a 32-byte seed. From it, it derives an ECDSA key pair and an ML-DSA key pair, picks
+which coins to spend, and signs each input with both keys. Bigger signatures turn out to change how a wallet should
+choose coins.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>Deriving two key pairs from one seed</li>
+<li>Building a transaction: coin selection, change, signing</li>
+<li>The six-input ceiling, and why wallets must consolidate</li>
+<li>Address reuse and what it gives away</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/wallet.ts">src/wallet.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/crypto.ts">src/crypto.ts</a></li>
+</ul>
+</div>
+
+<h2>One seed, two key pairs</h2>
+<p>
+Naivecoin stored a hex ECDSA private key in <code>node/wallet/private_key</code>. Naivecoin-PQ stores a 32-byte seed
+in <code>node/wallet/seed</code> (or the path in the <code>SEED_FILE</code> environment variable), created on first
+start with permissions <code>0600</code>:
+</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/wallet.ts">src/wallet.ts</a></p>
+<pre><code>// The wallet is a single 32-byte seed (hex); both the ECDSA and the ML-DSA keys derive from it.
+const seedLocation = process.env.SEED_FILE || 'node/wallet/seed';
+
+const initWallet = () =&gt; {
+    // let's not override an existing seed
+    if (existsSync(seedLocation)) {
+        return;
+    }
+    writeFileSync(seedLocation, newSeed(), {mode: 0o600});
+};
+
+const getSeedFromWallet = (): string =&gt; readFileSync(seedLocation, 'utf8').trim();
+
+const getAddressFromWallet = (): string =&gt; getAddressFromSeed(getSeedFromWallet());</code></pre>
+<p>Both key pairs come out of <code>keysFromSeed</code> in <code>crypto.ts</code>:</p>
+<ul>
+<li><strong>ML-DSA</strong>: FIPS 204 key generation is defined from a 32-byte seed, so <code>ml_dsa65.keygen(seed)</code> uses it directly.</li>
+<li><strong>ECDSA</strong>: the secret key is <code>SHA3-256(seed ‖ "ecdsa")</code>. The label keeps the two derivations independent, so the ECDSA key is never the raw seed that ML-DSA also consumes.</li>
+</ul>
+<div class="callout pq"><span class="callout-title">Post-quantum change: why one seed</span>
+Two independent secrets would mean two backups, and losing either one would lock the coins forever, since spending
+needs both signatures. A single seed keeps the backup story as simple as before: 64 hex characters on paper restore
+everything.
+</div>
+<div class="callout note"><span class="callout-title">Still a toy: the seed is a plain file</span>
+The seed sits unencrypted on disk, readable by anything running as your user. Real wallets encrypt it, derive many
+addresses from it (hierarchical deterministic wallets), and often keep it on dedicated hardware.
+</div>
+
+<h2>Building a transaction</h2>
+<p><code>createTransaction</code> turns "send 30 coins to this address" into a signed transaction in four steps.</p>
+
+<h3>1. Find coins that aren't already being spent</h3>
+<p>
+Start from the UTXOs paying our address, and drop any that a transaction in the pool already spends. Otherwise two
+quick sends in a row would pick the same coins and the second would be a double spend.
+</p>
+
+<h3>2. Pick enough coins</h3>
+<p>Coin selection is the simplest possible: take UTXOs in order until they cover the amount.</p>
+<pre><code>const findTxOutsForAmount = (amount: number, myUnspentTxOuts: UnspentTxOut[]) =&gt; {
+    let currentAmount = 0;
+    const includedUnspentTxOuts = [];
+    for (const myUnspentTxOut of myUnspentTxOuts) {
+        includedUnspentTxOuts.push(myUnspentTxOut);
+        currentAmount = currentAmount + myUnspentTxOut.amount;
+        if (currentAmount &gt;= amount) {
+            const leftOverAmount = currentAmount - amount;
+            return {includedUnspentTxOuts, leftOverAmount};
+        }
+    }
+    throw Error('Cannot create transaction from the available unspent transaction outputs.');
+};</code></pre>
+
+<h3>3. Pay, and return the change</h3>
+<p>
+One output to the receiver, and, if the selected coins exceed the amount, a second output returning the difference
+to our own address.
+</p>
+
+<h3>4. Sign every input with both keys</h3>
+<pre><code>const tx: Transaction = new Transaction();
+tx.txIns = unsignedTxIns;
+tx.txOuts = createTxOuts(receiverAddress, myAddress, amount, leftOverAmount);
+tx.id = getTransactionId(tx);                 // the id never covers witnesses, so it's final now
+
+tx.txIns = tx.txIns.map((txIn: TxIn, index: number) =&gt; {
+    txIn.witness = signTxIn(tx, index, seed, unspentTxOuts);
+    return txIn;
+});</code></pre>
+<p>
+<code>signTxIn</code> first checks that the seed's address really owns the output being spent, then calls
+<code>signHybrid</code>. Because the id excludes witnesses, every input signs the same id, and the order in which
+inputs are signed doesn't matter.
+</p>
+<pre><code>const signTxIn = (transaction: Transaction, txInIndex: number,
+                  seed: string, aUnspentTxOuts: UnspentTxOut[]): HybridWitness =&gt; {
+    const txIn: TxIn = transaction.txIns[txInIndex];
+    const referencedUnspentTxOut = findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts);
+    if (referencedUnspentTxOut == null) {
+        throw Error();
+    }
+    if (getAddressFromSeed(seed) !== referencedUnspentTxOut.address) {
+        throw Error();   // this seed doesn't own the coins
+    }
+    return signHybrid(seed, transaction.id);
+};</code></pre>
+<p>
+Signing does throw on error, unlike validation. It runs on our own data, so a failure is a bug or user error that
+should surface, not hostile input to absorb quietly.
+</p>
+
+<h2>The six-input ceiling</h2>
+<div class="callout cost"><span class="callout-title">Cost: inputs are expensive now</span>
+<p>
+Each hybrid input is about 10.9&nbsp;KB of JSON, and a transaction may be at most 64&nbsp;KiB
+(<a href="06-transaction-pool.html#size-limits">Chapter 6</a>). So a transaction can spend at most <strong>six</strong>
+UTXOs; seven inputs make 76,338 bytes, and every node rejects it.
+</p>
+<p>
+That changes wallet behaviour. A miner holding a hundred 50-coin coinbase outputs can send at most 300 coins in one
+transaction. To send more, the wallet first has to <em>consolidate</em>: spend six small outputs into one big output to
+itself, repeat, then pay. Original Naivecoin inputs cost about 251 bytes, so the same limit would have allowed
+hundreds of inputs.
+</p>
+</div>
+<p>
+Real post-quantum wallets will need smarter coin selection: prefer fewer, larger UTXOs, consolidate when the network
+is quiet, and warn before a payment needs more inputs than fit.
+</p>
+
+<h2>Address reuse</h2>
+<p>
+The wallet has one address and sends change back to it. That's simple, but it weakens the hashed-address protection.
+The first time you spend, your witness publishes both public keys, and they stay public, so every coin that later
+arrives at the same address is guarded by keys a quantum attacker already has.
+</p>
+<div class="callout pq"><span class="callout-title">Post-quantum note: reuse is survivable, but avoid it</span>
+After reuse, the ECDSA half no longer protects anything against a quantum attacker; the ML-DSA half still does, so
+coins aren't immediately at risk. But you've lost the hedge: a classical break of ML-DSA would then be enough. A
+production wallet should derive a fresh address for every change output, so keys are exposed exactly once.
+</div>
+
+<h2>Try it</h2>
+<pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"&lt;64 hex characters&gt;"}
+curl -X POST http://localhost:3001/mineBlock  # earn 50 coins
+curl -H "Content-Type: application/json" \
+     --data '{"address": "&lt;receiver address&gt;", "amount": 30}' \
+     http://localhost:3001/sendTransaction     # signed, added to the pool, gossiped
+curl http://localhost:3001/transactionPool</code></pre>
+<p>The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input.</p>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

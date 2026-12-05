@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>8. Measuring the cost · Naivecoin-PQ</title>
+<meta name="description" content="Measured transaction sizes, signing and verification times, block capacity and throughput of hybrid post-quantum signatures, and how the limits were chosen.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="08-costs.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 8</p>
+<h1>Measuring the cost</h1>
+<p class="lede">
+Post-quantum security isn't free, and the bill doesn't arrive where most people expect. Verification barely gets
+slower. Everything gets <em>bigger</em>, and size is what limits a blockchain.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>How the numbers were measured</li>
+<li>Where the bytes of a hybrid input go</li>
+<li>Signing and verification time per primitive</li>
+<li>Block capacity, throughput, and the limits we chose</li>
+<li>Ways to win some of the bytes back</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/scripts/measure.ts">scripts/measure.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/docs/results.md">docs/results.md</a></li>
+</ul>
+</div>
+
+<h2>How we measured</h2>
+<p>
+<code>npx tsx scripts/measure.ts</code> builds real transactions with the project's own code, times each primitive
+over hundreds of runs after a warm-up, and fills a full block. The numbers below come from an Intel Core i7-1365U
+laptop (single-threaded), Node 22, <code>@noble/post-quantum</code> 0.7.1 and <code>@noble/curves</code> 2.4.0. Times
+are medians of three runs, which differed by less than 15%. Sizes are exact: they're the JSON bytes that go on the
+wire and into blocks.
+</p>
+<p>
+"Naivecoin" sizes use the same transaction shapes in the original format, with a typical 71-byte DER signature and a
+130-hex-character address.
+</p>
+
+<h2>The headline</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th></th><th class="num">Naivecoin</th><th class="num">Naivecoin-PQ</th><th>Change</th></tr></thead>
+<tbody>
+<tr><td>1-input, 2-output transaction</td><td class="num">659&nbsp;B</td><td class="num">11,141&nbsp;B</td><td><strong>17×</strong></td></tr>
+<tr><td>Each extra input</td><td class="num">251&nbsp;B</td><td class="num">10,866&nbsp;B</td><td><strong>43×</strong></td></tr>
+<tr><td>Payments per 1&nbsp;MiB block</td><td class="num">~1,588</td><td class="num">94</td><td><strong>17× fewer</strong></td></tr>
+<tr><td>Throughput at 10&nbsp;s blocks</td><td class="num">~159 tx/s</td><td class="num">~9.4 tx/s</td><td>17× lower</td></tr>
+<tr><td>Verify one input</td><td class="num">5.9&nbsp;ms</td><td class="num">11.5&nbsp;ms</td><td>~2×</td></tr>
+<tr><td>Validate a full block</td><td class="num">~9.4&nbsp;s (estimated)</td><td class="num">1.1&nbsp;s (measured)</td><td>faster per block</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout cost"><span class="callout-title">Cost: size, not CPU, is the binding constraint</span>
+Verification per input only doubles, but each input gets 43× bigger, so far fewer fit in a block. Per byte,
+verification actually gets about 9× <em>cheaper</em>: ML-DSA is fast to verify, its keys and signatures are just
+large. A full hybrid block validates faster than a full Naivecoin block would, because it holds 17 times fewer
+transactions.
+</div>
+
+<h2>Where the bytes go</h2>
+<figure class="diagram chart" aria-labelledby="input-size-cap">
+<svg viewBox="0 0 760 120" role="img" aria-label="JSON bytes per transaction input">
+  <text x="0" y="16" font-size="14" font-weight="700">JSON bytes per transaction input</text>
+  <line x1="130" y1="34" x2="130" y2="116" class="axis"/>
+  <g>
+    <title>Naivecoin: 251 B</title>
+    <text x="120" y="55" text-anchor="end" font-size="13">Naivecoin</text>
+    <path d="M130,40 h8.0 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-8.0 z" class="series-1"/>
+    <text x="150.0117798637953" y="55" font-size="13" font-weight="600">251 B</text>
+  </g>
+  <g>
+    <title>Naivecoin-PQ: 10,866 B</title>
+    <text x="120" y="93" text-anchor="end" font-size="13">Naivecoin-PQ</text>
+    <path d="M130,78 h516.0 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-516.0 z" class="series-2"/>
+    <text x="658" y="93" font-size="13" font-weight="600">10,866 B</text>
+  </g>
+</svg>
+<figcaption id="input-size-cap">One input grows 43×: two public keys and two signatures (5,358 bytes), doubled by hex encoding.</figcaption>
+</figure>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Witness field</th><th class="num">Binary</th><th class="num">Hex in JSON</th><th class="num">Share</th></tr></thead>
+<tbody>
+<tr><td>ML-DSA-65 signature</td><td class="num">3,309&nbsp;B</td><td class="num">6,618</td><td class="num">61.8%</td></tr>
+<tr><td>ML-DSA-65 public key</td><td class="num">1,952&nbsp;B</td><td class="num">3,904</td><td class="num">36.4%</td></tr>
+<tr><td>ECDSA compact signature</td><td class="num">64&nbsp;B</td><td class="num">128</td><td class="num">1.2%</td></tr>
+<tr><td>ECDSA compressed public key</td><td class="num">33&nbsp;B</td><td class="num">66</td><td class="num">0.6%</td></tr>
+<tr><td><strong>Total witness</strong></td><td class="num"><strong>5,358&nbsp;B</strong></td><td class="num"><strong>10,716</strong></td><td class="num">100%</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+The ECDSA half costs 1.8% of the witness. Keeping it as a hedge against a classical break of ML-DSA is almost free.
+Nearly all the weight is the ML-DSA key and signature, and roughly half of what goes on the wire is hex encoding
+overhead.
+</p>
+
+<h2>Transaction size</h2>
+<figure class="diagram chart" aria-labelledby="tx-size-cap">
+<svg viewBox="0 0 760 330" role="img" aria-label="Transaction size in bytes by number of inputs, Naivecoin versus Naivecoin-PQ">
+  <text x="0" y="16" font-size="14" font-weight="700">Transaction size (JSON bytes) by number of inputs, 2 outputs</text>
+  
+  <g font-size="12">
+    <rect x="0" y="30" width="12" height="12" rx="3" class="series-1"/><text x="18" y="40">Naivecoin (ECDSA)</text>
+    <rect x="150" y="30" width="12" height="12" rx="3" class="series-2"/><text x="168" y="40">Naivecoin-PQ (hybrid ECDSA + ML-DSA)</text>
+  </g>
+  <line x1="64" y1="284.0" x2="740" y2="284.0" class="grid"/>
+  <text x="56" y="288.0" text-anchor="end" font-size="11" class="muted">0</text>
+  <line x1="64" y1="236.5" x2="740" y2="236.5" class="grid"/>
+  <text x="56" y="240.5" text-anchor="end" font-size="11" class="muted">25k</text>
+  <line x1="64" y1="189.0" x2="740" y2="189.0" class="grid"/>
+  <text x="56" y="193.0" text-anchor="end" font-size="11" class="muted">50k</text>
+  <line x1="64" y1="141.5" x2="740" y2="141.5" class="grid"/>
+  <text x="56" y="145.5" text-anchor="end" font-size="11" class="muted">75k</text>
+  <line x1="64" y1="94.0" x2="740" y2="94.0" class="grid"/>
+  <text x="56" y="98.0" text-anchor="end" font-size="11" class="muted">100k</text>
+  <line x1="64" y1="159.5" x2="740" y2="159.5" class="limit"/>
+  <text x="70" y="153.5" font-size="11" font-weight="600">MAX_TX_BYTES = 65,536 (64 KiB)</text>
+  <g>
+    <title>1 input · Naivecoin: 659 bytes</title>
+    <path d="M95.33333333333334,284 v-1.0 a1,1 0 0 1 1,-1 h22.0 a1,1 0 0 1 1,1 v1.0 z" class="series-1"/>
+  </g>
+  <g>
+    <title>1 input · Naivecoin-PQ: 11,141 bytes</title>
+    <path d="M121.33333333333334,284 v-17.2 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v17.2 z" class="series-2"/>
+    <text x="133.33333333333334" y="256.8" text-anchor="middle" font-size="11" font-weight="600">11,141</text>
+  </g>
+  <text x="120.33333333333334" y="302" text-anchor="middle" font-size="12">1</text>
+  <g>
+    <title>2 inputs · Naivecoin: 910 bytes</title>
+    <path d="M208.00000000000003,284 v-1.0 a1,1 0 0 1 1,-1 h22.0 a1,1 0 0 1 1,1 v1.0 z" class="series-1"/>
+  </g>
+  <g>
+    <title>2 inputs · Naivecoin-PQ: 22,007 bytes</title>
+    <path d="M234.00000000000003,284 v-37.8 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v37.8 z" class="series-2"/>
+    
+  </g>
+  <text x="233.00000000000003" y="302" text-anchor="middle" font-size="12">2</text>
+  <g>
+    <title>4 inputs · Naivecoin: 1,412 bytes</title>
+    <path d="M320.6666666666667,284 v-1.3 a1.3414,1.3414 0 0 1 1.3414,-1.3414 h21.3 a1.3414,1.3414 0 0 1 1.3414,1.3414 v1.3 z" class="series-1"/>
+  </g>
+  <g>
+    <title>4 inputs · Naivecoin-PQ: 43,740 bytes</title>
+    <path d="M346.6666666666667,284 v-79.1 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v79.1 z" class="series-2"/>
+    
+  </g>
+  <text x="345.6666666666667" y="302" text-anchor="middle" font-size="12">4</text>
+  <g>
+    <title>6 inputs · Naivecoin: 1,914 bytes</title>
+    <path d="M433.3333333333333,284 v-1.8 a1.8182999999999998,1.8182999999999998 0 0 1 1.8182999999999998,-1.8182999999999998 h20.4 a1.8182999999999998,1.8182999999999998 0 0 1 1.8182999999999998,1.8182999999999998 v1.8 z" class="series-1"/>
+  </g>
+  <g>
+    <title>6 inputs · Naivecoin-PQ: 65,472 bytes</title>
+    <path d="M459.3333333333333,284 v-120.4 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v120.4 z" class="series-2"/>
+    <text x="471.3333333333333" y="153.6" text-anchor="middle" font-size="11" font-weight="600">65,472</text>
+  </g>
+  <text x="458.3333333333333" y="302" text-anchor="middle" font-size="12">6</text>
+  <g>
+    <title>7 inputs · Naivecoin: 2,165 bytes</title>
+    <path d="M546.0000000000001,284 v-2.1 a2.05675,2.05675 0 0 1 2.05675,-2.05675 h19.9 a2.05675,2.05675 0 0 1 2.05675,2.05675 v2.1 z" class="series-1"/>
+  </g>
+  <g>
+    <title>7 inputs · Naivecoin-PQ: 76,338 bytes (over the limit)</title>
+    <path d="M572.0000000000001,284 v-141.0 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v141.0 z" class="series-2"/>
+    <text x="584.0000000000001" y="133.0" text-anchor="middle" font-size="11" font-weight="600">76,338</text>
+  </g>
+  <text x="571.0000000000001" y="302" text-anchor="middle" font-size="12">7</text>
+  <g>
+    <title>10 inputs · Naivecoin: 2,918 bytes</title>
+    <path d="M658.6666666666667,284 v-2.8 a2.7721,2.7721 0 0 1 2.7721,-2.7721 h18.5 a2.7721,2.7721 0 0 1 2.7721,2.7721 v2.8 z" class="series-1"/>
+  </g>
+  <g>
+    <title>10 inputs · Naivecoin-PQ: 108,936 bytes (over the limit)</title>
+    <path d="M684.6666666666667,284 v-203.0 a4,4 0 0 1 4,-4 h16.0 a4,4 0 0 1 4,4 v203.0 z" class="series-2"/>
+    
+  </g>
+  <text x="683.6666666666667" y="302" text-anchor="middle" font-size="12">10</text>
+  <text x="402" y="324" text-anchor="middle" font-size="12" class="muted">inputs per transaction</text>
+</svg>
+<figcaption id="tx-size-cap">Naivecoin transactions stay under 3&nbsp;KB at any input count; hybrid ones cross the 64&nbsp;KiB limit at seven inputs. Values are in the table below.</figcaption>
+</figure>
+<div class="table-wrap">
+<table>
+<thead><tr><th class="num">Inputs</th><th class="num">Naivecoin bytes</th><th class="num">Naivecoin-PQ bytes</th><th class="num">Growth</th><th>Fits 64&nbsp;KiB</th><th class="num">Validate (ms)</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td class="num">659</td><td class="num">11,141</td><td class="num">16.9×</td><td>yes</td><td class="num">11.3</td></tr>
+<tr><td class="num">2</td><td class="num">910</td><td class="num">22,007</td><td class="num">24.2×</td><td>yes</td><td class="num">22.6</td></tr>
+<tr><td class="num">4</td><td class="num">1,412</td><td class="num">43,740</td><td class="num">31.0×</td><td>yes</td><td class="num">45.9</td></tr>
+<tr><td class="num">6</td><td class="num">1,914</td><td class="num">65,472</td><td class="num">34.2×</td><td>yes</td><td class="num">67.0</td></tr>
+<tr><td class="num">7</td><td class="num">2,165</td><td class="num">76,338</td><td class="num">35.3×</td><td>no</td><td class="num">90.3</td></tr>
+<tr><td class="num">10</td><td class="num">2,918</td><td class="num">108,936</td><td class="num">37.3×</td><td>no</td><td class="num">115.1</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+Growth climbs toward 43× as inputs dominate the transaction. Validation time grows linearly, about 11&nbsp;ms per
+input.
+</p>
+
+<h2>Signing and verification time</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Operation</th><th class="num">ms</th></tr></thead>
+<tbody>
+<tr><td>Keys + address from seed (ML-DSA keygen, secp256k1, SHA3)</td><td class="num">1.9</td></tr>
+<tr><td>ECDSA sign</td><td class="num">0.6</td></tr>
+<tr><td>ML-DSA-65 sign</td><td class="num">5.5</td></tr>
+<tr><td>Hybrid sign (<code>signHybrid</code>, re-derives keys every call)</td><td class="num">18.5</td></tr>
+<tr><td>ECDSA verify</td><td class="num">5.9</td></tr>
+<tr><td>ML-DSA-65 verify</td><td class="num">5.0</td></tr>
+<tr><td>Hybrid verify (<code>verifyHybrid</code>: decode, SHA3 address check, both signatures)</td><td class="num">11.5</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+In pure JavaScript, ML-DSA-65 verification costs about the same as ECDSA verification. Signing is slower, but signing
+is a wallet-side cost that consensus never pays. <code>signHybrid</code> re-derives both key pairs from the seed on
+every call. That keeps the code simple at the cost of a few milliseconds, and caching the derived keys would be an
+easy win for a busy wallet.
+</p>
+
+<h2>Block capacity and throughput</h2>
+<figure class="diagram chart" aria-labelledby="per-block-cap">
+<svg viewBox="0 0 760 120" role="img" aria-label="Payments (1 input, 2 outputs) per 1 MiB block">
+  <text x="0" y="16" font-size="14" font-weight="700">Payments (1 input, 2 outputs) per 1 MiB block</text>
+  <line x1="130" y1="34" x2="130" y2="116" class="axis"/>
+  <g>
+    <title>Naivecoin: 1,588 txs</title>
+    <text x="120" y="55" text-anchor="end" font-size="13">Naivecoin</text>
+    <path d="M130,40 h516.0 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-516.0 z" class="series-1"/>
+    <text x="658" y="55" font-size="13" font-weight="600">1,588 txs</text>
+  </g>
+  <g>
+    <title>Naivecoin-PQ: 94 txs</title>
+    <text x="120" y="93" text-anchor="end" font-size="13">Naivecoin-PQ</text>
+    <path d="M130,78 h26.8 a4,4 0 0 1 4,4 v14.0 a4,4 0 0 1 -4,4 h-26.8 z" class="series-2"/>
+    <text x="168.78085642317382" y="93" font-size="13" font-weight="600">94 txs</text>
+  </g>
+</svg>
+<figcaption id="per-block-cap">Block capacity falls 17× at the same block size; at one block per 10 seconds that's ~159 → ~9.4 payments per second.</figcaption>
+</figure>
+<p>
+A full 1&nbsp;MiB block holds 94 single-input payments (1,047,782 bytes) and validates in about 1.1 seconds on the
+laptop, well inside the 10-second block interval. The same block in the original format would hold about 1,588
+payments; at 5.9&nbsp;ms per ECDSA verification that's about 9.4 seconds of validation, close to the whole interval.
+</p>
+
+<h2>Choosing the limits</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Limit</th><th>Value</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td><code>MAX_TX_BYTES</code></td><td>64&nbsp;KiB</td><td>Six inputs fit (65,472&nbsp;B). Normal payments work; many small UTXOs must be consolidated first. Enforced in validation, so it binds blocks too.</td></tr>
+<tr><td><code>MAX_BLOCK_BYTES</code></td><td>1&nbsp;MiB</td><td>94 typical payments, ~1.1&nbsp;s to validate: safely under the 10&nbsp;s interval.</td></tr>
+<tr><td><code>MAX_BATCH_BYTES</code></td><td>4&nbsp;MiB</td><td>One sync batch or pool response: bigger than a block, well under the message cap with room for JSON escaping.</td></tr>
+<tr><td><code>MAX_P2P_MESSAGE_BYTES</code></td><td>16&nbsp;MiB</td><td>Hard cap on any incoming WebSocket message.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout lesson"><span class="callout-title">Lesson: measure before you set limits</span>
+The project plan suggested 64&nbsp;KB per transaction and 1&nbsp;MB per block <em>before</em> any code existed. Measuring
+showed that 64&nbsp;KiB lands exactly between six inputs (64 bytes to spare) and seven. Without that number, wallets
+would have discovered the ceiling the hard way.
+</div>
+
+<h2>Winning bytes back</h2>
+<p>Naivecoin-PQ deliberately stops at the simplest design. These are the obvious next levers, roughly in order of effort:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Lever</th><th>Effect</th><th>Catch</th></tr></thead>
+<tbody>
+<tr><td>Binary encoding instead of hex JSON</td><td>Halves every size in this chapter</td><td>A real wire format and its own parsing rules</td></tr>
+<tr><td>Fresh address per output</td><td>No size change, but keys stay hidden until spent</td><td>HD-style wallet derivation</td></tr>
+<tr><td>Smaller parameter set: ML-DSA-44</td><td>1,312&nbsp;B key, 2,420&nbsp;B signature (~30% smaller)</td><td>NIST category 2 instead of 3</td></tr>
+<tr><td>Falcon-512 (FN-DSA)</td><td>897&nbsp;B key, ~666&nbsp;B signature</td><td>Floating-point Gaussian sampling, hard to implement safely; its NIST standard (FN-DSA) lags ML-DSA</td></tr>
+<tr><td>Keep witnesses out of long-term storage</td><td>Old blocks shrink once deeply buried</td><td>New nodes can't re-verify history themselves</td></tr>
+<tr><td>Drop ECDSA once ML-DSA has matured</td><td>Saves 1.8%</td><td>Loses the hedge, for very little gain</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+For "cold" addresses that are rarely spent, the project's stretch goals include <strong>SLH-DSA</strong> (FIPS 205), whose
+security rests on hash functions alone. At the 128-bit level its public key is tiny (32&nbsp;B), but signatures run from about 7.8&nbsp;KB to
+17&nbsp;KB, so it only makes sense where trust matters more than size.
+</p>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>
