@@ -80,7 +80,7 @@ hash starts with one <code>0</code> hex digit; difficulty 8 means <code>00</code
 };</code></pre>
 <p>
 The node exposes this as <code>POST /mineBlock</code>: it takes a coinbase paying the node's own address, adds
-everything waiting in the transaction pool, mines the block, appends it and announces it to its peers.
+as many waiting transactions as fit in a block, oldest first (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>), mines the block, appends it and announces it to its peers.
 </p>
 
 <h2>Adjusting the difficulty</h2>

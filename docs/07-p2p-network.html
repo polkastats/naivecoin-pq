@@ -194,7 +194,11 @@ batch until it reaches the height the peer announced:
 </svg>
 <figcaption id="sync-cap">A fresh node syncs a 53-block chain. Early blocks are tiny, so the first batch holds many of them; full 1&nbsp;MiB blocks come four at a time. (Batch boundaries illustrative.)</figcaption>
 </figure>
-<p>The responder side is a few lines: slice the chain from <code>from</code> and keep blocks while they fit.</p>
+<p>
+The responder side is a few lines: slice the chain from <code>from</code> and keep blocks while they fit. The helper
+lives in <code>src/util.ts</code>; mining uses it too, to fill a block from the pool
+(<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>).
+</p>
 <pre><code>// Byte budget for the payload of one RESPONSE_BLOCKS or RESPONSE_TRANSACTION_POOL message.
 const MAX_BATCH_BYTES: number = 4 * 1024 * 1024;
 

@@ -57,6 +57,7 @@ Outputs shrink slightly: the address is 64 hex characters instead of a 130-hex p
 |---|---|---|
 | `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **6 inputs** (65,472 B). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
 | `MAX_BLOCK_BYTES` (`blockchain.ts`) | 1 MiB | 94 typical txs, ~1.1 s to validate on a laptop: safely under the 10 s block interval. |
+| `MAX_POOL_BYTES` (`transactionPool.ts`) | 4 MiB | About 4 blocks of waiting payments; equal to `MAX_BATCH_BYTES`, so the whole pool fits in one gossip message. A full pool refuses new txs (no fees, so nothing to rank for eviction). `/mineBlock` fills each block within `MAX_BLOCK_BYTES`, oldest first. |
 | `MAX_P2P_MESSAGE_BYTES` (`p2p.ts`, ws `maxPayload`) | 16 MiB | Hard cap on any incoming message; bigger ones close the connection (code 1009). |
 | `MAX_BATCH_BYTES` (`p2p.ts`) | 4 MiB | Payload budget of one `RESPONSE_BLOCKS` or `RESPONSE_TRANSACTION_POOL`: above `MAX_BLOCK_BYTES` (a batch always carries a whole block), well under the message cap (room for JSON escaping). The chain syncs in batches, so its size is unbounded. |
 
@@ -81,8 +82,8 @@ JSON would halve every size here. It's an obvious next step, but out of scope.
 
 ## Upstream naivecoin bugs found and fixed
 
-These came from the original naivecoin, not from the post-quantum change. Each was fixed in its own commit with
-a test that failed before the fix:
+These came from the original naivecoin, not from the post-quantum change. Each fix has a test that fails if the fix is reverted
+(the whole-pool bug only became visible once blocks had a size limit):
 
 | Bug | Impact | Fix |
 |---|---|---|
@@ -94,6 +95,8 @@ a test that failed before the fix:
 | Difficulty adjustment could return −1 | After slow blocks at difficulty 0, `'0'.repeat(-1)` threw and the node could no longer mine | Clamp at 0 |
 | `getDifficulty` indexed its argument with the global chain length | Wrong difficulty for any chain but the node's own (needed by the fix above) | Use the argument's length |
 | Non-coinbase txs with no inputs were valid | Unlimited free junk txs in every pool and block | At least one input required |
+| `/mineBlock` took the whole pool; the pool had no limit | With hybrid txs and `MAX_BLOCK_BYTES`, a pool of ~95 payments made every mined block invalid: mining stopped, and the pool never drained | Fill blocks within `MAX_BLOCK_BYTES`; `MAX_POOL_BYTES` |
+| Each accepted gossip tx re-broadcast the whole pool | Quadratic traffic: ~1.5 GB per peer for a full pool | Broadcast once per received batch |
 | Duplicate inputs were only checked per block | The pool accepted a tx spending one UTXO twice; `/mineBlock` then built invalid blocks forever, on every node it was gossiped to | Reject duplicate inputs in `isValidTransactionStructure` |
 
 The block hash is no longer identical to upstream's output, by design. The tx id rule is still unchanged.

@@ -158,11 +158,69 @@ rejected by the pool <em>and</em> by validation.
 </p>
 </div>
 
+<h2>A pool bigger than a block</h2>
+<p>
+A block holds at most 1&nbsp;MiB, which is about 94 hybrid payments. Nothing stops more than that from waiting in
+the pool, so two questions come up: what does a miner put in the next block, and how big may the pool grow?
+</p>
+<div class="callout bug"><span class="callout-title">Bug: a full pool stopped mining</span>
+<p>
+Upstream's <code>/mineBlock</code> put the coinbase and <em>the whole pool</em> into the next block. With
+200-byte transactions and no block limit that never mattered. With hybrid transactions and
+<code>MAX_BLOCK_BYTES</code>, it mattered at about the 95th waiting payment. From then on, every attempt did the
+proof of work, then failed the size check. The node stopped mining, and the pool never drained, because nothing that
+would have removed its transactions could be mined.
+</p>
+<p>
+The pool had no limit either, so any peer could grow it until the node ran out of memory. And each transaction
+accepted from a gossip batch re-broadcast the whole pool. For a full pool that's several hundred broadcasts of up
+to 4&nbsp;MiB each, about 1.5&nbsp;GB to every peer.
+</p>
+</div>
+<p>
+The fix has three parts. First, a block takes pool transactions in arrival order while it still fits, using the
+same helper that fills sync batches (<a href="07-p2p-network.html#paginated-sync">Chapter 7</a>). The rest wait for
+the next block:
+</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/blockchain.ts">src/blockchain.ts</a></p>
+<pre><code>// Generous upper bound for the JSON around "data" in a block (index, hashes, timestamp, difficulty, nonce).
+const BLOCK_HEADER_BYTES: number = 1024;
+
+const generateNextBlock = () =&gt; {
+    const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
+    const blockData: Transaction[] =
+        takeWithinBudget([coinbaseTx, ...getTransactionPool()], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES);
+    return generateRawNextBlock(blockData);
+};</code></pre>
+<p>
+Second, the pool is capped at four blocks' worth. That's the same 4&nbsp;MiB as a gossip batch, so a full pool
+always fits in one message. A full pool refuses new transactions until a block makes room:
+</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transactionPool.ts">src/transactionPool.ts</a></p>
+<pre><code>const MAX_POOL_BYTES: number = 4 * 1024 * 1024;
+
+// No fees, so nothing to rank txs by for eviction: a full pool refuses until a block makes room.
+const poolBytes = transactionPool.reduce((sum, t) =&gt; sum + getTxSize(t), 0);
+if (poolBytes + getTxSize(tx) &gt; MAX_POOL_BYTES) {
+    throw Error('transaction pool is full (' + poolBytes + ' bytes); try again after the next block');
+}</code></pre>
+<p>
+Third, a node re-broadcasts its pool once per batch it receives, not once per transaction.
+<code>test/integration/mining.test.ts</code> sends a node 400 payments (4.3&nbsp;MB), then checks that the pool stops
+at 4&nbsp;MiB, that mining drains it in blocks of at most 1&nbsp;MiB, and that the refused payments are accepted
+once there's room. Reverting any of the three parts makes the test fail.
+</p>
+<div class="callout lesson"><span class="callout-title">Lesson: every limit has neighbours</span>
+<code>MAX_BLOCK_BYTES</code> was added for block <em>validation</em>, but block <em>production</em> had to learn about
+it too. Whenever you add a consensus limit, look for the code that builds the thing being limited: the miner, the
+wallet, the sync responder. A node that builds what it then rejects has stalled itself.
+</div>
+
 <h2>Gossiping the pool</h2>
 <p>
-New transactions spread by gossip. When a node accepts one, it broadcasts its pool to every peer
-(<code>RESPONSE_TRANSACTION_POOL</code>); each peer tries to add every transaction it receives, and re-broadcasts if
-something was new. A node also asks for its peers' pools shortly after connecting.
+New transactions spread by gossip. When a node accepts new transactions, it broadcasts its pool to every peer
+(<code>RESPONSE_TRANSACTION_POOL</code>), once per batch received. Each peer tries to add every transaction it
+receives, and re-broadcasts if something was new. A node also asks for its peers' pools shortly after connecting.
 </p>
 <p>
 With hybrid transactions, "the whole pool in one message" can get big: about 1,500 single-input transactions already
@@ -171,7 +229,7 @@ exceed the 16&nbsp;MiB message limit. So a pool response carries at most 4&nbsp;
 </p>
 <div class="callout note"><span class="callout-title">Still a toy: no fees, no eviction</span>
 Real mempools prioritize by fee per byte and evict the cheapest transactions when full. Naivecoin has no fees, so the
-pool has no limit on its <em>count</em> and miners take everything in arrival order. With post-quantum transactions,
+pool has nothing to rank by: a full pool refuses newcomers, and miners take transactions in arrival order. With post-quantum transactions,
 fee per byte would make every input about 43 times more expensive than before, which is a big incentive to
 consolidate coins.
 </div>

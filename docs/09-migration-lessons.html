@@ -159,6 +159,8 @@ our 64&nbsp;KiB limit allows six inputs with 64 bytes to spare, a fact wallets n
 <tbody>
 <tr><td>The whole chain fits in one P2P message</td><td>Sync failed after ~17 full blocks (16&nbsp;MiB)</td><td>Paginated sync (<a href="07-p2p-network.html#paginated-sync">Chapter 7</a>)</td></tr>
 <tr><td>The whole pool fits in one message</td><td>~1,500 transactions would exceed it</td><td>Pool responses capped at 4&nbsp;MiB</td></tr>
+<tr><td>The whole pool fits in one block</td><td>From ~95 waiting payments on, every mined block was too big: mining stopped</td><td>Fill blocks within <code>MAX_BLOCK_BYTES</code>; cap the pool at 4&nbsp;MiB (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>)</td></tr>
+<tr><td>Re-broadcasting the pool is cheap</td><td>Once per accepted transaction: ~1.5&nbsp;GB per peer for a full pool</td><td>Once per received batch</td></tr>
 <tr><td>Request bodies are small</td><td>Express's default 100&nbsp;KB limit would block a block</td><td>Limit raised to <code>MAX_BLOCK_BYTES</code></td></tr>
 <tr><td>Logging a message is cheap</td><td>Nodes logged whole chains and messages: megabytes per sync</td><td>Log sizes and counts instead</td></tr>
 <tr><td>HTTP keep-alive is harmless</td><td>~1&nbsp;MiB uploads on reused sockets hit <code>ECONNRESET</code> in tests</td><td>Fresh connection per request in the test helper</td></tr>
