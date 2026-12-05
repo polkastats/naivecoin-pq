@@ -108,9 +108,9 @@ export const stopNode = async (n: TestNode) => {
 
 // A raw P2P peer the test controls (often playing an attacker). It sends a valid HELLO first, as every peer must;
 // pass hello fields to override them, or hello: null to send none.
-export const rawPeer = async (n: TestNode, hello: Record<string, unknown> | null = {}): Promise<WebSocket> => {
+export const rawPeer = async (n: TestNode, hello: Record<string, unknown> | null = {}, host = 'localhost'): Promise<WebSocket> => {
     const genesis = (await get(n, '/blocks'))[0].hash;
-    const ws = new WebSocket(`ws://localhost:${n.p2p}`);
+    const ws = new WebSocket(`ws://${host}:${n.p2p}`);
     ws.on('error', () => { /* expected when the node closes us */ });
     await new Promise((resolve) => ws.once('open', resolve));
     if (hello !== null) {

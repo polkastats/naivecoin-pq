@@ -10,6 +10,7 @@ import {faucetInfo, payFromFaucet} from './faucet.js';
 import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {isValidAddress, UnspentTxOut} from './transaction.js';
 import {getTransactionPool} from './transactionPool.js';
+import {isLoopback, normalizeIp, tokenBucket} from './util.js';
 import {getAddressFromWallet, getColdAddressFromWallet, initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
@@ -200,9 +201,32 @@ const adminRoutes = (): express.Router => {
     return router;
 };
 
-// One HTTP server: a JSON body limit, its routers, then plain-text 404s and errors.
-const startHttpServer = (name: string, port: number, host: string, bodyLimit: number, routers: express.Router[]) => {
+// One HTTP server: an optional per-client rate limit, a JSON body limit, its routers, then plain-text 404s and errors.
+const startHttpServer = (name: string, port: number, host: string, bodyLimit: number, routers: express.Router[],
+                         rateLimit?: {capacity: number, perSecond: number}) => {
     const app = express();
+    if (rateLimit) {
+        // Every request costs something (POST /transaction costs signature checks); loopback clients are exempt.
+        const buckets = new Map<string, () => boolean>();
+        app.use((req, res, next) => {
+            const ip = normalizeIp(req.ip ?? '');
+            if (isLoopback(ip)) {
+                next();
+                return;
+            }
+            if (!buckets.has(ip)) {
+                if (buckets.size >= 10000) {
+                    buckets.clear(); // crude, but memory stays bounded
+                }
+                buckets.set(ip, tokenBucket(rateLimit.capacity, rateLimit.perSecond));
+            }
+            if (buckets.get(ip)()) {
+                next();
+            } else {
+                res.status(429).send('too many requests: slow down');
+            }
+        });
+    }
     app.use(express.json({limit: bodyLimit}));
     routers.forEach((router) => app.use(router));
     app.use((req, res) => {
@@ -225,7 +249,7 @@ const publicRouter = publicRoutes();
 // /mineRawBlock carries a whole block; a public request carries at most one transaction (MAX_TX_BYTES = 64 KiB).
 startHttpServer('admin', httpPort, httpHost, MAX_BLOCK_BYTES, [publicRouter, adminRoutes()]);
 if (publicHttpPort) {
-    startHttpServer('public', publicHttpPort, publicHttpHost, 128 * 1024, [publicRouter]);
+    startHttpServer('public', publicHttpPort, publicHttpHost, 128 * 1024, [publicRouter], {capacity: 60, perSecond: 2});
 }
 initP2PServer(p2pPort);
 initWallet();
