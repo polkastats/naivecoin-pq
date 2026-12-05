@@ -306,11 +306,32 @@ would have discovered the ceiling the hard way.
 </tbody>
 </table>
 </div>
+
+<h2 id="cold-addresses-cost">Cold addresses: more bytes, less CPU</h2>
 <p>
-For "cold" addresses that are rarely spent, the project's stretch goals include <strong>SLH-DSA</strong> (FIPS 205), whose
-security rests on hash functions alone. At the 128-bit level its public key is tiny (32&nbsp;B), but signatures run from about 7.8&nbsp;KB to
-17&nbsp;KB, so it only makes sense where trust matters more than size.
+Cold addresses (<a href="04-hybrid-signatures.html#cold-addresses">Chapter 4</a>) swap the hybrid witness for one
+SLH-DSA-SHA2-128s signature. Measured in one run of <code>scripts/measure.ts</code>, so the times compare fairly:
 </p>
+<div class="table-wrap">
+<table>
+<thead><tr><th></th><th class="num">Hot (hybrid, <code>01</code>)</th><th class="num">Cold (SLH-DSA, <code>02</code>)</th></tr></thead>
+<tbody>
+<tr><td>1-input, 2-output transaction</td><td class="num">11,145&nbsp;B</td><td class="num">16,185&nbsp;B</td></tr>
+<tr><td>Each extra input</td><td class="num">~10,870&nbsp;B</td><td class="num">~15,900&nbsp;B</td></tr>
+<tr><td>Inputs that fit <code>MAX_TX_BYTES</code></td><td class="num">6</td><td class="num">4</td></tr>
+<tr><td>Payments per 1&nbsp;MiB block</td><td class="num">94</td><td class="num">64</td></tr>
+<tr><td>Sign one input</td><td class="num">8&nbsp;ms</td><td class="num">1.8&nbsp;s</td></tr>
+<tr><td>Verify one input</td><td class="num">3.6&nbsp;ms</td><td class="num">2.2&nbsp;ms</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+A cold input is about 46% bigger, but it's cheaper to <em>verify</em> than a hybrid one: hashing is fast, and there's
+only one signature to check. All the cost lands on the signer, once, which suits coins that rarely move. A chain full
+of cold spends would carry about a third fewer payments per block.
+</p>
+<p class="muted">The hybrid times in this run are about a third of those in the table above. Timings on this laptop swing
+with its power state from one run to the next, so compare numbers only within a run. Sizes don't move.</p>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>
 <footer class="site-footer">

@@ -150,6 +150,25 @@ Trade-offs, kept for simplicity: `replaceChain` still re-validates the whole can
 the download starts at the fork point); avoiding that would need per-block UTXO undo data. Downloads run one batch at a time per peer, and the downloaded chain
 is held in memory, like the node's own chain.
 
+## Cold addresses (SLH-DSA-SHA2-128s, address version 02)
+
+Measured in one run of `scripts/measure.ts` (times vary between runs; compare within a run):
+
+| | hot (hybrid, `01`) | cold (SLH-DSA, `02`) |
+|---|---|---|
+| 1-in/2-out tx | 11,145 B | 16,185 B |
+| each extra input | ~10,870 B | ~15,900 B |
+| inputs within `MAX_TX_BYTES` | 6 | 4 (63,904 B; 5 = 79,810 B) |
+| payments per 1 MiB block | 94 | 64 |
+| sign one input | 7.8 ms | 1,760 ms (keygen ~205 ms of it) |
+| verify one input | 3.6 ms | 2.2 ms |
+
+Parameter set chosen from SHA2-128s / SHA2-128f / SHAKE-128s: 128s has the smallest signatures (7,856 B vs 17,088 B
+for 128f) and its slow signing doesn't matter for coins that rarely move; the SHAKE variant was ~6x slower in
+`@noble/post-quantum` 0.7.1. NIST category 1 (ML-DSA-65: category 3). Keys derive from the wallet seed:
+`keygen(SHAKE-256(seed ‖ "slh-dsa", 48 bytes))`. No ECDSA half: it would only guard against a SHA-256 break, which
+would sink the whole chain anyway.
+
 ## Library status
 
 `@noble/curves` is independently audited (Trail of Bits at 2.3.0, Aug 2026; Cure53 earlier) and so is

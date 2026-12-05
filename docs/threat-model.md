@@ -19,6 +19,7 @@ Goal: transaction authorization that survives **both** a quantum attacker (Shor 
 |---|---|---|---|
 | ECDSA signatures | **Broken** (Shor) | `elliptic` has had CVEs | **Hybrid ECDSA + ML-DSA-65**, both must verify; move to noble libraries |
 | Address = raw public key | Key is exposed as soon as coins are received, before any spend | — | **Address = version ‖ SHA3-256(version ‖ ecPub ‖ pqPub)**; keys revealed only when spending |
+| ML-DSA (lattices) | Believed secure, but young | A classical lattice break | Hybrid with ECDSA; for coins that rarely move, **cold addresses** (version `02`, SLH-DSA-SHA2-128s) rest on SHA-256 alone |
 | SHA-256 (tx id, block hash, PoW) | Grover leaves ~128-bit preimage security | Fine | Keep |
 | PoW | Grover speedup is theoretical (huge circuit depth) | 51% attacks | Keep (out of scope) |
 | P2P transport | Data is public, no confidentiality needed | **DoS via oversized / malformed messages** (txs are ~25× bigger now) | `maxPayload`, `MAX_TX_BYTES`, `MAX_BLOCK_BYTES`, safe JSON parsing; chain sync in batches (`MAX_BATCH_BYTES`) with per-block PoW checks while downloading |

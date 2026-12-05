@@ -221,8 +221,9 @@ Integration:
 
 1. ~~**Address version byte** (`01` = hybrid v1) for crypto-agility.~~ Done (#25): address =
    `hex(01 ‖ SHA3-256(01 ‖ ecPub ‖ pqPub))`, 66 hex characters; `verifyWitness` dispatches on the version.
-2. **SLH-DSA** (`@noble/post-quantum/slh-dsa.js`) as an alternative scheme for "cold" addresses:
-   security rests on hash functions only, signatures roughly 8–17 KB.
+2. ~~**SLH-DSA** (`@noble/post-quantum/slh-dsa.js`) as an alternative scheme for "cold" addresses:
+   security rests on hash functions only, signatures roughly 8–17 KB.~~ Done (#29): address version `02`,
+   SLH-DSA-SHA2-128s, keys from the wallet seed, `"from": "cold"` in `/sendTransaction`.
 3. ~~**Integer amounts** instead of JS floats.~~ Done (#5).
 4. Tighter timestamp validation; authentication on the HTTP API (it already listens on `127.0.0.1` only, #11).
 5. A small browser wallet (the noble libraries run in the browser).

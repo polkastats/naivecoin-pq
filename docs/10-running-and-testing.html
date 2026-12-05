@@ -95,14 +95,14 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 <tr><td>GET</td><td><code>/blocks</code></td><td>The whole chain</td></tr>
 <tr><td>GET</td><td><code>/block/:hash</code></td><td>One block by hash</td></tr>
 <tr><td>GET</td><td><code>/transaction/:id</code></td><td>One mined transaction by id</td></tr>
-<tr><td>GET</td><td><code>/address</code></td><td>This node's address (66 hex characters, starting <code>01</code>)</td></tr>
+<tr><td>GET</td><td><code>/address</code></td><td>This node's addresses: <code>{"address": "01…", "coldAddress": "02…"}</code></td></tr>
 <tr><td>GET</td><td><code>/address/:address</code></td><td>Unspent outputs of any address</td></tr>
-<tr><td>GET</td><td><code>/balance</code></td><td>This node's balance</td></tr>
+<tr><td>GET</td><td><code>/balance</code></td><td>This node's balances: <code>{"balance", "coldBalance"}</code></td></tr>
 <tr><td>GET</td><td><code>/unspentTransactionOutputs</code></td><td>The whole UTXO set</td></tr>
-<tr><td>GET</td><td><code>/myUnspentTransactionOutputs</code></td><td>This node's UTXOs</td></tr>
+<tr><td>GET</td><td><code>/myUnspentTransactionOutputs</code></td><td>This node's UTXOs, hot and cold</td></tr>
 <tr><td>GET</td><td><code>/transactionPool</code></td><td>Transactions waiting to be mined</td></tr>
 <tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block: the coinbase plus as much of the pool as fits, oldest first</td></tr>
-<tr><td>POST</td><td><code>/sendTransaction</code></td><td><code>{"address", "amount"}</code>: sign, add to the pool, gossip</td></tr>
+<tr><td>POST</td><td><code>/sendTransaction</code></td><td><code>{"address", "amount", "from"?}</code>: sign, add to the pool, gossip. <code>"from": "cold"</code> spends from the cold address</td></tr>
 <tr><td>POST</td><td><code>/mineTransaction</code></td><td><code>{"address", "amount"}</code>: sign and mine immediately</td></tr>
 <tr><td>POST</td><td><code>/mineRawBlock</code></td><td><code>{"data": [transactions]}</code>: mine exactly these (testing)</td></tr>
 <tr><td>GET</td><td><code>/peers</code></td><td>Connected peers</td></tr>
@@ -135,7 +135,7 @@ every interface: peers must be able to reach it, and it carries only public data
 <table>
 <thead><tr><th>Path</th><th>What's in it</th><th>Chapter</th></tr></thead>
 <tbody>
-<tr><td><code>src/crypto.ts</code></td><td>Hybrid signatures, addresses, seeds</td><td><a href="04-hybrid-signatures.html">4</a></td></tr>
+<tr><td><code>src/crypto.ts</code></td><td>Hybrid and cold (SLH-DSA) signatures, versioned addresses, seeds</td><td><a href="04-hybrid-signatures.html">4</a></td></tr>
 <tr><td><code>src/blockchain.ts</code></td><td>Blocks, hashing, PoW, difficulty, chain selection</td><td><a href="01-blockchain.html">1</a>, <a href="02-proof-of-work.html">2</a></td></tr>
 <tr><td><code>src/transaction.ts</code></td><td>Transactions, ids, validation, UTXO updates</td><td><a href="03-transactions.html">3</a></td></tr>
 <tr><td><code>src/wallet.ts</code></td><td>Seed file, coin selection, signing</td><td><a href="05-wallet.html">5</a></td></tr>
@@ -158,6 +158,7 @@ every interface: peers must be able to reach it, and it carries only public data
 <tr><td><code>test/crypto.test.ts</code></td><td>Hybrid signatures: each half invalid alone, wrong keys, replay across transactions, every malformed field, determinism</td></tr>
 <tr><td><code>test/transaction.test.ts</code></td><td>Transaction validation, coinbase, ids pinned to the old library, negative, zero and fractional amounts, input-less transactions, duplicate inputs</td></tr>
 <tr><td><code>test/blockchain.test.ts</code></td><td>Proof of work enforcement, required difficulty, difficulty adjustment, block hash commitment, genesis hash</td></tr>
+<tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change back to cold</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Six vs seven inputs, oversized blocks, malformed blocks, filling a byte budget</td></tr>
 </tbody>
 </table>
@@ -180,6 +181,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
+<tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change, balances right</td></tr>
 <tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads only the blocks after the fork point, switches to the heavier chain</td></tr>
 <tr><td>A pool bigger than a block</td><td>400 payments (4.3&nbsp;MB) sent over P2P: the pool stops at 4&nbsp;MiB and is broadcast once per batch, mining drains it in blocks of at most 1&nbsp;MiB, refused payments are accepted later</td></tr>
 <tr><td>Large-chain sync</td><td>A fresh node syncs an 18&nbsp;MB, 53-block chain in batches</td></tr>
@@ -196,9 +198,8 @@ spend the genesis coins.
 </p>
 
 <h2>Where to go next</h2>
-<p>The project's stretch goals are good exercises, roughly from easiest to hardest:</p>
+<p>The last open stretch goal is a good exercise:</p>
 <ol>
-<li><strong>SLH-DSA cold addresses</strong> using <code>@noble/post-quantum/slh-dsa.js</code>: security from hash functions alone, at 8–17&nbsp;KB per signature.</li>
 <li><strong>A browser wallet</strong>: the noble libraries run in the browser, so keys never need to leave the user's machine.</li>
 </ol>
 <p>

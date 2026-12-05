@@ -49,14 +49,15 @@ choose coins.
 </ul>
 </div>
 
-<h2>One seed, two key pairs</h2>
+<h2>One seed, every key</h2>
 <p>
 Naivecoin stored a hex ECDSA private key in <code>node/wallet/private_key</code>. Naivecoin-PQ stores a 32-byte seed
 in <code>node/wallet/seed</code> (or the path in the <code>SEED_FILE</code> environment variable), created on first
 start with permissions <code>0600</code>:
 </p>
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/wallet.ts">src/wallet.ts</a></p>
-<pre><code>// The wallet is a single 32-byte seed (hex); both the ECDSA and the ML-DSA keys derive from it.
+<pre><code>// The wallet is a single 32-byte seed (hex). Every key derives from it: ECDSA + ML-DSA for the hot (01) address,
+// SLH-DSA for the cold (02) address.
 const seedLocation = process.env.SEED_FILE || 'node/wallet/seed';
 
 const initWallet = () =&gt; {
@@ -74,6 +75,7 @@ const getAddressFromWallet = (): string =&gt; getAddressFromSeed(getSeedFromWall
 <ul>
 <li><strong>ML-DSA</strong>: FIPS 204 key generation is defined from a 32-byte seed, so <code>ml_dsa65.keygen(seed)</code> uses it directly.</li>
 <li><strong>ECDSA</strong>: the secret key is <code>SHA3-256(seed ‖ "ecdsa")</code>. The label keeps the two derivations independent, so the ECDSA key is never the raw seed that ML-DSA also consumes.</li>
+<li><strong>SLH-DSA</strong> (the cold address): <code>slh_dsa_sha2_128s.keygen(SHAKE-256(seed ‖ "slh-dsa"))</code>, using the 48 bytes of key material that FIPS 205 asks for. Again a separate label.</li>
 </ul>
 <div class="callout pq"><span class="callout-title">Post-quantum change: why one seed</span>
 Two independent secrets would mean two backups, and losing either one would lock the coins forever, since spending
@@ -84,6 +86,24 @@ everything.
 The seed sits unencrypted on disk, readable by anything running as your user. Real wallets encrypt it, derive many
 addresses from it (hierarchical deterministic wallets), and often keep it on dedicated hardware.
 </div>
+
+<h2 id="hot-and-cold">Hot and cold</h2>
+<p>
+Every node has two addresses from the same seed: the hot hybrid one (<code>01…</code>), where mining rewards arrive,
+and a cold SLH-DSA one (<code>02…</code>, <a href="04-hybrid-signatures.html#cold-addresses">Chapter 4</a>). Moving coins
+to cold storage is an ordinary payment to your own cold address. Spending them again needs <code>"from": "cold"</code>,
+and the change goes back to the cold address, so cold coins never drift into the hot wallet by accident:
+</p>
+<pre><code>// Spends from the hot address, or from the cold one if fromCold; change goes back to the address spent from.
+const createTransaction = (receiverAddress: string, amount: number, seed: string,
+                           unspentTxOuts: UnspentTxOut[], txPool: Transaction[], fromCold = false): Transaction =&gt; {
+    // ...
+    const myAddress: string = fromCold ? coldAddressFromSeed(seed) : getAddressFromSeed(seed);</code></pre>
+<p>
+SLH-DSA key generation takes about 0.2&nbsp;s, so the node remembers its cold <em>address</em>; it never keeps a secret
+key in memory between calls. Signing a cold input takes a second or two, against a few milliseconds for a hot one.
+That's the trade: slow to spend, but resting on the hash alone.
+</p>
 
 <h2>Building a transaction</h2>
 <p><code>createTransaction</code> turns "send 30 coins to this address" into a signed transaction in four steps.</p>
@@ -117,7 +137,7 @@ One output to the receiver, and, if the selected coins exceed the amount, a seco
 to our own address.
 </p>
 
-<h3>4. Sign every input with both keys</h3>
+<h3>4. Sign every input</h3>
 <pre><code>const tx: Transaction = new Transaction();
 tx.txIns = unsignedTxIns;
 tx.txOuts = createTxOuts(receiverAddress, myAddress, amount, leftOverAmount);
@@ -128,21 +148,25 @@ tx.txIns = tx.txIns.map((txIn: TxIn, index: number) =&gt; {
     return txIn;
 });</code></pre>
 <p>
-<code>signTxIn</code> first checks that the seed's address really owns the output being spent, then calls
-<code>signHybrid</code>. Because the id excludes witnesses, every input signs the same id, and the order in which
-inputs are signed doesn't matter.
+<code>signTxIn</code> looks at the address of the output being spent and signs with whichever of the seed's keys
+owns it: <code>signHybrid</code> for the hot address, <code>signCold</code> for the cold one. Because the id excludes
+witnesses, every input signs the same id, and the order in which inputs are signed doesn't matter.
 </p>
 <pre><code>const signTxIn = (transaction: Transaction, txInIndex: number,
-                  seed: string, aUnspentTxOuts: UnspentTxOut[]): HybridWitness =&gt; {
+                  seed: string, aUnspentTxOuts: UnspentTxOut[]): HybridWitness | ColdWitness =&gt; {
     const txIn: TxIn = transaction.txIns[txInIndex];
     const referencedUnspentTxOut = findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts);
     if (referencedUnspentTxOut == null) {
         throw Error();
     }
-    if (getAddressFromSeed(seed) !== referencedUnspentTxOut.address) {
-        throw Error();   // this seed doesn't own the coins
+    const referencedAddress = referencedUnspentTxOut.address;
+    if (referencedAddress === getAddressFromSeed(seed)) {
+        return signHybrid(seed, transaction.id);
     }
-    return signHybrid(seed, transaction.id);
+    if (referencedAddress.startsWith('02') &amp;&amp; referencedAddress === coldAddressFromSeed(seed)) {
+        return signCold(seed, transaction.id);
+    }
+    throw Error('seed does not own the referenced output');
 };</code></pre>
 <p>
 Signing does throw on error, unlike validation. It runs on our own data, so a failure is a bug or user error that
@@ -181,13 +205,18 @@ production wallet should derive a fresh address for every change output, so keys
 </div>
 
 <h2>Try it</h2>
-<pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"&lt;66 hex characters, starting 01&gt;"}
+<pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"01…","coldAddress":"02…"}
 curl -X POST http://localhost:3001/mineBlock  # earn 50 coins
 curl -H "Content-Type: application/json" \
      --data '{"address": "&lt;receiver address&gt;", "amount": 30}' \
      http://localhost:3001/sendTransaction     # signed, added to the pool, gossiped
 curl http://localhost:3001/transactionPool</code></pre>
 <p>The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input.</p>
+<p>Cold storage works the same way, with the cold address as receiver, and <code>"from": "cold"</code> to spend:</p>
+<pre><code data-lang="bash">curl -H "Content-Type: application/json" --data '{"address": "&lt;your coldAddress&gt;", "amount": 20}'      http://localhost:3001/sendTransaction     # hot -&gt; cold
+curl -X POST http://localhost:3001/mineBlock
+curl http://localhost:3001/balance            # {"balance":80,"coldBalance":20}
+curl -H "Content-Type: application/json" --data '{"address": "&lt;receiver&gt;", "amount": 5, "from": "cold"}'      http://localhost:3001/sendTransaction     # cold -&gt; receiver: one SLH-DSA signature, a second or two</code></pre>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>
 <footer class="site-footer">
