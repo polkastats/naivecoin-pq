@@ -90,6 +90,12 @@ This check is also why the no-input bug from <a href="03-transactions.html#missi
 mattered so much. A transaction with no inputs never clashes with anything, so before the fix an unlimited number of
 them could pile up in every node's pool.
 </p>
+<p>
+Notice what the loop doesn't check: two inputs <em>of the same transaction</em> that spend the same output. That's
+<code>validateTransaction</code>'s job, and upstream skipped it. One such transaction in the pool made every block
+the node mined invalid (<a href="03-transactions.html#missing-structure-rules">Chapter 3</a>). Every pool rule must
+be at least as strict as the block rules. Otherwise the pool keeps transactions no block can include.
+</p>
 
 <h2>Cleaning up after a block</h2>
 <p>

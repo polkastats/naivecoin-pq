@@ -165,6 +165,16 @@ test('the wallet refuses non-integer and non-positive amounts', () => {
     }
 });
 
+test('a tx spending the same output twice is rejected (block check alone let it into the pool)', () => {
+    const t = _.cloneDeep(tx);
+    t.txIns = [t.txIns[0], _.cloneDeep(t.txIns[0])];
+    t.txOuts = [{ address: addrA, amount: 100 }];
+    t.id = getTransactionId(t);
+    t.txIns.forEach((txIn, i) => { txIn.witness = signTxIn(t, i, seedA, utxos); });
+    assert.equal(validateTransaction(t, utxos), false);
+    assert.equal(processTransactions([getCoinbaseTransaction(addrB, 2), t], utxos, 2), null);
+});
+
 test('a non-coinbase tx without inputs is rejected (free pool spam otherwise)', () => {
     const empty = { txIns: [], txOuts: [] } as unknown as Transaction;
     empty.id = getTransactionId(empty);
