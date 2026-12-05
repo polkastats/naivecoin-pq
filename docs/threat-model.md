@@ -22,7 +22,7 @@ Goal: transaction authorization that survives **both** a quantum attacker (Shor 
 | SHA-256 (tx id, block hash, PoW) | Grover leaves ~128-bit preimage security | Fine | Keep |
 | PoW | Grover speedup is theoretical (huge circuit depth) | 51% attacks | Keep (out of scope) |
 | P2P transport | Data is public, no confidentiality needed | **DoS via oversized / malformed messages** (txs are ~25× bigger now) | `maxPayload`, `MAX_TX_BYTES`, `MAX_BLOCK_BYTES`, safe JSON parsing; chain sync in batches (`MAX_BATCH_BYTES`) with per-block PoW checks while downloading |
-| Amounts as JS floats | — | Precision bugs | Stretch goal: integer units |
+| Amounts as JS floats | — | Rounding let a tx create coins (`50 + 3e-15 === 50`) | **Done**: amounts are positive safe integers in the smallest unit |
 
 ## Why hybrid, and why AND
 

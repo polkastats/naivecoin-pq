@@ -86,7 +86,7 @@ block, so the pool refuses the second:
     return true;
 };</code></pre>
 <p>
-This check is also why the no-input bug from <a href="03-transactions.html#two-missing-structure-rules">Chapter 3</a>
+This check is also why the no-input bug from <a href="03-transactions.html#missing-structure-rules">Chapter 3</a>
 mattered so much. A transaction with no inputs never clashes with anything, so before the fix an unlimited number of
 them could pile up in every node's pool.
 </p>
