@@ -8,14 +8,14 @@ import { Block, calculateHash, getDifficulty } from '../../src/blockchain.js';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction } from '../../src/transaction.js';
 import { hexToBinary } from '../../src/util.js';
-import { get, makeNode, post, rawPeer, startNode, waitFor } from './helpers.js';
+import { get, makeNode, post, rawPeer, startNode, stopNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-fork-'));
 const A = makeNode('A', 3601, 6601, dir);
 const miner = addressFromSeed(newSeed());
 
-after(() => {
-    A.proc?.kill();
+after(async () => {
+    await stopNode(A);
     rmSync(dir, { recursive: true, force: true });
 });
 
@@ -33,8 +33,13 @@ const mineOn = (chain: Block[]): Block => {
 
 test('a fork near the tip is downloaded from the fork point, not from genesis', async () => {
     await startNode(A);
-    for (let i = 0; i < 12; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
+    for (let i = 0; i < 10; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
+    // Block 11 (soon abandoned) carries a payment, so undoing it must give A back the coins it spent.
+    const payee = addressFromSeed(newSeed());
+    assert.equal((await post(A, '/sendTransaction', { address: payee, amount: 7 })).status, 200);
+    for (let i = 0; i < 2; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
     const chainA: Block[] = await get(A, '/blocks'); // blocks 0..12
+    assert.equal(chainA[11].data.length, 2);
 
     // The peer's chain shares blocks 0..10 with A, then has 4 blocks of its own (A has 2): heavier.
     const fork = 10;
@@ -65,5 +70,16 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     assert.ok(locator.some((e: any) => e.index === fork), 'recent blocks are listed one by one');
     assert.equal(queries.length, 1, 'one batch: only the blocks after the fork point were requested');
     assert.match(A.log, /fork point with peer at block 10/);
+    assert.match(A.log, /fork point at block 10, validated 4 new blocks/, 'only the blocks after the fork were validated');
     ws.close();
+
+    // Rewinding with undo data must end where a full validation ends: a restart re-validates the stored chain from
+    // genesis, so the UTXO set must come back identical.
+    const key = (u: { txOutId: string, txOutIndex: number, address: string, amount: number }) =>
+        `${u.txOutId}:${u.txOutIndex}:${u.address}:${u.amount}`;
+    const before = (await get(A, '/unspentTransactionOutputs')).map(key).sort();
+    assert.equal((await get(A, `/address/${payee}`)).unspentTxOuts.length, 0, 'the abandoned payment is undone');
+    await stopNode(A);
+    await startNode(A);
+    assert.deepEqual((await get(A, '/unspentTransactionOutputs')).map(key).sort(), before);
 });

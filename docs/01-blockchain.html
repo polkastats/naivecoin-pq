@@ -281,21 +281,27 @@ is <code>2<sup>difficulty</sup></code>, the expected number of hashes needed to 
 };
 
 const replaceChain = (newBlocks: Block[]) =&gt; {
-    const aUnspentTxOuts = isValidChain(newBlocks);   // genesis, every block, every transaction
-    const validChain: boolean = aUnspentTxOuts !== null;
-    if (validChain &amp;&amp;
-        getAccumulatedDifficulty(newBlocks) &gt; getAccumulatedDifficulty(getBlockchain())) {
-        blockchain = newBlocks;
-        setUnspentTxOuts(aUnspentTxOuts);
-        updateTransactionPool(unspentTxOuts);
-        broadcastLatest();
+    if (getAccumulatedDifficulty(newBlocks) &lt;= getAccumulatedDifficulty(getBlockchain())) {
+        return;                                        // not heavier: nothing to validate
     }
+    // ... find the fork point: the last block both chains share
+    let utxos = getUnspentTxOuts();
+    for (let i = blockchain.length - 1; i &gt; fork; i--) {
+        utxos = undoBlock(blockchain[i], undoData[i], utxos);   // rewind our UTXO set to the fork point
+    }
+    const candidate = blockchain.slice(0, fork + 1).concat(newBlocks.slice(fork + 1));
+    const result = validateBlocksFrom(candidate, fork + 1, utxos);   // only the new blocks
+    // ... if valid: switch to the candidate, keep its undo data, save it, update the pool, announce the tip
 };</code></pre>
 <p>
-<code>isValidChain</code> replays the chain from genesis: it checks every block against its parent and against
-the difficulty the chain requires at that height, and rebuilds the unspent outputs transaction by transaction.
-It's expensive, about a second per full hybrid block, so nodes only do it for a chain that could replace
-theirs.
+Upstream replayed the whole candidate chain from genesis: every block against its parent and the required
+difficulty, every transaction against the unspent outputs. That costs about a second per full hybrid block, so on a long
+chain any peer announcing a heavier fork could make a node burn minutes of CPU. Naivecoin-PQ keeps <strong>undo
+data</strong> instead: for each block, the outputs it spent. To switch chains, the node walks its UTXO set back to the
+fork point, removing what each abandoned block created and restoring what it spent, and then validates only the
+blocks after the fork. The shared part of the chain is taken from the node's own blocks, never from the peer's copies.
+Undo data lives in memory and is rebuilt when the stored chain is validated on start
+(<a href="#keeping-the-chain-on-disk">below</a>).
 </p>
 <p>
 "Most work" only means something if the work is real. In the original code it wasn't, as the next chapter shows.

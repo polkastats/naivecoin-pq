@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { get, makeNode, rawPeer, sleep, startNode, stopNode, waitFor } from './helpers.js';
+import { get, makeNode, RawPeer, rawPeer, sleep, startNode, stopNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-misbehaviour-'));
 const A = makeNode('A', 3171, 6171, dir);
@@ -19,14 +19,12 @@ after(async () => {
     rmSync(dir, { recursive: true, force: true });
 });
 
-const closed = (ws: WebSocket) => new Promise<void>((resolve) => {
-    if (ws.readyState === WebSocket.CLOSED) { resolve(); } else { ws.once('close', () => resolve()); }
-});
+const closed = (ws: WebSocket) => waitFor('connection closed', async () => ws.readyState === WebSocket.CLOSED);
 // A connection the node accepts sends HELLO (type 7) first; a refused one is closed without it.
-const greeted = (ws: WebSocket) => new Promise<boolean>((resolve) => {
-    ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 7) { resolve(true); } });
-    ws.once('close', () => resolve(false));
-});
+const greeted = async (ws: RawPeer): Promise<boolean> => {
+    await waitFor('greeted or refused', async () => ws.messages.some((m) => m.type === 7) || ws.readyState === WebSocket.CLOSED);
+    return ws.messages.some((m) => m.type === 7);
+};
 const handshakes = async (host: string) => {
     const ws = await rawPeer(A, {}, host);
     const ok = await greeted(ws);

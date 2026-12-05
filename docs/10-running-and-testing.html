@@ -234,10 +234,10 @@ ones.
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
-<tr><td>Storage</td><td>The chain survives a restart; a torn last line is dropped and the file repaired; a tampered file is set aside and the node starts from genesis</td></tr>
+<tr><td>Storage</td><td>The chain survives a restart; a torn last line is dropped and the file repaired; a tampered file, or garbage in place of a transaction, is set aside and the node starts from genesis</td></tr>
 <tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, rejects tampered ones</td></tr>
 <tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change, balances right</td></tr>
-<tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads only the blocks after the fork point, switches to the heavier chain</td></tr>
+<tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads and validates only the blocks after the fork point, undoes the payment in its abandoned block, switches to the heavier chain, and after a restart (full validation) has the same UTXO set</td></tr>
 <tr><td>A pool bigger than a block</td><td>400 payments (4.3&nbsp;MB) sent over P2P: the pool stops at 4&nbsp;MiB and is broadcast once per batch, mining drains it in blocks of at most 1&nbsp;MiB, refused payments are accepted later</td></tr>
 <tr><td>Large-chain sync</td><td>A fresh node syncs an 18&nbsp;MB, 53-block chain in batches</td></tr>
 </tbody>
@@ -273,7 +273,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 <li><strong>Separate public and admin APIs</strong> (done): serve the wallet and read-only data to everyone, keep spending and mining on loopback. <a href="https://github.com/polkastats/naivecoin-pq/issues/37">#37</a></li>
 <li><strong>A faucet</strong> (done): test coins for newcomers, rate-limited per address and per client. <a href="https://github.com/polkastats/naivecoin-pq/issues/38">#38</a></li>
 <li><strong>Limits on misbehaving peers</strong> (done): message rate limits, a misbehaviour score, temporary bans. <a href="https://github.com/polkastats/naivecoin-pq/issues/39">#39</a></li>
-<li><strong>UTXO undo data</strong>: a fork re-validates only the blocks after the fork point (<a href="07-p2p-network.html#trade-offs-we-accepted">Chapter 7</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/40">#40</a></li>
+<li><strong>UTXO undo data</strong> (done): a fork re-validates only the blocks after the fork point (<a href="07-p2p-network.html#trade-offs-we-accepted">Chapter 7</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/40">#40</a></li>
 <li><strong>Abandoned transactions back to the pool</strong>: a payment on the losing fork of a race isn’t silently dropped. <a href="https://github.com/polkastats/naivecoin-pq/issues/41">#41</a></li>
 <li><strong>Fees and fee-based eviction</strong>: so a full pool ranks transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/42">#42</a></li>
 <li><strong>Tighter timestamp rules</strong>: median time past, so miners can’t skew difficulty. <a href="https://github.com/polkastats/naivecoin-pq/issues/43">#43</a></li>

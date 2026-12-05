@@ -299,7 +299,7 @@ batch until it reaches the height the peer announced:
     <line x1="620" y1="268" x2="144" y2="268" class="line-pq" marker-end="url(#arr7b)"/>
     <text x="380" y="261" text-anchor="middle" class="mono">RESPONSE_BLOCKS [38 … 41]</text>
     <text x="380" y="292" text-anchor="middle" class="muted">… more batches …</text>
-    <text x="150" y="322" class="muted" font-size="11">reached block 52 → replaceChain: full validation of every transaction,</text>
+    <text x="150" y="322" class="muted" font-size="11">reached block 52 → replaceChain: full validation of every new transaction,</text>
     <text x="150" y="338" class="muted" font-size="11">keep it if heavier than mine</text>
   </g>
 </svg>
@@ -382,7 +382,7 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
         write(ws, queryBlocksMsg(sync.blocks.length));
     } else {
         syncs.delete(ws);
-        replaceChain(sync.blocks);                // full validation + heaviest-chain rule
+        replaceChain(sync.blocks);                // heaviest-chain rule + full validation of the new blocks
     }
 };</code></pre>
 
@@ -449,8 +449,9 @@ junk forever, filling the syncing node's memory.
 These checks are cheap: hashing, comparisons, no signatures. But they mean every block the attacker sends must carry
 real proof of work at the difficulty the chain requires, and its timestamp can't run more than a minute ahead of the
 clock (<a href="01-blockchain.html#validating-a-new-block">Chapter 1</a>). Fake history then costs real work and real time,
-the same as honest history. The expensive part, verifying every transaction's hybrid signatures, runs once at the end
-in <code>replaceChain</code>.
+the same as honest history. The expensive part, verifying every new transaction's hybrid signatures, runs once at the end
+in <code>replaceChain</code>, and only for the blocks after the fork point
+(<a href="01-blockchain.html#choosing-between-chains">Chapter 1</a>).
 </p>
 <div class="callout pq"><span class="callout-title">Post-quantum change: why the sync had to change</span>
 None of this code touches cryptography, but it exists because of it. Hybrid inputs are 43 times larger, so blocks
@@ -460,7 +461,7 @@ after 17. Expect this kind of second-order change in any migration.
 
 <h3>Trade-offs we accepted</h3>
 <ul>
-<li><strong>Re-validation from genesis.</strong> The download starts at the fork point, but <code>replaceChain</code> still re-validates the whole candidate chain, every signature included. Validating only the new blocks would need the UTXO set as it was at the fork point, which means keeping undo data for every block. That's real complexity, and only CPU is saved.</li>
+<li><strong>Undo data in memory.</strong> A fork re-validates only the blocks after the fork point, using each block's spent outputs to rewind the UTXO set (<a href="01-blockchain.html#choosing-between-chains">Chapter 1</a>). The undo data isn't stored; it's rebuilt by validating the stored chain on start.</li>
 <li><strong>One batch in flight per peer</strong>, and one peer per sync. Downloading from several peers at once is faster and harder.</li>
 <li><strong>In memory.</strong> The downloaded chain is held in memory until it's validated, like the node's own chain.</li>
 </ul>

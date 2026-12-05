@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
 import {
-    Block, calculateHash, findBlock, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock,
+    Block, calculateHash, findBlock, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock, spentOutputs, undoBlock,
 } from '../src/blockchain.js';
+import { createTransaction } from '../src/wallet.js';
 import { getAddressFromSeed, getCoinbaseTransaction, isValidAddress, processTransactions, Transaction } from '../src/transaction.js';
 import { hexToBinary } from '../src/util.js';
 
@@ -116,4 +117,20 @@ test('mining yields to the event loop and gives up when the attempt goes stale',
     assert.equal(block, null);
     assert.ok(Date.now() - t0 < 1000, 'stopped soon after the attempt went stale');
     assert.ok(ticks >= 3, `timers kept firing between 20 ms mining slices (${ticks}; a blocking loop gives 0)`);
+});
+
+test('undo data: applying a block and undoing it gives back the UTXO set from before', () => {
+    const seedA = newSeed(), addrA = getAddressFromSeed(seedA), addrB = getAddressFromSeed(newSeed());
+    const utxos1 = processTransactions([getCoinbaseTransaction(addrA, 1)], [], 1);
+    const payment = createTransaction(addrB, 30, seedA, utxos1, []);
+    const block2 = { data: [getCoinbaseTransaction(addrB, 2), payment] } as Block;
+    const utxos2 = processTransactions(block2.data, utxos1, 2);
+    assert.ok(utxos2);
+
+    const spent = spentOutputs(block2, utxos1);
+    assert.deepEqual(spent, utxos1, 'block 2 spends the coinbase of block 1');
+    const key = (u: { txOutId: string, txOutIndex: number }) => `${u.txOutId}:${u.txOutIndex}`;
+    const undone = undoBlock(block2, spent, utxos2);
+    assert.deepEqual(undone.map(key).sort(), utxos1.map(key).sort());
+    assert.deepEqual(undone.find((u) => u.address === addrA)?.amount, 50);
 });
