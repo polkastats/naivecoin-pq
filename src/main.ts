@@ -5,7 +5,7 @@ import {
     getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, MAX_BLOCK_BYTES, sendTransaction
 } from './blockchain.js';
 import {connectToPeers, getSockets, initP2PServer} from './p2p.js';
-import {UnspentTxOut} from './transaction.js';
+import {isValidAddress, UnspentTxOut} from './transaction.js';
 import {getTransactionPool} from './transactionPool.js';
 import {getAddressFromWallet, initWallet} from './wallet.js';
 
@@ -19,18 +19,16 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
     const app = express();
     app.use(express.json({limit: MAX_BLOCK_BYTES})); // /mineRawBlock carries a whole block
 
-    app.use((err, req, res, next) => {
-        if (err) {
-            res.status(400).send(err.message);
-        }
-    });
-
     app.get('/blocks', (req, res) => {
         res.send(getBlockchain());
     });
 
     app.get('/block/:hash', (req, res) => {
         const block = _.find(getBlockchain(), {'hash' : req.params.hash});
+        if (block === undefined) {
+            res.status(404).send('block not found');
+            return;
+        }
         res.send(block);
     });
 
@@ -39,10 +37,18 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
             .map((blocks) => blocks.data)
             .flatten()
             .find({'id': req.params.id});
+        if (tx === undefined) {
+            res.status(404).send('transaction not found');
+            return;
+        }
         res.send(tx);
     });
 
     app.get('/address/:address', (req, res) => {
+        if (!isValidAddress(req.params.address)) {
+            res.status(400).send('invalid address');
+            return;
+        }
         const unspentTxOuts: UnspentTxOut[] =
             _.filter(getUnspentTxOuts(), (uTxO) => uTxO.address === req.params.address);
         res.send({'unspentTxOuts': unspentTxOuts});
@@ -57,8 +63,8 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
     });
 
     app.post('/mineRawBlock', (req, res) => {
-        if (req.body.data == null) {
-            res.send('data parameter is missing');
+        if (!Array.isArray(req.body?.data)) {
+            res.status(400).send('data must be an array of transactions');
             return;
         }
         const newBlock: Block = generateRawNextBlock(req.body.data);
@@ -124,13 +130,31 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         res.send(getSockets().map((s: any) => s._socket.remoteAddress + ':' + s._socket.remotePort));
     });
     app.post('/addPeer', (req, res) => {
-        connectToPeers(req.body.peer);
+        const peer = req.body?.peer;
+        if (typeof peer !== 'string' || !/^wss?:\/\//.test(peer)) {
+            res.status(400).send('peer must be a ws:// or wss:// URL');
+            return;
+        }
+        try {
+            connectToPeers(peer);
+        } catch (e) {
+            res.status(400).send('invalid peer URL: ' + e.message);
+            return;
+        }
         res.send();
     });
 
     app.post('/stop', (req, res) => {
         res.send({'msg' : 'stopping server'});
         process.exit();
+    });
+
+    // Last, so it also catches errors thrown by the routes: the error's own status (400 malformed JSON, 413 body
+    // too large) or 500, with a plain message instead of Express's HTML page and stack trace.
+    app.use((err, req, res, next) => {
+        const status: number = err.status || 500;
+        console.log('HTTP %d: %s', status, err.message);
+        res.status(status).send(status < 500 ? err.message : 'internal error');
     });
 
     app.listen(myHttpPort, myHttpHost, () => {
