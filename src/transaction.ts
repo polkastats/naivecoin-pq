@@ -295,9 +295,10 @@ const isValidTxOutStructure = (txOut: TxOut): boolean => {
     } else if (typeof txOut.amount !== 'number') {
         console.log('invalid amount type in txOut');
         return false;
-    } else if (!Number.isFinite(txOut.amount) || txOut.amount <= 0) {
-        // without this, outputs [+1000, -950] balance a 50-coin input and mint 950 coins
-        console.log('txOut amount must be a positive finite number');
+    } else if (!Number.isSafeInteger(txOut.amount) || txOut.amount <= 0) {
+        // Amounts are integers in the smallest unit. Negative outputs [+1000, -950] would balance a 50-coin input
+        // and mint 950 coins; float outputs [50, 3e-15, ...] would too, because 50 + 3e-15 === 50.
+        console.log('txOut amount must be a positive integer');
         return false;
     } else {
         return true;
