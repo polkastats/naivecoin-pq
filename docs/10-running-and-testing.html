@@ -55,7 +55,7 @@ scripts that produced the measurements.
 cd naivecoin-pq
 npm install
 npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</code></pre>
-<p>On first start the node creates a wallet seed in <code>node/wallet/seed</code> and stores its chain in <code>node/data/</code>. Five environment variables configure a node:</p>
+<p>On first start the node creates a wallet seed in <code>node/wallet/seed</code> and stores its chain in <code>node/data/</code>. These environment variables configure a node:</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
@@ -64,6 +64,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>HTTP_HOST</code></td><td><code>127.0.0.1</code></td><td>Interface the HTTP API listens on. Only this machine can call it unless you change this (see <a href="#the-http-api">below</a>)</td></tr>
 <tr><td><code>P2P_PORT</code></td><td>6001</td><td>Port peers connect to (WebSocket)</td></tr>
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing)</td></tr>
+<tr><td><code>MINE</code></td><td>unset</td><td><code>1</code>: mine continuously (<a href="02-proof-of-work.html#mining">Chapter 2</a>)</td></tr>
 <tr><td><code>DATA_DIR</code></td><td><code>node/data</code></td><td>Where the chain is stored (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>); each node needs its own</td></tr>
 </tbody>
 </table>
@@ -162,7 +163,7 @@ every interface: peers must be able to reach it, and it carries only public data
 <tbody>
 <tr><td><code>test/crypto.test.ts</code></td><td>Hybrid signatures: each half invalid alone, wrong keys, replay across transactions, every malformed field, determinism</td></tr>
 <tr><td><code>test/transaction.test.ts</code></td><td>Transaction validation, coinbase, ids pinned to the old library, negative, zero and fractional amounts, input-less transactions, duplicate inputs</td></tr>
-<tr><td><code>test/blockchain.test.ts</code></td><td>Proof of work enforcement, required difficulty, difficulty adjustment, block hash commitment, genesis hash</td></tr>
+<tr><td><code>test/blockchain.test.ts</code></td><td>Mining yields and gives up when stale, proof of work enforcement, required difficulty, difficulty adjustment, block hash commitment, genesis hash</td></tr>
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change back to cold</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Six vs seven inputs, oversized blocks, malformed blocks, filling a byte budget</td></tr>
 </tbody>
@@ -186,6 +187,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
+<tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
 <tr><td>Storage</td><td>The chain survives a restart; a torn last line is dropped and the file repaired; a tampered file is set aside and the node starts from genesis</td></tr>
 <tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, rejects tampered ones</td></tr>
 <tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change, balances right</td></tr>
@@ -219,7 +221,7 @@ with. A local network of nodes works today; a public one needs these, in this or
 </p>
 <ol>
 <li><strong>Persistent disk storage</strong> (done): a restarted node keeps its chain instead of re-downloading it. <a href="https://github.com/polkastats/naivecoin-pq/issues/33">#33</a></li>
-<li><strong>A miner that doesn’t freeze the node</strong>: today <code>findBlock</code> blocks the event loop until it finds a block. <a href="https://github.com/polkastats/naivecoin-pq/issues/34">#34</a></li>
+<li><strong>A miner that doesn’t freeze the node</strong> (done): <code>findBlock</code> used to block the event loop until it found a block. <a href="https://github.com/polkastats/naivecoin-pq/issues/34">#34</a></li>
 <li><strong>A P2P handshake</strong>: peers check protocol version and genesis before talking, and learn each other’s public address. <a href="https://github.com/polkastats/naivecoin-pq/issues/35">#35</a></li>
 <li><strong>Peer discovery</strong>: bootstrap peers, peer exchange, reconnect with backoff, connection caps. <a href="https://github.com/polkastats/naivecoin-pq/issues/36">#36</a></li>
 <li><strong>Separate public and admin APIs</strong>: serve the wallet and read-only data to everyone, keep spending and mining on loopback. <a href="https://github.com/polkastats/naivecoin-pq/issues/37">#37</a></li>
