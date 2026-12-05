@@ -52,16 +52,3 @@ test('malformed blocks are rejected without throwing', () => {
         assert.equal(isValidNewBlock(b as any, getLatestBlock()), false);
     }
 });
-
-// Expected value = what the original crypto-js calculateHash returns for these inputs.
-// (The old hard-coded genesis hash 91a73664... was never derived from calculateHash: genesis is
-// compared by JSON equality, not re-hashed.)
-test('block hash keeps the original algorithm/encoding (same output as crypto-js)', () => {
-    const oldGenesisTx = {
-        txIns: [{ witness: null, txOutId: '', txOutIndex: 0 }],
-        txOuts: [{ address: '04bfcab8722991ae774db48f934ca79cfb7dd991229153b9f732ba5334aafcd8e7266e47076996b55a14bf9913ee3145ce0cfc1372ada8ada74bd287450313534a', amount: 50 }],
-        id: 'e655f6a5f26dc9b4cac6e46f52336428287759cf81ef5ff10854f69d68f43fa3',
-    } as Transaction;
-    assert.equal(calculateHash(0, '', 1465154705, [oldGenesisTx], 0, 0),
-        '880cd9043b8b61b333bb164d707f0de2c17802d7bf58714f1f48a492b7a919d5');
-});

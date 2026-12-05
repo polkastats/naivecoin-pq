@@ -41,3 +41,18 @@ test('non-integer, negative or absurd difficulty / nonce are rejected without th
         assert.equal(isValidNewBlock(b, genesis), false, `difficulty=${difficulty} nonce=${nonce}`);
     }
 });
+
+test('block hash commits to the transactions: a relayer cannot swap the coinbase to itself', () => {
+    const honest = mine([getCoinbaseTransaction(addr, 1)], 4);
+    const thief = getAddressFromSeed(newSeed());
+    const stolen = new Block(1, honest.hash, honest.previousHash, honest.timestamp,
+        [getCoinbaseTransaction(thief, 1)], honest.difficulty, honest.nonce);
+    assert.equal(isValidNewBlock(honest, genesis), true);
+    assert.equal(isValidNewBlock(stolen, genesis), false);
+});
+
+test('genesis hash is the real hash of the genesis block', () => {
+    assert.equal(genesis.index, 0);
+    assert.equal(calculateHash(genesis.index, genesis.previousHash, genesis.timestamp, genesis.data,
+        genesis.difficulty, genesis.nonce), genesis.hash);
+});

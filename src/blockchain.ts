@@ -43,7 +43,7 @@ const genesisTransaction = {
 };
 
 const genesisBlock: Block = new Block(
-    0, '542ebedb95753ce26ad307a8e5f1935e3a8113719dad97920ffc83237ae1a152', '', 1796465161, [genesisTransaction], 0, 0
+    0, 'd76603f1b3d70f0c87bcfa258b72c033f7dfffa0c809d930099d3abb387cadd1', '', 1796465161, [genesisTransaction], 0, 0
 );
 
 let blockchain: Block[] = [genesisBlock];
@@ -134,8 +134,9 @@ const generatenextBlockWithTransaction = (receiverAddress: string, amount: numbe
 
 const findBlock = (index: number, previousHash: string, timestamp: number, data: Transaction[], difficulty: number): Block => {
     let nonce = 0;
+    const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
     while (true) {
-        const hash: string = calculateHash(index, previousHash, timestamp, data, difficulty, nonce);
+        const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
         if (hashMatchesDifficulty(hash, difficulty)) {
             return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
         }
@@ -157,9 +158,19 @@ const sendTransaction = (address: string, amount: number): Transaction => {
 const calculateHashForBlock = (block: Block): string =>
     calculateHash(block.index, block.previousHash, block.timestamp, block.data, block.difficulty, block.nonce);
 
+const sha256Hex = (s: string): string => bytesToHex(sha256(utf8ToBytes(s)));
+
+// Commits to every transaction, witnesses included. (Upstream concatenated the array itself, which
+// stringifies to "[object Object]": a relayer could change the txs without changing hash or PoW.)
+const hashData = (data: Transaction[]): string => sha256Hex(JSON.stringify(data));
+
+const hashHeader = (index: number, previousHash: string, timestamp: number, dataHash: string,
+                    difficulty: number, nonce: number): string =>
+    sha256Hex(index + previousHash + timestamp + dataHash + difficulty + nonce);
+
 const calculateHash = (index: number, previousHash: string, timestamp: number, data: Transaction[],
                        difficulty: number, nonce: number): string =>
-    bytesToHex(sha256(utf8ToBytes(index + previousHash + timestamp + data + difficulty + nonce)));
+    hashHeader(index, previousHash, timestamp, hashData(data), difficulty, nonce);
 
 // Max serialized (JSON, UTF-8) size of one block: ~94 single-input hybrid txs. See docs/results.md.
 const MAX_BLOCK_BYTES: number = 1024 * 1024;
