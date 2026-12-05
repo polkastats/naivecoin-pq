@@ -1,0 +1,67 @@
+// Shared helpers for integration tests: real nodes (dist/main.js) on localhost.
+import { ChildProcess, spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { join } from 'node:path';
+import { addressFromSeed, newSeed } from '../../src/crypto.js';
+
+export interface TestNode {
+    name: string; http: number; p2p: number; seed: string; address: string; seedFile: string;
+    proc?: ChildProcess; log: string;
+}
+
+// The test owns each node's seed, so it can sign transactions as that node.
+export const makeNode = (name: string, http: number, p2p: number, dir: string): TestNode => {
+    const seed = newSeed(), seedFile = join(dir, `${name}.seed`);
+    writeFileSync(seedFile, seed);
+    return { name, http, p2p, seed, address: addressFromSeed(seed), seedFile, log: '' };
+};
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const url = (n: TestNode, path: string) => `http://localhost:${n.http}${path}`;
+
+export const get = async (n: TestNode, path: string) => (await fetch(url(n, path))).json();
+
+// node:http with a fresh connection per request: reusing pooled keep-alive sockets for ~1 MiB
+// bodies raced the server's idle timeout and failed with ECONNRESET.
+export const post = (n: TestNode, path: string, body: unknown = {}): Promise<{ status: number, body: any }> =>
+    new Promise((resolve, reject) => {
+        const payload = JSON.stringify(body);
+        const req = request({
+            host: 'localhost', port: n.http, path, method: 'POST', agent: false,
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+        }, (res) => {
+            let text = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => { text += chunk; });
+            res.on('end', () => {
+                let parsed: any = text;
+                try { parsed = text ? JSON.parse(text) : null; } catch { /* plain-text error message */ }
+                resolve({ status: res.statusCode, body: parsed });
+            });
+        });
+        req.on('error', (e) => reject(Error(`POST ${path} to ${n.name} failed: ${e}`)));
+        req.end(payload);
+    });
+
+export const waitFor = async (what: string, cond: () => Promise<boolean>, ms = 10000, pollMs = 150) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+        try { if (await cond()) { return; } } catch { /* node not up yet */ }
+        await sleep(pollMs);
+    }
+    throw Error('timeout waiting for ' + what);
+};
+
+export const alive = async (n: TestNode) => Array.isArray(await get(n, '/blocks'));
+
+export const startNode = async (n: TestNode) => {
+    n.proc = spawn(process.execPath, ['dist/main.js'], {
+        env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: n.seedFile },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    n.proc.stdout.on('data', (d) => { n.log += d; });
+    n.proc.stderr.on('data', (d) => { n.log += d; });
+    await waitFor(`${n.name} up`, () => alive(n));
+};

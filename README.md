@@ -24,7 +24,8 @@ Requires Node 20+.
 npm install
 npm start                      # HTTP on 3001, P2P on 6001
 npm test                       # unit tests
-npm run test:integration       # 3 local nodes: mine, send, sync, reject tampered/oversized input
+npm run test:integration       # local nodes: mine, send, sync, reject tampered/oversized input,
+                               # and sync a >16 MiB chain in batches (slow: ~1-2 min)
 ```
 
 Environment: `HTTP_PORT`, `P2P_PORT`, `SEED_FILE`. A second local node:
@@ -92,3 +93,7 @@ curl http://localhost:3001/peers
 | Max tx size (JSON) | 64 KiB (up to 6 inputs) | `MAX_TX_BYTES`, `src/transaction.ts` |
 | Max block size (JSON) | 1 MiB | `MAX_BLOCK_BYTES`, `src/blockchain.ts` |
 | Max P2P message | 16 MiB | `MAX_P2P_MESSAGE_BYTES`, `src/p2p.ts` |
+| Max blocks / pool txs per P2P response | 4 MiB of JSON | `MAX_BATCH_BYTES`, `src/p2p.ts` |
+
+Chains of any size sync in batches (`QUERY_BLOCKS` / `RESPONSE_BLOCKS`): see
+[P2P chain sync](docs/results.md#p2p-chain-sync-paginated).

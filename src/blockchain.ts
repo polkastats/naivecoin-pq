@@ -336,6 +336,6 @@ export {
     Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
-    getAccountBalance, isValidBlockStructure, isValidNewBlock, replaceChain, addBlockToChain,
+    getAccountBalance, isValidBlockStructure, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };
