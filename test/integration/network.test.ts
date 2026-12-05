@@ -1,47 +1,23 @@
 // Integration: 3 real nodes (dist/main.js) on localhost. Run with `npm run test:integration`.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import _ from 'lodash';
-import { addressFromSeed, newSeed, signHybrid } from '../../src/crypto.js';
+import { signHybrid } from '../../src/crypto.js';
 import { Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
-
-interface TestNode { name: string; http: number; p2p: number; seed: string; address: string; proc?: ChildProcess; log: string; }
+import { alive, get, makeNode, post, sleep, startNode, TestNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-'));
-const nodes: TestNode[] = ['A', 'B', 'C'].map((name, i) => {
-    const seed = newSeed();
-    return { name, http: 3201 + i, p2p: 6201 + i, seed, address: addressFromSeed(seed), log: '' };
-});
+const nodes: TestNode[] = ['A', 'B', 'C'].map((name, i) => makeNode(name, 3201 + i, 6201 + i, dir));
 const [A, B, C] = nodes;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const url = (n: TestNode, path: string) => `http://localhost:${n.http}${path}`;
-const get = async (n: TestNode, path: string) => (await fetch(url(n, path))).json();
-const post = async (n: TestNode, path: string, body: unknown = {}) => {
-    const res = await fetch(url(n, path), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    const text = await res.text();
-    return { status: res.status, body: text ? JSON.parse(text) : null };
-};
-const waitFor = async (what: string, cond: () => Promise<boolean>, ms = 10000) => {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-        try { if (await cond()) { return; } } catch { /* node not up yet */ }
-        await sleep(150);
-    }
-    throw Error('timeout waiting for ' + what);
-};
 const balanceOf = async (n: TestNode, address: string) =>
     ((await get(n, `/address/${address}`)).unspentTxOuts as UnspentTxOut[]).reduce((s, u) => s + u.amount, 0);
 const height = async (n: TestNode) => (await get(n, '/blocks')).length;
-const alive = async (n: TestNode) => Array.isArray(await get(n, '/blocks'));
 
 // A raw peer we fully control (the "attacker").
 const rawPeer = async (n: TestNode): Promise<WebSocket> => {
@@ -52,17 +28,7 @@ const rawPeer = async (n: TestNode): Promise<WebSocket> => {
 };
 
 before(async () => {
-    for (const n of nodes) {
-        const seedFile = join(dir, `${n.name}.seed`);
-        writeFileSync(seedFile, n.seed);
-        n.proc = spawn(process.execPath, ['dist/main.js'], {
-            env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: seedFile },
-            stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        n.proc.stdout.on('data', (d) => { n.log += d; });
-        n.proc.stderr.on('data', (d) => { n.log += d; });
-    }
-    for (const n of nodes) { await waitFor(`${n.name} up`, () => alive(n)); }
+    await Promise.all(nodes.map(startNode));
     // Topology: A <- B <- C
     await post(B, '/addPeer', { peer: `ws://localhost:${A.p2p}` });
     await post(C, '/addPeer', { peer: `ws://localhost:${B.p2p}` });
@@ -126,6 +92,10 @@ test('malformed and oversized WebSocket messages do not crash the node', async (
         '{"type":2,"data":5}', '{"type":2,"data":"5"}', '{"type":2,"data":"[null]"}', '{"type":2,"data":"[{}]"}',
         '{"type":2,"data":"[{\\"index\\":99,\\"hash\\":\\"x\\",\\"previousHash\\":\\"y\\",\\"timestamp\\":1,\\"data\\":null}]"}',
         '{"type":4,"data":"{}"}', '{"type":4,"data":"[null, 1, \\"x\\", {\\"txIns\\":5}]"}',
+        // paginated sync: removed QUERY_ALL, bad QUERY_BLOCKS, unsolicited / junk RESPONSE_BLOCKS
+        '{"type":1,"data":null}', '{"type":5,"data":null}', '{"type":5,"data":"{\\"from\\":-1}"}',
+        '{"type":5,"data":"{\\"from\\":\\"x\\"}"}', '{"type":5,"data":"{\\"from\\":1e99}"}', '{"type":5,"data":"{\\"from\\":999999}"}',
+        '{"type":6,"data":"[]"}', '{"type":6,"data":"[null]"}', '{"type":6,"data":"{}"}',
     ];
     for (const m of junk) { ws.send(m); }
     ws.send(Buffer.from([0xff, 0x00, 0xfe]));
@@ -145,4 +115,29 @@ test('malformed and oversized WebSocket messages do not crash the node', async (
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await waitFor('new block reaches C', async () => (await height(C)) === 4);
     assert.equal((await get(C, '/transactionPool')).length, 0, 'mined tx left the pool');
+});
+
+test('a peer that announces a tall chain and then serves forged blocks cannot disturb the node', async () => {
+    const chainBefore = await get(A, '/blocks');
+    const genesis = chainBefore[0];
+    const ws = await rawPeer(A);
+    const queries: number[] = [];
+    ws.on('message', (raw) => {
+        const m = JSON.parse(raw.toString());
+        if (m.type === 5) { queries.push(JSON.parse(m.data).from); }
+    });
+
+    const fake = { index: 1000, hash: 'ab'.repeat(32), previousHash: 'cd'.repeat(32), timestamp: Math.round(Date.now() / 1000), data: [], difficulty: 0, nonce: 0 };
+    ws.send(JSON.stringify({ type: 2, data: JSON.stringify([fake]) }));        // "I'm at block 1000"
+    await waitFor('A asks the peer for blocks', async () => queries.includes(0));
+
+    const forged = { ...fake, index: 1, previousHash: genesis.hash };          // hash does not match contents
+    ws.send(JSON.stringify({ type: 6, data: JSON.stringify([genesis, forged]) }));
+    await waitFor('sync aborted', async () => /invalid block 1 during sync: sync aborted/.test(A.log));
+    ws.send(JSON.stringify({ type: 6, data: JSON.stringify([genesis]) }));     // now unsolicited
+    await waitFor('unsolicited response ignored', async () => /unsolicited RESPONSE_BLOCKS ignored/.test(A.log));
+
+    assert.deepEqual(await get(A, '/blocks'), chainBefore);
+    assert.equal(queries.length, 1, 'no further requests to a peer whose sync was aborted');
+    ws.close();
 });
