@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>7. P2P network and sync · Naivecoin-PQ</title>
+<meta name="description" content="The peer-to-peer protocol, treating peers as hostile, message size limits, and paginated chain sync for chains larger than 16 MiB.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="07-p2p-network.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 7</p>
+<h1>P2P network and sync</h1>
+<p class="lede">
+Nodes talk over WebSockets in JSON. Every message comes from someone who might be lying, and with post-quantum
+transactions every message is much bigger. That combination broke chain sync once the chain passed 16&nbsp;MiB. This
+chapter covers the protocol, the defences, and the paginated sync that replaced the old design.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>The message types and how blocks are announced</li>
+<li>Handling hostile input: shape checks, size limits, no crashes</li>
+<li>Why "send me the whole chain" stopped working</li>
+<li>Paginated sync, and the per-block checks that keep it safe</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/p2p.ts">src/p2p.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/test/integration/sync.test.ts">test/integration/sync.test.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/test/integration/network.test.ts">test/integration/network.test.ts</a></li>
+</ul>
+</div>
+
+<h2>The messages</h2>
+<p>Every message is <code>{"type": number, "data": string | null}</code>, with <code>data</code> itself a JSON string.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Type</th><th>Name</th><th>Data</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td>0</td><td><code>QUERY_LATEST</code></td><td>—</td><td>"What's your tip?", sent on connect</td></tr>
+<tr><td>2</td><td><code>RESPONSE_BLOCKCHAIN</code></td><td><code>[latestBlock]</code></td><td>Announce a tip: exactly one block</td></tr>
+<tr><td>3</td><td><code>QUERY_TRANSACTION_POOL</code></td><td>—</td><td>Ask for the peer's pool</td></tr>
+<tr><td>4</td><td><code>RESPONSE_TRANSACTION_POOL</code></td><td><code>Transaction[]</code></td><td>Pool gossip, up to 4&nbsp;MiB</td></tr>
+<tr><td>5</td><td><code>QUERY_BLOCKS</code></td><td><code>{"from": n}</code></td><td>Ask for blocks starting at index <em>n</em></td></tr>
+<tr><td>6</td><td><code>RESPONSE_BLOCKS</code></td><td><code>[block n, n+1, …]</code></td><td>As many blocks as fit in 4&nbsp;MiB, at least one</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+Type 1 used to be <code>QUERY_ALL</code> ("send me your whole chain"). It's gone, and a node now drops it like any
+unknown type.
+</p>
+
+<h2>Peers are hostile</h2>
+<p>
+Upstream Naivecoin parsed whatever arrived and trusted its shape. The migration made the transport defensive, since
+bigger messages make abuse cheaper.
+</p>
+<h3>Size limit on every message</h3>
+<pre><code>// Largest WebSocket message we accept (ws closes the connection with code 1009 above this).
+const MAX_P2P_MESSAGE_BYTES: number = 16 * 1024 * 1024;
+
+const server = new WebSocketServer({port: p2pPort, maxPayload: MAX_P2P_MESSAGE_BYTES});
+const ws = new WebSocket(newPeer, {maxPayload: MAX_P2P_MESSAGE_BYTES});  // outgoing connections too</code></pre>
+<h3>Shape check before anything else</h3>
+<pre><code>// Untrusted input: only {type: &lt;known MessageType&gt;, data: string | null} is accepted.
+const isValidMessage = (m: any): m is Message =&gt;
+    m != null &amp;&amp; typeof m === 'object'
+    &amp;&amp; Number.isInteger(m.type) &amp;&amp; MessageType[m.type] !== undefined
+    &amp;&amp; (m.data === null || typeof m.data === 'string');</code></pre>
+<p>
+Payloads must parse to arrays where arrays are expected, and anything else is logged and dropped. The integration
+test sends a pile of junk (<code>not json</code>, <code>{"type":99}</code>, <code>{"type":2,"data":"[null]"}</code>, binary
+bytes, a negative <code>from</code>, unsolicited block batches) and checks that the node keeps running and keeps its
+connection. Then it sends a 16&nbsp;MiB + 1 byte message and checks that the connection closes with 1009 and the
+node survives.
+</p>
+<div class="callout bug"><span class="callout-title">Upstream bug: one bad peer disconnected a good one</span>
+<p>When a connection fails, both <code>error</code> and <code>close</code> fire, and the handler ran twice:</p>
+<pre><code>sockets.splice(sockets.indexOf(myWs), 1);   // second call: indexOf → -1, splice(-1, 1) removes the LAST peer</code></pre>
+<p>
+So an attacker sending one oversized message also disconnected an unrelated honest peer. The fix only splices when
+the socket is actually in the list. The oversized-message test caught it: with the old line, the honest peer count
+dropped from 1 to 0.
+</p>
+</div>
+
+<h2>Announcing blocks</h2>
+<p>
+A node that mines or accepts a block broadcasts it as a one-block <code>RESPONSE_BLOCKCHAIN</code>. A receiving node
+compares it with its own tip:
+</p>
+<pre><code>const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
+    if (receivedBlocks.length !== 1) {
+        return;                                   // announcements carry exactly one block
+    }
+    const latestBlockReceived: Block = receivedBlocks[0];
+    if (!isValidBlockStructure(latestBlockReceived)) {
+        return;
+    }
+    const latestBlockHeld: Block = getLatestBlock();
+    if (latestBlockReceived.index &gt; latestBlockHeld.index) {
+        if (latestBlockHeld.hash === latestBlockReceived.previousHash) {
+            if (addBlockToChain(latestBlockReceived)) {   // the common case: one block ahead
+                broadcast(responseLatestMsg());
+            }
+        } else {
+            requestChain(ws, latestBlockReceived.index);  // we're behind or on a fork: sync from this peer
+        }
+    }
+};</code></pre>
+
+<h2>Why the old sync broke</h2>
+<p>
+When the announced block didn't extend its tip, upstream Naivecoin broadcast <code>QUERY_ALL</code>, and the peer
+answered with <strong>its entire chain in one message</strong>. With Naivecoin's tiny transactions that went unnoticed.
+With hybrid transactions, a full block is about 1&nbsp;MiB, so the chain passes the 16&nbsp;MiB message limit after
+about 17 full blocks.
+</p>
+<p>
+From that point every whole-chain response exceeded <code>maxPayload</code>, and the receiver closed the connection.
+A new node could never join, and two nodes on different forks could never reconcile. Raising the limit only delays
+the problem, because the chain grows forever.
+</p>
+<div class="callout lesson"><span class="callout-title">Lesson: bigger messages turn latent limits into outages</span>
+Single-message sync was always a scaling bug. Post-quantum signatures didn't create it; they made it arrive after 17
+blocks instead of never in practice. When a migration multiplies your data sizes, re-check every place that assumes
+"this fits in one message / buffer / request". It isn't only P2P: express's default 100&nbsp;KB request body limit
+would also have blocked any API call carrying a block.
+</div>
+
+<h2>Paginated sync</h2>
+<p>
+The new protocol downloads a peer's chain in batches. The responder packs blocks into a 4&nbsp;MiB budget, always
+including at least one block (a block is at most 1&nbsp;MiB). The requester keeps per-peer state and asks for the next
+batch until it reaches the height the peer announced:
+</p>
+<figure class="diagram" aria-labelledby="sync-cap">
+<svg viewBox="0 0 760 360" role="img" aria-label="Sequence diagram of paginated sync between a new node and a peer">
+  <defs>
+    <marker id="arr7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="fill-accent"/>
+    </marker>
+    <marker id="arr7b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="fill-pq"/>
+    </marker>
+  </defs>
+  <g font-size="12">
+    <rect x="60" y="10" width="160" height="40" rx="8" class="box-pq"/>
+    <text x="140" y="35" text-anchor="middle" font-weight="700">New node B</text>
+    <rect x="540" y="10" width="160" height="40" rx="8" class="box"/>
+    <text x="620" y="35" text-anchor="middle" font-weight="700">Peer A (tip: block 52)</text>
+  </g>
+  <line x1="140" y1="50" x2="140" y2="350" class="line" stroke-dasharray="4 4"/>
+  <line x1="620" y1="50" x2="620" y2="350" class="line" stroke-dasharray="4 4"/>
+  <g font-size="12">
+    <line x1="140" y1="80" x2="616" y2="80" class="line" stroke="var(--accent)" marker-end="url(#arr7)"/>
+    <text x="380" y="73" text-anchor="middle" class="mono">QUERY_LATEST</text>
+    <line x1="620" y1="112" x2="144" y2="112" class="line-pq" marker-end="url(#arr7b)"/>
+    <text x="380" y="105" text-anchor="middle" class="mono">RESPONSE_BLOCKCHAIN [block 52]</text>
+    <text x="150" y="134" class="muted" font-size="11">doesn't extend my tip → start sync, target 52</text>
+    <line x1="140" y1="158" x2="616" y2="158" class="line" stroke="var(--accent)" marker-end="url(#arr7)"/>
+    <text x="380" y="151" text-anchor="middle" class="mono">QUERY_BLOCKS {from: 0}</text>
+    <line x1="620" y1="190" x2="144" y2="190" class="line-pq" marker-end="url(#arr7b)"/>
+    <text x="380" y="183" text-anchor="middle" class="mono">RESPONSE_BLOCKS [0 … 37]  (≤ 4 MiB)</text>
+    <text x="150" y="212" class="muted" font-size="11">check each block on arrival: links, hash, PoW, difficulty</text>
+    <line x1="140" y1="236" x2="616" y2="236" class="line" stroke="var(--accent)" marker-end="url(#arr7)"/>
+    <text x="380" y="229" text-anchor="middle" class="mono">QUERY_BLOCKS {from: 38}</text>
+    <line x1="620" y1="268" x2="144" y2="268" class="line-pq" marker-end="url(#arr7b)"/>
+    <text x="380" y="261" text-anchor="middle" class="mono">RESPONSE_BLOCKS [38 … 41]</text>
+    <text x="380" y="292" text-anchor="middle" class="muted">… more batches …</text>
+    <text x="150" y="322" class="muted" font-size="11">reached block 52 → replaceChain: full validation of every transaction,</text>
+    <text x="150" y="338" class="muted" font-size="11">keep it if heavier than mine</text>
+  </g>
+</svg>
+<figcaption id="sync-cap">A fresh node syncs a 53-block chain. Early blocks are tiny, so the first batch holds many of them; full 1&nbsp;MiB blocks come four at a time. (Batch boundaries illustrative.)</figcaption>
+</figure>
+<p>The responder side is a few lines: slice the chain from <code>from</code> and keep blocks while they fit.</p>
+<pre><code>// Byte budget for the payload of one RESPONSE_BLOCKS or RESPONSE_TRANSACTION_POOL message.
+const MAX_BATCH_BYTES: number = 4 * 1024 * 1024;
+
+// The longest prefix of items whose JSON fits in maxBytes; always at least one item.
+const takeWithinBudget = &lt;T&gt;(items: T[], maxBytes: number): T[] =&gt; {
+    let used = 2; // "[]"
+    let n = 0;
+    while (n &lt; items.length) {
+        const size = Buffer.byteLength(JSON.stringify(items[n]), 'utf8') + 1; // + ","
+        if (n &gt; 0 &amp;&amp; used + size &gt; maxBytes) {
+            break;
+        }
+        used += size;
+        n++;
+    }
+    return items.slice(0, n);
+};
+
+const responseBlocksMsg = (from: number): Message =&gt; ({
+    'type': MessageType.RESPONSE_BLOCKS,
+    'data': JSON.stringify(takeWithinBudget(getBlockchain().slice(from), MAX_BATCH_BYTES))
+});</code></pre>
+<p>The requester tracks one download per peer:</p>
+<pre><code>interface ChainSync {
+    target: number;   // the peer's announced latest index
+    blocks: Block[];  // downloaded so far, each checked against the previous one
+}
+const syncs = new Map&lt;WebSocket, ChainSync&gt;();
+
+const requestChain = (ws: WebSocket, peerLatestIndex: number) =&gt; {
+    let sync = syncs.get(ws);
+    if (sync === undefined) {
+        sync = {target: peerLatestIndex, blocks: []};
+        syncs.set(ws, sync);
+    } else {
+        sync.target = Math.max(sync.target, peerLatestIndex);
+    }
+    write(ws, queryBlocksMsg(sync.blocks.length));   // resuming re-asks for the same batch
+};
+
+const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
+    const sync = syncs.get(ws);
+    if (sync === undefined) {
+        return;                                   // unsolicited: ignore
+    }
+    if (receivedBlocks.length === 0) {
+        syncs.delete(ws);                         // peer has nothing more: abort
+        return;
+    }
+    if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
+        return;                                   // stale or out of order: ignore
+    }
+    for (const block of receivedBlocks) {
+        if (!extendsSync(sync, block)) {
+            syncs.delete(ws);                     // invalid block: abort the sync with this peer
+            return;
+        }
+        sync.blocks.push(block);
+    }
+    if (sync.blocks.length - 1 &lt; sync.target) {
+        write(ws, queryBlocksMsg(sync.blocks.length));
+    } else {
+        syncs.delete(ws);
+        replaceChain(sync.blocks);                // full validation + heaviest-chain rule
+    }
+};</code></pre>
+
+<h3>Check every block as it arrives</h3>
+<p>
+Pagination removes the size cap, and that creates a new risk. The old single message was at least bounded at
+16&nbsp;MiB; a naive paginated download isn't. A malicious peer could announce block 1,000,000,000 and stream cheap
+junk forever, filling the syncing node's memory.
+</p>
+<p>So each block is checked against the downloaded prefix the moment it arrives:</p>
+<pre><code>const extendsSync = (sync: ChainSync, block: Block): boolean =&gt; {
+    if (!isValidBlockStructure(block) || block.index !== sync.blocks.length) {
+        return false;
+    }
+    if (block.index === 0) {
+        return block.hash === getBlockchain()[0].hash; // same genesis (fully compared in replaceChain)
+    }
+    return isValidNewBlock(block, sync.blocks[sync.blocks.length - 1]) &amp;&amp; hasRequiredDifficulty(block, sync.blocks);
+};</code></pre>
+<p>
+These checks are cheap: hashing, comparisons, no signatures. But they mean every block the attacker sends must carry
+real proof of work at the difficulty the chain requires, and its timestamp can't run more than a minute ahead of the
+clock (<a href="01-blockchain.html#validating-a-new-block">Chapter 1</a>). Fake history then costs real work and real time,
+the same as honest history. The expensive part, verifying every transaction's hybrid signatures, runs once at the end
+in <code>replaceChain</code>.
+</p>
+<div class="callout pq"><span class="callout-title">Post-quantum change: why the sync had to change</span>
+None of this code touches cryptography, but it exists because of it. Hybrid inputs are 43 times larger, so blocks
+fill up, the same payments make a chain 17 times bigger, and a protocol that was fine for years of Naivecoin blocks broke
+after 17. Expect this kind of second-order change in any migration.
+</div>
+
+<h3>Trade-offs we accepted</h3>
+<ul>
+<li><strong>Always from genesis.</strong> There's no search for the fork point, so resolving a fork near the tip re-downloads the whole chain. A fork-point search (compare hashes at decreasing heights) is the obvious next step.</li>
+<li><strong>One batch in flight per peer</strong>, and one peer per sync. Downloading from several peers at once is faster and harder.</li>
+<li><strong>In memory.</strong> The downloaded chain is held in memory until it's validated, like the node's own chain.</li>
+</ul>
+
+<h2>Proving it works</h2>
+<p><code>test/integration/sync.test.ts</code> builds a chain that couldn't possibly sync the old way:</p>
+<ol>
+<li>Node A mines 34 blocks, then fans each 50-coin coinbase out into fifty 1-coin outputs: 1,700 UTXOs.</li>
+<li>It mines full 1&nbsp;MiB blocks of hybrid-signed payments to B's address until the chain passes 17&nbsp;MiB.</li>
+<li>A fresh node B connects. The test waits until B's balance equals the number of payments, then compares tips.</li>
+</ol>
+<pre><code data-lang="text"># chain: 53 blocks, 18210651 bytes, synced by B in 5 batches
+ok 5 - a fresh node syncs a chain larger than MAX_P2P_MESSAGE_BYTES</code></pre>
+<p>
+We checked the test against the old behaviour too: with a batch budget large enough to send the whole chain in one
+message, B's connection is closed and it never syncs. A second test plays the lying peer. It announces block 1000, then
+answers <code>QUERY_BLOCKS</code> with genesis plus a forged block. The node aborts the sync, keeps its chain, and
+ignores everything that peer sends afterwards.
+</p>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

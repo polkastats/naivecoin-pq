@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>6. Transaction pool · Naivecoin-PQ</title>
+<meta name="description" content="The mempool, double spends inside the pool, keeping the pool in sync with the chain, and where transaction size limits must be enforced.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="06-transaction-pool.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 6</p>
+<h1>Transaction pool</h1>
+<p class="lede">
+A signed transaction doesn't go straight into a block. It waits in each node's <em>transaction pool</em> (the
+mempool) until a miner picks it up. The pool is also the first place a hostile peer can push data at you, which makes
+it the right place to enforce size limits, though not the only one.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>Admitting a transaction to the pool</li>
+<li>Double spends inside the pool, and cleaning up after each block</li>
+<li>Choosing <code>MAX_TX_BYTES</code>, and why it lives in validation rather than in the pool</li>
+<li>Gossiping the pool to peers</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transactionPool.ts">src/transactionPool.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/test/limits.test.ts">test/limits.test.ts</a></li>
+</ul>
+</div>
+
+<h2>Admitting a transaction</h2>
+<p>A transaction enters the pool only if it's valid against the current UTXO set <em>and</em> doesn't clash with anything already waiting:</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transactionPool.ts">src/transactionPool.ts</a></p>
+<pre><code>const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =&gt; {
+    if (!validateTransaction(tx, unspentTxOuts)) {
+        throw Error('Trying to add invalid tx to pool');
+    }
+    if (!isValidTxForPool(tx, transactionPool)) {
+        throw Error('Trying to add invalid tx to pool');
+    }
+    transactionPool.push(tx);
+};</code></pre>
+<p>
+<code>validateTransaction</code> is the full rule set from <a href="03-transactions.html#validating-a-transaction">Chapter 3</a>,
+hybrid signatures included. That's about 11&nbsp;ms of CPU per input on a laptop, which is why the cheap checks run first.
+</p>
+
+<h2>Double spends inside the pool</h2>
+<p>
+Two transactions can each be valid on their own and still spend the same output. Only one of them can make it into a
+block, so the pool refuses the second:
+</p>
+<pre><code>const isValidTxForPool = (tx: Transaction, aTtransactionPool: Transaction[]): boolean =&gt; {
+    const txPoolIns: TxIn[] = getTxPoolIns(aTtransactionPool);
+    const containsTxIn = (txIns: TxIn[], txIn: TxIn) =&gt; {
+        return _.find(txPoolIns, ((txPoolIn) =&gt; {
+            return txIn.txOutIndex === txPoolIn.txOutIndex &amp;&amp; txIn.txOutId === txPoolIn.txOutId;
+        }));
+    };
+    for (const txIn of tx.txIns) {
+        if (containsTxIn(txPoolIns, txIn)) {
+            return false;   // txIn already found in the txPool
+        }
+    }
+    return true;
+};</code></pre>
+<p>
+This check is also why the no-input bug from <a href="03-transactions.html#two-missing-structure-rules">Chapter 3</a>
+mattered so much. A transaction with no inputs never clashes with anything, so before the fix an unlimited number of
+them could pile up in every node's pool.
+</p>
+
+<h2>Cleaning up after a block</h2>
+<p>
+When a block arrives, some pool transactions are now in the chain, and others conflict with it. After every block (and
+every chain replacement) the pool drops any transaction whose inputs are no longer unspent:
+</p>
+<pre><code>const updateTransactionPool = (unspentTxOuts: UnspentTxOut[]) =&gt; {
+    const invalidTxs = [];
+    for (const tx of transactionPool) {
+        for (const txIn of tx.txIns) {
+            if (!hasTxIn(txIn, unspentTxOuts)) {
+                invalidTxs.push(tx);
+                break;
+            }
+        }
+    }
+    transactionPool = _.without(transactionPool, ...invalidTxs);
+};</code></pre>
+
+<h2>Size limits</h2>
+<p>
+A Naivecoin transaction was a few hundred bytes. A hybrid one is tens of kilobytes, and without a limit a peer can
+send a "transaction" with a thousand inputs and make every node verify 2,000 signatures before rejecting it. So
+Naivecoin-PQ sets a hard limit on the serialized size:
+</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transaction.ts">src/transaction.ts</a></p>
+<pre><code>// Max serialized (JSON, UTF-8) size of one transaction. Each hybrid input is ~10.9 KB of JSON
+// (~5.4 KB of keys + signatures, doubled by hex), so 64 KiB allows up to 6 inputs.
+const MAX_TX_BYTES: number = 64 * 1024;
+
+const getTxSize = (transaction: Transaction): number =&gt; Buffer.byteLength(JSON.stringify(transaction), 'utf8');</code></pre>
+<p>The project plan suggested 64&nbsp;KB. We measured before accepting it:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th class="num">Inputs (2 outputs)</th><th class="num">JSON bytes</th><th>Fits 64&nbsp;KiB?</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td class="num">11,141</td><td>yes</td></tr>
+<tr><td class="num">4</td><td class="num">43,740</td><td>yes</td></tr>
+<tr><td class="num">6</td><td class="num">65,472</td><td>yes, 64 bytes to spare</td></tr>
+<tr><td class="num">7</td><td class="num">76,338</td><td>no</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+Six inputs covers normal payments, and the ceiling has a clear workaround (consolidation,
+<a href="05-wallet.html#the-six-input-ceiling">Chapter 5</a>). A larger limit makes denial of service cheaper; a smaller
+one makes the ceiling hurt more.
+</p>
+<div class="callout lesson"><span class="callout-title">Lesson: enforce limits in consensus, not just at the door</span>
+<p>
+It's tempting to put the size check in <code>addToTransactionPool</code>. But transactions also reach blocks without
+passing through any pool: a miner can include whatever it likes, and the API's <code>/mineTransaction</code> and
+<code>/mineRawBlock</code> endpoints skip the pool entirely. A limit that only the pool enforces is a suggestion.
+</p>
+<p>
+So the check sits inside <code>validateTransaction</code>, which both the pool and block validation call. An
+oversized transaction is now invalid everywhere, and a block containing one is rejected by every node.
+<code>test/limits.test.ts</code> checks both paths: a six-input transaction enters the pool, and a seven-input one is
+rejected by the pool <em>and</em> by validation.
+</p>
+</div>
+
+<h2>Gossiping the pool</h2>
+<p>
+New transactions spread by gossip. When a node accepts one, it broadcasts its pool to every peer
+(<code>RESPONSE_TRANSACTION_POOL</code>); each peer tries to add every transaction it receives, and re-broadcasts if
+something was new. A node also asks for its peers' pools shortly after connecting.
+</p>
+<p>
+With hybrid transactions, "the whole pool in one message" can get big: about 1,500 single-input transactions already
+exceed the 16&nbsp;MiB message limit. So a pool response carries at most 4&nbsp;MiB of transactions
+(<code>MAX_BATCH_BYTES</code>, <a href="07-p2p-network.html">Chapter 7</a>), and the rest follow in later gossip rounds.
+</p>
+<div class="callout note"><span class="callout-title">Still a toy: no fees, no eviction</span>
+Real mempools prioritize by fee per byte and evict the cheapest transactions when full. Naivecoin has no fees, so the
+pool has no limit on its <em>count</em> and miners take everything in arrival order. With post-quantum transactions,
+fee per byte would make every input about 43 times more expensive than before, which is a big incentive to
+consolidate coins.
+</div>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>

@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1. Blocks and the chain · Naivecoin-PQ</title>
+<meta name="description" content="Block structure, hashing that commits to the transactions, the genesis block, block validation and the heaviest-chain rule.">
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
+<script defer src="assets/site.js"></script>
+</head>
+<body data-page="01-blockchain.html">
+<a class="skip" href="#content">Skip to content</a>
+<header class="topbar">
+  <button id="menu-toggle" class="icon-btn" type="button" aria-label="Open chapter list" aria-expanded="false">☰</button>
+  <a class="brand" href="index.html">naivecoin<span>-pq</span></a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the tutorial  ( / )" aria-label="Search the tutorial" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">☾</button>
+  <a class="gh-link" href="https://github.com/polkastats/naivecoin-pq">GitHub ↗</a>
+</header>
+<div id="progress"></div>
+<div class="layout">
+<nav id="sidebar" aria-label="Chapters"><noscript><p><a href="index.html#chapters">All chapters</a></p></noscript></nav>
+<main id="content">
+<article>
+<p class="eyebrow">Chapter 1</p>
+<h1>Blocks and the chain</h1>
+<p class="lede">
+A blockchain is a list of blocks in which every block names the hash of the one before it. Change anything in
+an old block and every hash after it breaks. This chapter builds that list, and fixes a bug that made the
+hashes ignore the most important part of each block.
+</p>
+
+<div class="learn">
+<h4>In this chapter</h4>
+<ul>
+<li>The fields of a block and how its hash is computed</li>
+<li>Why the hash must commit to the transactions, and how upstream Naivecoin got this wrong</li>
+<li>The genesis block, and why the migration needed a new one</li>
+<li>How a node validates a block and picks between competing chains</li>
+</ul>
+<ul class="files">
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/blockchain.ts">src/blockchain.ts</a></li>
+<li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/util.ts">src/util.ts</a></li>
+</ul>
+</div>
+
+<h2>The block</h2>
+<p>A block is a plain object with seven fields:</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/blockchain.ts">src/blockchain.ts</a></p>
+<pre><code>class Block {
+    public index: number;
+    public hash: string;
+    public previousHash: string;
+    public timestamp: number;
+    public data: Transaction[];
+    public difficulty: number;
+    public nonce: number;
+}</code></pre>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>index</code></td><td>Height of the block; the genesis block is 0.</td></tr>
+<tr><td><code>hash</code></td><td>SHA-256 of all the other fields (see below), as 64 hex characters.</td></tr>
+<tr><td><code>previousHash</code></td><td>The <code>hash</code> of the block before it. This is the link that makes it a chain.</td></tr>
+<tr><td><code>timestamp</code></td><td>Unix time in seconds, set by the miner.</td></tr>
+<tr><td><code>data</code></td><td>The transactions. The first one is always the coinbase (<a href="03-transactions.html">Chapter 3</a>).</td></tr>
+<tr><td><code>difficulty</code></td><td>How many leading zero bits the hash must have (<a href="02-proof-of-work.html">Chapter 2</a>).</td></tr>
+<tr><td><code>nonce</code></td><td>The number the miner varies until the hash meets the difficulty.</td></tr>
+</tbody>
+</table>
+</div>
+
+<figure class="diagram" aria-labelledby="chain-cap">
+<svg viewBox="0 0 760 190" role="img" aria-label="Three blocks, each storing the hash of the previous block">
+  <defs>
+    <marker id="arr1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="fill-accent"/>
+    </marker>
+  </defs>
+  <g font-size="12">
+    <rect x="10" y="20" width="220" height="150" rx="10" class="box"/>
+    <text x="24" y="44" font-weight="700" font-size="14">Block 0 (genesis)</text>
+    <text x="24" y="68" class="muted">previousHash</text><text x="216" y="68" text-anchor="end" class="mono">""</text>
+    <text x="24" y="90" class="muted">data</text><text x="216" y="90" text-anchor="end">[coinbase]</text>
+    <text x="24" y="112" class="muted">difficulty, nonce</text><text x="216" y="112" text-anchor="end" class="mono">0, 0</text>
+    <rect x="18" y="128" width="204" height="30" rx="6" class="box-accent"/>
+    <text x="24" y="148" class="muted">hash</text><text x="216" y="148" text-anchor="end" class="mono">d766…cadd1</text>
+
+    <rect x="270" y="20" width="220" height="150" rx="10" class="box"/>
+    <text x="284" y="44" font-weight="700" font-size="14">Block 1</text>
+    <rect x="278" y="52" width="204" height="24" rx="6" class="box-accent"/>
+    <text x="284" y="68" class="muted">previousHash</text><text x="476" y="68" text-anchor="end" class="mono">d766…cadd1</text>
+    <text x="284" y="90" class="muted">data</text><text x="476" y="90" text-anchor="end">[coinbase, tx…]</text>
+    <text x="284" y="112" class="muted">difficulty, nonce</text><text x="476" y="112" text-anchor="end" class="mono">0, 3</text>
+    <rect x="278" y="128" width="204" height="30" rx="6" class="box-accent"/>
+    <text x="284" y="148" class="muted">hash</text><text x="476" y="148" text-anchor="end" class="mono">4be0…91a2</text>
+
+    <rect x="530" y="20" width="220" height="150" rx="10" class="box"/>
+    <text x="544" y="44" font-weight="700" font-size="14">Block 2</text>
+    <rect x="538" y="52" width="204" height="24" rx="6" class="box-accent"/>
+    <text x="544" y="68" class="muted">previousHash</text><text x="736" y="68" text-anchor="end" class="mono">4be0…91a2</text>
+    <text x="544" y="90" class="muted">data</text><text x="736" y="90" text-anchor="end">[coinbase, tx…]</text>
+    <text x="544" y="112" class="muted">difficulty, nonce</text><text x="736" y="112" text-anchor="end" class="mono">0, 1</text>
+    <rect x="538" y="128" width="204" height="30" rx="6" class="box-accent"/>
+    <text x="544" y="148" class="muted">hash</text><text x="736" y="148" text-anchor="end" class="mono">07c1…e5f0</text>
+  </g>
+  <path d="M222,143 C250,143 246,64 276,64" class="line" stroke="var(--accent)" marker-end="url(#arr1)"/>
+  <path d="M482,143 C510,143 506,64 536,64" class="line" stroke="var(--accent)" marker-end="url(#arr1)"/>
+</svg>
+<figcaption id="chain-cap">Each block stores the previous block's hash. Changing any field of block 1 changes its hash, which no longer matches block 2's <code>previousHash</code>. (Hashes shortened; blocks 1 and 2 are illustrative.)</figcaption>
+</figure>
+
+<h2>Hashing a block</h2>
+<p>
+The hash is computed in two steps. First the transactions are serialized to JSON and hashed into a
+<em>data hash</em>; then the header fields and that data hash are concatenated and hashed again:
+</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/blockchain.ts">src/blockchain.ts</a></p>
+<pre><code>const sha256Hex = (s: string): string =&gt; bytesToHex(sha256(utf8ToBytes(s)));
+
+// Commits to every transaction, witnesses included.
+const hashData = (data: Transaction[]): string =&gt; sha256Hex(JSON.stringify(data));
+
+const hashHeader = (index: number, previousHash: string, timestamp: number, dataHash: string,
+                    difficulty: number, nonce: number): string =&gt;
+    sha256Hex(index + previousHash + timestamp + dataHash + difficulty + nonce);
+
+const calculateHash = (index: number, previousHash: string, timestamp: number, data: Transaction[],
+                       difficulty: number, nonce: number): string =&gt;
+    hashHeader(index, previousHash, timestamp, hashData(data), difficulty, nonce);</code></pre>
+<p>
+The split matters for mining. A full block is about 1&nbsp;MiB of JSON, and the miner may try millions of
+nonces. Only the header changes between attempts, so the miner computes <code>hashData</code> once and then
+hashes a short string per nonce. Bitcoin does the same thing with a Merkle root; a flat hash of the JSON is the
+simplest version of the idea.
+</p>
+
+<div class="callout bug"><span class="callout-title">Upstream bug: the hash ignored the transactions</span>
+<p>The original Naivecoin computed the hash like this:</p>
+<pre><code>CryptoJS.SHA256(index + previousHash + timestamp + data + difficulty + nonce).toString();</code></pre>
+<p>
+<code>data</code> is an array of objects, and adding an object to a string in JavaScript calls its
+<code>toString()</code>: <code>'' + [{a: 1}]</code> is <code>"[object Object]"</code>. Every block with one
+transaction hashed the same text in that position, whatever the transaction said. A peer relaying a block
+could swap the coinbase to pay itself, keep the original hash and proof of work, and the block still validated.
+</p>
+<p>
+The fix is <code>hashData</code> above. The regression test builds an honest block, swaps its coinbase for one
+paying a thief, and checks that the stolen block is rejected.
+</p>
+</div>
+
+<div class="callout pq"><span class="callout-title">Post-quantum change: keep SHA-256</span>
+Quantum computers don't break hash functions the way they break ECDSA. Grover's algorithm speeds up a brute-force
+preimage search quadratically, which leaves SHA-256 with about 128 bits of security. That's fine. So the
+migration kept SHA-256 for block hashes, transaction ids and proof of work, and only swapped the library
+(<code>crypto-js</code> → <code>@noble/hashes</code>). A test pins the output to the old library's value to prove
+the swap changed nothing.
+</div>
+
+<h2>The genesis block</h2>
+<p>
+The first block is hard-coded. Every node starts from it, and a chain whose block 0 differs is rejected
+outright:
+</p>
+<pre><code>// New chain for the hybrid-signature format (no migration from the original naivecoin chain).
+const genesisTransaction = {
+    'txIns': [{'witness': null, 'txOutId': '', 'txOutIndex': 0}],
+    'txOuts': [{
+        'address': 'c7875086ba908f9c621c577a260c930b47f02e1ff2109f5ae9ae5f2dc79fe1bc',
+        'amount': 50
+    }],
+    'id': '6823249f2142c5a3bd1e80431c8c0155aa38661d063b8d128690047dc33bcad9'
+};
+
+const genesisBlock: Block = new Block(
+    0, 'd76603f1b3d70f0c87bcfa258b72c033f7dfffa0c809d930099d3abb387cadd1', '', 1796465161, [genesisTransaction], 0, 0
+);</code></pre>
+<p>
+The address is 64 hex characters: a hash of two public keys (<a href="04-hybrid-signatures.html">Chapter 4</a>).
+The original genesis paid a 130-character raw ECDSA public key, which the new address rules reject, so the
+migration started a new chain. <code>scripts/genesis.ts</code> generated this block from a random seed and then
+threw the seed away, so nobody can spend the genesis coins.
+</p>
+<div class="callout bug"><span class="callout-title">Upstream curiosity: a genesis hash nobody computed</span>
+While pinning the hash function, the original genesis hash <code>91a73664…</code> turned out not to be the
+output of Naivecoin's own <code>calculateHash</code>; it was a leftover from an earlier version of the tutorial.
+Nothing noticed, because genesis is compared by JSON equality and never re-hashed. Naivecoin-PQ now has a test
+asserting <code>calculateHash(genesis) === genesis.hash</code>.
+</div>
+
+<h2>Validating a new block</h2>
+<p>
+Blocks arrive from peers, so every field is untrusted. Validation checks the shape first, then the size,
+then the link to the previous block, the timestamp and finally the hash:
+</p>
+<pre><code>const isValidBlockStructure = (block: Block): boolean =&gt; {
+    return block != null
+        &amp;&amp; typeof block.index === 'number'
+        &amp;&amp; typeof block.hash === 'string'
+        &amp;&amp; typeof block.previousHash === 'string'
+        &amp;&amp; typeof block.timestamp === 'number'
+        &amp;&amp; Array.isArray(block.data)
+        // difficulty = required leading zero bits of a 256-bit hash; '0'.repeat() must get a sane integer
+        &amp;&amp; Number.isInteger(block.difficulty) &amp;&amp; block.difficulty &gt;= 0 &amp;&amp; block.difficulty &lt;= 256
+        &amp;&amp; Number.isSafeInteger(block.nonce) &amp;&amp; block.nonce &gt;= 0;
+};
+
+const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean =&gt; {
+    if (!isValidBlockStructure(newBlock)) {
+        return false;
+    }
+    if (getBlockSize(newBlock) &gt; MAX_BLOCK_BYTES) {   // 1 MiB of JSON
+        return false;
+    }
+    if (previousBlock.index + 1 !== newBlock.index) {
+        return false;
+    } else if (previousBlock.hash !== newBlock.previousHash) {
+        return false;
+    } else if (!isValidTimestamp(newBlock, previousBlock)) {
+        return false;
+    } else if (!hasValidHash(newBlock)) {   // matches contents AND meets the difficulty
+        return false;
+    }
+    return true;
+};</code></pre>
+<p>
+The timestamp rule is loose on purpose: a block may be up to a minute older than its parent and up to a minute
+in the future. Clocks drift, but a miner can't backdate or postdate blocks by much. That bound turns out to
+matter for chain sync in <a href="07-p2p-network.html">Chapter 7</a>.
+</p>
+<pre><code>const isValidTimestamp = (newBlock: Block, previousBlock: Block): boolean =&gt; {
+    return ( previousBlock.timestamp - 60 &lt; newBlock.timestamp )
+        &amp;&amp; newBlock.timestamp - 60 &lt; getCurrentTimestamp();
+};</code></pre>
+<div class="callout lesson"><span class="callout-title">Lesson: validation returns false, it never throws</span>
+Every check on peer data returns <code>false</code> and logs, instead of throwing. The original code mostly did
+this, but several paths threw on odd input: a negative difficulty made <code>'0'.repeat()</code> throw, and a
+<code>null</code> data field crashed transaction processing. The migration made decoding much stricter
+(<a href="04-hybrid-signatures.html#strict-decoding">Chapter 4</a>) and adopted "never throw on untrusted input"
+as a rule for the whole codebase.
+</div>
+<p>
+Once a block passes these checks, its transactions are validated against the current set of unspent outputs
+(<a href="03-transactions.html">Chapter 3</a>), and only then is it appended:
+</p>
+<pre><code>const addBlockToChain = (newBlock: Block): boolean =&gt; {
+    if (isValidNewBlock(newBlock, getLatestBlock()) &amp;&amp; hasRequiredDifficulty(newBlock, getBlockchain())) {
+        const retVal: UnspentTxOut[] = processTransactions(newBlock.data, getUnspentTxOuts(), newBlock.index);
+        if (retVal === null) {
+            return false;
+        } else {
+            blockchain.push(newBlock);
+            setUnspentTxOuts(retVal);
+            updateTransactionPool(unspentTxOuts);
+            return true;
+        }
+    }
+    return false;
+};</code></pre>
+
+<h2>Choosing between chains</h2>
+<p>
+Two miners can find a block at the same time, and the network briefly has two valid chains. Every node
+follows the same rule to converge: <strong>keep the chain with the most accumulated work</strong>. Work per block
+is <code>2<sup>difficulty</sup></code>, the expected number of hashes needed to find it:
+</p>
+<pre><code>const getAccumulatedDifficulty = (aBlockchain: Block[]): number =&gt; {
+    return aBlockchain
+        .map((block) =&gt; block.difficulty)
+        .map((difficulty) =&gt; Math.pow(2, difficulty))
+        .reduce((a, b) =&gt; a + b);
+};
+
+const replaceChain = (newBlocks: Block[]) =&gt; {
+    const aUnspentTxOuts = isValidChain(newBlocks);   // genesis, every block, every transaction
+    const validChain: boolean = aUnspentTxOuts !== null;
+    if (validChain &amp;&amp;
+        getAccumulatedDifficulty(newBlocks) &gt; getAccumulatedDifficulty(getBlockchain())) {
+        blockchain = newBlocks;
+        setUnspentTxOuts(aUnspentTxOuts);
+        updateTransactionPool(unspentTxOuts);
+        broadcastLatest();
+    }
+};</code></pre>
+<p>
+<code>isValidChain</code> replays the chain from genesis: it checks every block against its parent and against
+the difficulty the chain requires at that height, and rebuilds the unspent outputs transaction by transaction.
+It's expensive, about a second per full hybrid block, so nodes only do it for a chain that could replace
+theirs.
+</p>
+<p>
+"Most work" only means something if the work is real. In the original code it wasn't, as the next chapter shows.
+</p>
+</article>
+<nav id="pager" aria-label="Previous and next chapter"></nav>
+<footer class="site-footer">
+<p>Naivecoin-PQ tutorial · based on <a href="https://lhartikk.github.io/">Naivecoin</a> by Lauri Hartikka · Apache License 2.0 ·
+<a href="https://github.com/polkastats/naivecoin-pq">source on GitHub</a> ·
+<a href="https://github.com/polkastats/naivecoin-pq/issues">report a problem</a></p>
+<p>Keyboard: <kbd>←</kbd> <kbd>→</kbd> chapters · <kbd>/</kbd> search</p>
+</footer>
+</main>
+<aside id="toc" aria-label="On this page"></aside>
+</div>
+</body>
+</html>
