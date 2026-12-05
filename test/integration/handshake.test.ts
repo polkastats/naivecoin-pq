@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { get, makeNode, post, rawPeer, startNode, stopNode, waitFor } from './helpers.js';
+import { get, makeNode, post, RawPeer, rawPeer, startNode, stopNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-hello-'));
 const A = makeNode('A', 3131, 6131, dir);
@@ -20,17 +20,12 @@ after(async () => {
 const closed = (ws: WebSocket) => new Promise<void>((resolve) => {
     if (ws.readyState === WebSocket.CLOSED) { resolve(); } else { ws.once('close', () => resolve()); }
 });
-const received = (ws: WebSocket) => {
-    const types: number[] = [];
-    ws.on('message', (raw) => types.push(JSON.parse(raw.toString()).type));
-    return types;
-};
+const types = (ws: RawPeer) => ws.messages.map((m) => m.type);
 
 test('a valid HELLO is answered with HELLO, then the usual queries', async () => {
     const ws = await rawPeer(A, null);
-    const types = received(ws);
-    await waitFor('A says HELLO first', async () => types.length > 0);
-    assert.equal(types[0], 7);
+    await waitFor('A says HELLO first', async () => types(ws).length > 0);
+    assert.equal(types(ws)[0], 7);
     const hello = await new Promise<any>((resolve) => {
         const peer = new WebSocket(`ws://localhost:${A.p2p}`);
         peer.on('message', (raw) => {
@@ -44,8 +39,7 @@ test('a valid HELLO is answered with HELLO, then the usual queries', async () =>
     ws.close();
 
     const ok = await rawPeer(A);
-    const after = received(ok);
-    await waitFor('QUERY_LATEST and QUERY_TRANSACTION_POOL after the handshake', async () => after.includes(0) && after.includes(3));
+    await waitFor('QUERY_LATEST and QUERY_TRANSACTION_POOL after the handshake', async () => types(ok).includes(0) && types(ok).includes(3));
     ok.close();
 });
 
@@ -67,7 +61,6 @@ test('another genesis or protocol version, or a malformed HELLO, is disconnected
 
 test('messages before HELLO are ignored, and a silent peer is dropped after 5 s', async () => {
     const ws = await rawPeer(A, null);
-    const types = received(ws);
     // An announcement of a taller chain would normally start a sync (QUERY_BLOCKS, type 5).
     ws.send(JSON.stringify({ type: 2, data: JSON.stringify([{ index: 99, hash: 'ab'.repeat(32), previousHash: 'cd'.repeat(32), timestamp: 1, data: [], difficulty: 0, nonce: 0 }]) }));
     await waitFor('ignored', async () => /message type 2 before HELLO ignored/.test(A.log));
@@ -75,7 +68,7 @@ test('messages before HELLO are ignored, and a silent peer is dropped after 5 s'
     await closed(ws);
     assert.ok(Date.now() - t0 < 7000);
     await waitFor('timeout logged', async () => /no HELLO within 5000 ms/.test(A.log));
-    assert.ok(!types.includes(5), 'no sync was started for an unidentified peer');
+    assert.ok(!types(ws).includes(5), 'no sync was started for an unidentified peer');
 });
 
 test('a node that dials itself notices and hangs up', async () => {
