@@ -82,6 +82,7 @@ export const waitFor = async (what: string, cond: () => Promise<boolean>, ms = 1
 export const alive = async (n: TestNode) => Array.isArray(await get(n, '/blocks'));
 
 export const startNode = async (n: TestNode) => {
+    await stopNode(n); // never two processes for one node
     n.proc = spawn(process.execPath, ['dist/main.js'], {
         env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: n.seedFile, DATA_DIR: n.dataDir, ...n.env },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -92,11 +93,17 @@ export const startNode = async (n: TestNode) => {
 };
 
 // Stop a node and wait until its process has exited (its files are closed).
+// A failing test must not hang its cleanup (CI would wait for the job timeout): force-kill after 5 s.
 export const stopNode = async (n: TestNode) => {
-    if (!n.proc || n.proc.exitCode !== null) { return; }
-    const exited = new Promise((resolve) => n.proc!.once('exit', resolve));
-    n.proc.kill();
-    await exited;
+    const p = n.proc;
+    if (!p || p.exitCode !== null || p.signalCode !== null) { return; }
+    const exited = new Promise((resolve) => p.once('exit', resolve));
+    p.kill();
+    await Promise.race([exited, sleep(5000)]);
+    if (p.exitCode === null && p.signalCode === null) {
+        p.kill('SIGKILL');
+        await Promise.race([exited, sleep(2000)]);
+    }
 };
 
 // A raw P2P peer the test controls (often playing an attacker). It sends a valid HELLO first, as every peer must;

@@ -51,4 +51,21 @@ const setAsideBlocks = (): string => {
     return aside;
 };
 
-export {appendBlock, blocksFile, dataDir, loadBlocks, saveChain, setAsideBlocks};
+// Peers we know how to dial: DATA_DIR/peers.json, a JSON array of ws:// URLs. Unreadable means "none".
+const peersFile: string = join(dataDir, 'peers.json');
+
+const loadPeers = (): string[] => {
+    try {
+        const peers = JSON.parse(readFileSync(peersFile, 'utf8'));
+        return Array.isArray(peers) ? peers.filter((p) => typeof p === 'string') : [];
+    } catch (e) {
+        return [];
+    }
+};
+
+const savePeers = (peers: string[]): void => {
+    mkdirSync(dataDir, {recursive: true});
+    writeFileSync(peersFile, JSON.stringify(peers, null, 1) + '\n');
+};
+
+export {appendBlock, blocksFile, dataDir, loadBlocks, loadPeers, saveChain, savePeers, setAsideBlocks};

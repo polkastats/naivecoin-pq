@@ -5,6 +5,7 @@ import {
     isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
 import {Transaction} from './transaction.js';
+import {loadPeers, savePeers} from './storage.js';
 import {getTransactionPool} from './transactionPool.js';
 import {takeWithinBudget} from './util.js';
 
@@ -27,6 +28,8 @@ enum MessageType {
     QUERY_BLOCKS = 5,               // data: {"from": blockIndex} or {"locator": LocatorEntry[]} -> RESPONSE_BLOCKS
     RESPONSE_BLOCKS = 6,            // data: Block[] from "from", or from just after the fork point (up to MAX_BATCH_BYTES)
     HELLO = 7,                      // data: Hello. First message on every connection, in both directions
+    QUERY_PEERS = 8,                // -> RESPONSE_PEERS
+    RESPONSE_PEERS = 9,             // data: string[], up to MAX_SHARED_PEERS dialable ws:// URLs
 }
 
 // The handshake. Both sides send HELLO first and process nothing else until the other's arrives: peers on another
@@ -45,6 +48,91 @@ interface Hello {
 
 // Connections whose HELLO checked out. Nothing but HELLO is processed from any other connection.
 const ready = new Set<WebSocket>();
+
+// Peer discovery. A node dials its bootstrap peers (PEERS) and the peers it remembers (DATA_DIR/peers.json), learns
+// new addresses from handshakes (HELLO url) and from its peers' lists (RESPONSE_PEERS), and redials dropped
+// outbound connections with exponential backoff. Bootstrap peers are retried forever; others are forgotten after
+// MAX_DIAL_FAILURES failures in a row.
+const MAX_OUTBOUND = 8;
+const MAX_INBOUND = 32;
+const MAX_KNOWN_PEERS = 256;       // a peer can't grow our address book without bound
+const MAX_SHARED_PEERS = 32;       // per RESPONSE_PEERS
+const MAX_DIAL_FAILURES = 5;
+const MAX_REDIAL_DELAY_MS = 5 * 60 * 1000;
+const bootstrapPeers: string[] = (process.env.PEERS || '').split(',').map((p) => p.trim()).filter((p) => p !== '');
+const knownPeers = new Set<string>();
+const selfUrls = new Set<string>();             // URLs that turned out to be this node
+const outbound = new Map<string, WebSocket>();  // URL -> connection we opened (or are opening)
+const dialFailures = new Map<string, number>();
+const peerUrls = new Map<WebSocket, string>();  // a connection's dialable URL: dialled, or announced in HELLO
+const inbound = new Set<WebSocket>();
+
+const isValidPeerUrl = (url: unknown): url is string =>
+    typeof url === 'string' && url.length <= 200 && /^wss?:\/\/\S+$/.test(url);
+
+const rememberPeer = (url: string): void => {
+    if (!isValidPeerUrl(url) || url === publicUrl || selfUrls.has(url) || knownPeers.has(url)
+            || knownPeers.size >= MAX_KNOWN_PEERS) {
+        return;
+    }
+    knownPeers.add(url);
+    savePeers([...knownPeers]);
+};
+
+const forgetPeer = (url: string): void => {
+    if (knownPeers.delete(url)) {
+        savePeers([...knownPeers]);
+    }
+};
+
+const connectedTo = (url: string): boolean => outbound.has(url) || [...peerUrls.values()].includes(url);
+
+const dial = (url: string): void => {
+    if (selfUrls.has(url) || url === publicUrl || connectedTo(url) || outbound.size >= MAX_OUTBOUND) {
+        return;
+    }
+    const ws: WebSocket = new WebSocket(url, {maxPayload: MAX_P2P_MESSAGE_BYTES});
+    outbound.set(url, ws);
+    peerUrls.set(ws, url);
+    ws.on('open', () => initConnection(ws));
+    ws.on('error', () => { /* 'close' follows */ });
+    ws.on('close', () => {
+        const wasReady = ready.has(ws);
+        outbound.delete(url);
+        peerUrls.delete(ws);
+        scheduleRedial(url, wasReady);
+    });
+};
+
+const scheduleRedial = (url: string, wasReady: boolean): void => {
+    if (selfUrls.has(url) || (!knownPeers.has(url) && !bootstrapPeers.includes(url))) {
+        return;
+    }
+    const failures = wasReady ? 0 : (dialFailures.get(url) ?? 0) + 1;
+    dialFailures.set(url, failures);
+    if (failures >= MAX_DIAL_FAILURES && !bootstrapPeers.includes(url)) {
+        console.log('forgetting peer %s after %d failed attempts', url, failures);
+        forgetPeer(url);
+        return;
+    }
+    const delay = Math.min(MAX_REDIAL_DELAY_MS, 1000 * 2 ** failures);
+    setTimeout(() => dial(url), delay);
+};
+
+const dialMore = (): void => {
+    for (const url of [...bootstrapPeers, ...knownPeers]) {
+        if (outbound.size >= MAX_OUTBOUND) {
+            return;
+        }
+        dial(url);
+    }
+};
+
+const responsePeersMsg = (ws: WebSocket): Message => ({
+    'type': MessageType.RESPONSE_PEERS,
+    'data': JSON.stringify([...knownPeers].filter((url) => url !== peerUrls.get(ws))
+        .sort(() => Math.random() - 0.5).slice(0, MAX_SHARED_PEERS))
+});
 
 class Message {
     public type: MessageType;
@@ -70,9 +158,18 @@ const syncs = new Map<WebSocket, ChainSync>();
 const initP2PServer = (p2pPort: number) => {
     const server = new WebSocketServer({port: p2pPort, maxPayload: MAX_P2P_MESSAGE_BYTES});
     server.on('connection', (ws: WebSocket) => {
+        if (inbound.size >= MAX_INBOUND) {
+            console.log('inbound connection limit (%d) reached: refusing', MAX_INBOUND);
+            ws.close();
+            return;
+        }
+        inbound.add(ws);
+        ws.on('close', () => inbound.delete(ws));
         initConnection(ws);
     });
     console.log('listening websocket p2p port on: ' + p2pPort);
+    loadPeers().forEach(rememberPeer);
+    dialMore();
 };
 
 const getSockets = () => sockets;
@@ -126,12 +223,23 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
     const problem = helloProblem(hello);
     if (problem !== null) {
         console.log('handshake failed (%s): disconnecting', problem);
+        if (problem === 'connected to ourselves' && peerUrls.has(ws)) {
+            selfUrls.add(peerUrls.get(ws));      // never dial that address again
+            forgetPeer(peerUrls.get(ws));
+        }
         ws.close();
         return;
     }
     ready.add(ws);
+    if (hello.url !== undefined) {
+        if (!peerUrls.has(ws)) {
+            peerUrls.set(ws, hello.url);         // an inbound peer: now we know where it can be dialled
+        }
+        rememberPeer(hello.url);
+    }
     write(ws, queryChainLengthMsg());
     write(ws, queryTransactionPoolMsg());
+    write(ws, {'type': MessageType.QUERY_PEERS, 'data': null});
 };
 
 const JSONToObject = <T>(data: string): T => {
@@ -202,6 +310,19 @@ const initMessageHandler = (ws: WebSocket) => {
                 case MessageType.QUERY_TRANSACTION_POOL:
                     write(ws, responseTransactionPoolMsg());
                     break;
+                case MessageType.QUERY_PEERS:
+                    write(ws, responsePeersMsg(ws));
+                    break;
+                case MessageType.RESPONSE_PEERS: {
+                    const urls = JSONToObject<string[]>(message.data);
+                    if (!Array.isArray(urls) || urls.length > MAX_SHARED_PEERS) {
+                        console.log('invalid RESPONSE_PEERS ignored');
+                        break;
+                    }
+                    urls.filter(isValidPeerUrl).forEach(rememberPeer);
+                    dialMore();
+                    break;
+                }
                 case MessageType.RESPONSE_TRANSACTION_POOL: {
                     const receivedTransactions: Transaction[] = JSONToObject<Transaction[]>(message.data);
                     if (!Array.isArray(receivedTransactions)) {
@@ -307,6 +428,9 @@ const initErrorHandler = (ws: WebSocket) => {
         console.log('connection failed to peer: ' + myWs.url);
         syncs.delete(myWs);
         ready.delete(myWs);
+        if (!outbound.has(peerUrls.get(myWs))) {
+            peerUrls.delete(myWs);               // inbound; outbound connections clean up in dial()
+        }
         const i = sockets.indexOf(myWs);
         if (i >= 0) { // 'error' and 'close' can both fire: never splice(-1) another peer away
             sockets.splice(i, 1);
@@ -417,14 +541,10 @@ const broadcastLatest = (): void => {
     broadcast(responseLatestMsg());
 };
 
+// /addPeer: remember the address and dial it now.
 const connectToPeers = (newPeer: string): void => {
-    const ws: WebSocket = new WebSocket(newPeer, {maxPayload: MAX_P2P_MESSAGE_BYTES});
-    ws.on('open', () => {
-        initConnection(ws);
-    });
-    ws.on('error', () => {
-        console.log('connection failed');
-    });
+    rememberPeer(newPeer);
+    dial(newPeer);
 };
 
 const broadCastTransactionPool = () => {
