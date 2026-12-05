@@ -116,14 +116,19 @@ sync (issue #1), described next.
 |---|---|---|
 | `QUERY_LATEST` (0) | — | Ask for the peer's tip |
 | `RESPONSE_BLOCKCHAIN` (2) | `[latestBlock]` | Announce a tip (exactly one block) |
-| `QUERY_BLOCKS` (5) | `{"from": n}` | Ask for blocks from index `n` |
-| `RESPONSE_BLOCKS` (6) | `[block n, n+1, …]` | As many blocks as fit in `MAX_BATCH_BYTES`, at least one |
+| `QUERY_BLOCKS` (5) | `{"from": n}` or `{"locator": [{index, hash}, …]}` | Ask for blocks from index `n`, or from just after the last block in common (#27) |
+| `RESPONSE_BLOCKS` (6) | `[block n, n+1, …]` | As many blocks as fit in `MAX_BATCH_BYTES`, at least one; empty if nothing to send |
 | `QUERY_TRANSACTION_POOL` (3) / `RESPONSE_TRANSACTION_POOL` (4) | — / `Transaction[]` | Pool gossip, capped at `MAX_BATCH_BYTES` |
 
 Type 1 (`QUERY_ALL`, whole chain) is gone, and receivers drop it as unknown.
 
 When a peer announces a tip that doesn't extend ours, the node downloads that peer's chain batch by batch,
-starting at genesis:
+starting at the fork point:
+
+0. The first `QUERY_BLOCKS` carries a **block locator**: our blocks from the tip backwards, the last 10 one by
+   one, then exponentially sparser, ending at genesis (about 10 + log₂(height) entries, at most 128 accepted). The
+   peer answers from just after the first entry it also holds. Our own blocks up to there become the prefix of
+   the download. A fresh node's locator is just genesis.
 
 1. Each block is checked **as it arrives** against the downloaded prefix: contiguous index, linked
    `previousHash`, size, timestamp, hash matches contents, PoW meets the difficulty the prefix requires. These
@@ -138,8 +143,11 @@ Measured (`test/integration/sync.test.ts`): a fresh node syncs a 53-block, 18.2 
 cap) in 5 batches. With batches large enough to hold the whole chain (the old behavior), the same test fails
 with the connection closed.
 
-Trade-offs, kept for simplicity: sync always restarts from genesis (no fork-point search), so resolving a fork
-near the tip re-downloads the whole chain. Downloads run one batch at a time per peer, and the downloaded chain
+Measured (`test/integration/fork.test.ts`): a peer serving a fork 2 blocks below the node's tip is answered with
+one batch holding only the blocks after the fork point.
+
+Trade-offs, kept for simplicity: `replaceChain` still re-validates the whole candidate chain from genesis (only
+the download starts at the fork point); avoiding that would need per-block UTXO undo data. Downloads run one batch at a time per peer, and the downloaded chain
 is held in memory, like the node's own chain.
 
 ## Library status
