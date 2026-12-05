@@ -34,6 +34,7 @@ const publicRoutes = (): express.Router => {
     router.use('/wallet', express.static(here('../wallet')));
     router.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
     router.use('/explorer', express.static(here('../explorer'))); // the block explorer
+    router.get('/', (req, res) => res.redirect('/explorer/'));    // a bare address opens the explorer
 
     // A summary of this node's view of the chain.
     router.get('/info', (req, res) => {
@@ -232,17 +233,21 @@ const adminRoutes = (): express.Router => {
     return router;
 };
 
+const isStaticPath = (path: string): boolean => /^\/(wallet|explorer|vendor)(\/|$)/.test(path);
+
 // One HTTP server: an optional per-client rate limit, a JSON body limit, its routers, then plain-text 404s and errors.
 const startHttpServer = (name: string, port: number, host: string, bodyLimit: number, routers: express.Router[],
                          rateLimit?: {capacity: number, perSecond: number}) => {
     const app = express();
     app.locals.name = name;
     if (rateLimit) {
-        // Every request costs something (POST /transaction costs signature checks); loopback clients are exempt.
+        // API requests cost something (POST /transaction costs signature checks). The wallet's and explorer's files
+        // don't: one wallet page alone is over 20 module files, which used to exhaust the limit after two reloads.
+        // Loopback clients are exempt.
         const buckets = new Map<string, () => boolean>();
         app.use((req, res, next) => {
             const ip = normalizeIp(req.ip ?? '');
-            if (isLoopback(ip)) {
+            if (isLoopback(ip) || isStaticPath(req.path)) {
                 next();
                 return;
             }
