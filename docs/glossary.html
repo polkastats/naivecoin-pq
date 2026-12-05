@@ -41,6 +41,8 @@
 <dd>The first byte of an address. It names the signature scheme that protects the coins (<code>01</code> = hybrid ECDSA + ML-DSA-65) and picks the verifier when they're spent. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a></dd>
 <dt>Address reuse</dt>
 <dd>Receiving coins at an address after spending from it. The public keys are then already on chain. <a href="05-wallet.html#address-reuse">Ch. 5</a></dd>
+<dt>Browser wallet</dt>
+<dd>The wallet page every node serves at <code>/wallet/</code>. The seed, keys and signing stay in the browser; the node receives only signed transactions (<code>POST /transaction</code>). <a href="05-wallet.html#a-wallet-in-the-browser">Ch. 5</a></dd>
 <dt>Block locator</dt>
 <dd>A list of a node's own blocks, dense near the tip and exponentially sparser towards genesis. A peer uses it to find the fork point and sends only the blocks after it. <a href="07-p2p-network.html#starting-at-the-fork-point">Ch. 7</a></dd>
 <dt>Cold address</dt>

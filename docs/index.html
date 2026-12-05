@@ -141,12 +141,12 @@ block, updates its set of unspent outputs, and gossips the result to its peers.
 <tr><td>Signature</td><td>ECDSA secp256k1 (<code>elliptic</code>)</td><td>ECDSA secp256k1 <strong>and</strong> ML-DSA-65, both must verify (<code>@noble/*</code>)</td></tr>
 <tr><td>Address</td><td>Raw public key, 130 hex characters</td><td>Version byte + <code>SHA3-256(ecPub ‖ pqPub)</code>, 66 hex characters</td></tr>
 <tr><td>Transaction input</td><td>DER signature, ~250&nbsp;B of JSON</td><td>Both public keys + both signatures, ~10.9&nbsp;KB of JSON</td></tr>
-<tr><td>Wallet</td><td>EC private key file</td><td>One 32-byte seed; every key derives from it</td></tr>
+<tr><td>Wallet</td><td>EC private key file</td><td>One 32-byte seed; every key derives from it. In the node, or in a browser wallet that never shows the node its keys</td></tr>
 <tr><td>Cold storage</td><td>—</td><td>SLH-DSA addresses (version <code>02</code>): hash-only security</td></tr>
 <tr><td>Block hash</td><td>Ignored the transactions (bug)</td><td>Commits to every transaction, witnesses included</td></tr>
 <tr><td>Limits</td><td>None</td><td>64&nbsp;KiB per tx, 1&nbsp;MiB per block, 4&nbsp;MiB pool, 16&nbsp;MiB per P2P message</td></tr>
 <tr><td>Chain sync</td><td>Whole chain in one message</td><td>Paginated batches of up to 4&nbsp;MiB</td></tr>
-<tr><td>Toolchain</td><td>TypeScript 2, CommonJS, no tests</td><td>TypeScript 5, ESM, Node 22+, 59 unit + 10 integration tests</td></tr>
+<tr><td>Toolchain</td><td>TypeScript 2, CommonJS, no tests</td><td>TypeScript 5, ESM, Node 22+, 59 unit, 13 integration and 1 browser test</td></tr>
 </tbody>
 </table>
 </div>

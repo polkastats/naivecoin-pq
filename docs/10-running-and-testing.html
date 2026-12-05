@@ -101,6 +101,8 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 <tr><td>GET</td><td><code>/unspentTransactionOutputs</code></td><td>The whole UTXO set</td></tr>
 <tr><td>GET</td><td><code>/myUnspentTransactionOutputs</code></td><td>This node's UTXOs, hot and cold</td></tr>
 <tr><td>GET</td><td><code>/transactionPool</code></td><td>Transactions waiting to be mined</td></tr>
+<tr><td>POST</td><td><code>/transaction</code></td><td>A transaction signed elsewhere (the browser wallet): validate, add to the pool, gossip</td></tr>
+<tr><td>GET</td><td><code>/wallet/</code></td><td>The browser wallet (<a href="05-wallet.html#a-wallet-in-the-browser">Chapter 5</a>)</td></tr>
 <tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block: the coinbase plus as much of the pool as fits, oldest first</td></tr>
 <tr><td>POST</td><td><code>/sendTransaction</code></td><td><code>{"address", "amount", "from"?}</code>: sign, add to the pool, gossip. <code>"from": "cold"</code> spends from the cold address</td></tr>
 <tr><td>POST</td><td><code>/mineTransaction</code></td><td><code>{"address", "amount"}</code>: sign and mine immediately</td></tr>
@@ -141,8 +143,9 @@ every interface: peers must be able to reach it, and it carries only public data
 <tr><td><code>src/wallet.ts</code></td><td>Seed file, coin selection, signing</td><td><a href="05-wallet.html">5</a></td></tr>
 <tr><td><code>src/transactionPool.ts</code></td><td>The mempool</td><td><a href="06-transaction-pool.html">6</a></td></tr>
 <tr><td><code>src/p2p.ts</code></td><td>WebSocket protocol, paginated sync</td><td><a href="07-p2p-network.html">7</a></td></tr>
-<tr><td><code>src/main.ts</code></td><td>HTTP API</td><td>10</td></tr>
-<tr><td><code>test/</code></td><td>Unit tests; <code>test/integration/</code> spawns real nodes</td><td>10</td></tr>
+<tr><td><code>src/main.ts</code></td><td>HTTP API, serves the browser wallet</td><td>10</td></tr>
+<tr><td><code>wallet/</code></td><td>Browser wallet: <code>index.html</code>, <code>app.js</code></td><td><a href="05-wallet.html#a-wallet-in-the-browser">5</a></td></tr>
+<tr><td><code>test/</code></td><td>Unit tests; <code>test/integration/</code> spawns real nodes; <code>test/browser/</code> drives the wallet page</td><td>10</td></tr>
 <tr><td><code>scripts/</code></td><td><code>measure.ts</code> (<a href="08-costs.html">Chapter 8</a>), <code>genesis.ts</code></td><td>8</td></tr>
 <tr><td><code>docs/</code></td><td>This tutorial, the threat model, measured results</td><td>—</td></tr>
 </tbody>
@@ -150,7 +153,7 @@ every interface: peers must be able to reach it, and it carries only public data
 </div>
 
 <h2>Unit tests</h2>
-<pre><code data-lang="bash">npm test           # node:test + tsx, about a second</code></pre>
+<pre><code data-lang="bash">npm test           # node:test + tsx, a few seconds (SLH-DSA signing is slow by design)</code></pre>
 <div class="table-wrap">
 <table>
 <thead><tr><th>File</th><th>Covers</th></tr></thead>
@@ -181,6 +184,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
+<tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, rejects tampered ones</td></tr>
 <tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change, balances right</td></tr>
 <tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads only the blocks after the fork point, switches to the heavier chain</td></tr>
 <tr><td>A pool bigger than a block</td><td>400 payments (4.3&nbsp;MB) sent over P2P: the pool stops at 4&nbsp;MiB and is broadcast once per batch, mining drains it in blocks of at most 1&nbsp;MiB, refused payments are accepted later</td></tr>
@@ -188,6 +192,14 @@ ones.
 </tbody>
 </table>
 </div>
+
+<h2>Browser test</h2>
+<pre><code data-lang="bash">npm run test:browser        # needs Chrome or Edge; set CHROME_PATH to choose one</code></pre>
+<p>
+<code>test/browser/wallet.test.ts</code> starts a node and a headless browser, then drives the wallet page through the
+DevTools protocol: create a wallet, receive, pay from hot, pay from cold, reject bad input, no page errors. Without a
+browser it skips; CI sets <code>REQUIRE_BROWSER=1</code> and uses the Chrome that GitHub's runners come with.
+</p>
 
 <h2>Scripts</h2>
 <pre><code data-lang="bash">npx tsx scripts/measure.ts   # sizes and timings for docs/results.md and Chapter 8
@@ -198,14 +210,21 @@ spend the genesis coins.
 </p>
 
 <h2>Where to go next</h2>
-<p>The last open stretch goal is a good exercise:</p>
+<p>
+Every stretch goal in the project plan is done. These are the next steps the chapters point at, roughly from easiest to
+hardest:
+</p>
 <ol>
-<li><strong>A browser wallet</strong>: the noble libraries run in the browser, so keys never need to leave the user's machine.</li>
+<li><strong>Authentication on the HTTP API</strong>, so it can listen beyond <code>127.0.0.1</code>.</li>
+<li><strong>A fresh address per payment</strong> (hierarchical deterministic derivation), so keys stay hidden until spent (<a href="05-wallet.html#address-reuse">Chapter 5</a>).</li>
+<li><strong>Fees and mempool eviction</strong>, so a full pool can rank transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>).</li>
+<li><strong>Binary encoding</strong> instead of hex JSON, which halves every size (<a href="08-costs.html#winning-bytes-back">Chapter 8</a>).</li>
+<li><strong>UTXO undo data</strong>, so a fork re-validates only the blocks after the fork point (<a href="07-p2p-network.html#trade-offs-we-accepted">Chapter 7</a>).</li>
 </ol>
 <p>
 Contributions follow GitHub flow: open an issue, branch, and send a pull request that references it. CI
 (<a href="https://github.com/polkastats/naivecoin-pq/blob/master/.github/workflows/ci.yml">.github/workflows/ci.yml</a>)
-runs the unit tests, the docs link checker and the integration tests on Node 22 and 24 for every pull request.
+runs the unit tests, the docs link checker, the integration tests and the browser test on Node 22 and 24 for every pull request.
 <code>master</code> is protected: a pull request can merge only when both jobs pass, and nobody, admins included, can
 push to <code>master</code> directly.
 </p>

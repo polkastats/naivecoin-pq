@@ -134,18 +134,20 @@ about 5.4&nbsp;KB. We call that bundle the <strong>witness</strong>, after Bitco
 </div>
 
 <h2>The transaction id</h2>
-<p>The id is a SHA-256 over what the inputs point at and what the outputs pay:</p>
-<pre><code>const getTransactionId = (transaction: Transaction): string =&gt; {
-    const txInContent: string = transaction.txIns
-        .map((txIn: TxIn) =&gt; txIn.txOutId + txIn.txOutIndex)
-        .reduce((a, b) =&gt; a + b, '');
-
-    const txOutContent: string = transaction.txOuts
-        .map((txOut: TxOut) =&gt; txOut.address + txOut.amount)
-        .reduce((a, b) =&gt; a + b, '');
-
-    // Witnesses are deliberately NOT part of the id (no malleability of ids).
-    return bytesToHex(sha256(utf8ToBytes(txInContent + txOutContent)));
+<p>
+The id is a SHA-256 over what the inputs point at and what the outputs pay. It lives in <code>crypto.ts</code>, not here,
+because the browser wallet runs that file too (<a href="05-wallet.html#a-wallet-in-the-browser">Chapter 5</a>): the node and
+the browser share one id rule.
+</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/crypto.ts">src/crypto.ts</a></p>
+<pre><code>export const getTransactionId = (transaction: TxContent): string =&gt; {
+  const txInContent: string = transaction.txIns
+    .map((txIn) =&gt; txIn.txOutId + txIn.txOutIndex)
+    .reduce((a, b) =&gt; a + b, '');
+  const txOutContent: string = transaction.txOuts
+    .map((txOut) =&gt; txOut.address + txOut.amount)
+    .reduce((a, b) =&gt; a + b, '');
+  return bytesToHex(sha256(utf8ToBytes(txInContent + txOutContent)));   // witnesses deliberately left out
 };</code></pre>
 <p>
 The witness is left out for two reasons. First, the signatures sign the id, so the id has to exist before the

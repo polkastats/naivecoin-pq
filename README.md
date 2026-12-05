@@ -14,6 +14,8 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
 - **Cold addresses** (version `02`): `hex(02 ‖ SHA3-256(02 ‖ slhPub))`, spent with one SLH-DSA-SHA2-128s (FIPS 205)
   signature: hash-only security for coins that rarely move (7,856-byte signatures, ~1–2 s to sign).
   `GET /address` and `/balance` report `coldAddress` / `coldBalance`; spend with `"from": "cold"`.
+- **Browser wallet** at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
+  node only receives signed transactions (`POST /transaction`). Plain HTML + one ES module, no build step.
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
 - **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
 - New genesis block: this chain is incompatible with the original naivecoin.
@@ -37,10 +39,11 @@ npm run test:integration       # local nodes: mine, send, sync, reject tampered/
                                # mine a >4 MiB pool across blocks, resolve a fork from the
                                # fork point, and sync a >16 MiB chain
                                # in batches (slow: ~1-2 min)
+npm run test:browser           # headless Chrome/Edge drives the browser wallet (CHROME_PATH)
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all four on Node 22 and 24 for every pull request
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all five on Node 22 and 24 for every pull request
 and every push to `master`. `master` is protected: a pull request merges only when both CI jobs pass and it is up
 to date with `master`, and nobody (admins included) can push to `master` directly.
 
