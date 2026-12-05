@@ -2,6 +2,8 @@
 import { ChildProcess, spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import WebSocket from 'ws';
 import { join } from 'node:path';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } from '../../src/transaction.js';
@@ -36,37 +38,37 @@ export const bytes = (x: unknown) => Buffer.byteLength(JSON.stringify(x), 'utf8'
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const url = (n: TestNode, path: string) => `http://localhost:${n.http}${path}`;
-
-export const get = async (n: TestNode, path: string) => (await fetch(url(n, path))).json();
-
-export const getRaw = async (n: TestNode, path: string) => {
-    const res = await fetch(url(n, path));
-    return { status: res.status, body: await res.text() };
-};
-
-// A string body is sent as is (to test malformed JSON); anything else as JSON.
-// node:http with a fresh connection per request: reusing pooled keep-alive sockets for ~1 MiB
-// bodies raced the server's idle timeout and failed with ECONNRESET.
-export const post = (n: TestNode, path: string, body: unknown = {}): Promise<{ status: number, body: any }> =>
+// node:http with a fresh connection per request. Pooled keep-alive sockets (fetch's default) raced the server's
+// 5 s idle timeout: after a few seconds of busy test code, the next request reused a socket the server had just
+// closed and failed (ECONNRESET, "fetch failed").
+const httpRequest = (n: TestNode, method: string, path: string, payload?: string): Promise<{ status: number, text: string }> =>
     new Promise((resolve, reject) => {
-        const payload = typeof body === 'string' ? body : JSON.stringify(body);
-        const req = request({
-            host: 'localhost', port: n.http, path, method: 'POST', agent: false,
-            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
-        }, (res) => {
+        const headers = payload === undefined ? {}
+            : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) };
+        const req = request({ host: 'localhost', port: n.http, path, method, agent: false, headers }, (res) => {
             let text = '';
             res.setEncoding('utf8');
             res.on('data', (chunk) => { text += chunk; });
-            res.on('end', () => {
-                let parsed: any = text;
-                try { parsed = text ? JSON.parse(text) : null; } catch { /* plain-text error message */ }
-                resolve({ status: res.statusCode, body: parsed });
-            });
+            res.on('end', () => resolve({ status: res.statusCode!, text }));
         });
-        req.on('error', (e) => reject(Error(`POST ${path} to ${n.name} failed: ${e}`)));
+        req.on('error', (e) => reject(Error(`${method} ${path} to ${n.name} failed: ${e}`)));
         req.end(payload);
     });
+
+export const get = async (n: TestNode, path: string) => JSON.parse((await httpRequest(n, 'GET', path)).text);
+
+export const getRaw = async (n: TestNode, path: string) => {
+    const { status, text } = await httpRequest(n, 'GET', path);
+    return { status, body: text };
+};
+
+// A string body is sent as is (to test malformed JSON); anything else as JSON.
+export const post = async (n: TestNode, path: string, body: unknown = {}): Promise<{ status: number, body: any }> => {
+    const { status, text } = await httpRequest(n, 'POST', path, typeof body === 'string' ? body : JSON.stringify(body));
+    let parsed: any = text;
+    try { parsed = text ? JSON.parse(text) : null; } catch { /* plain-text error message */ }
+    return { status, body: parsed };
+};
 
 export const waitFor = async (what: string, cond: () => Promise<boolean>, ms = 10000, pollMs = 150) => {
     const end = Date.now() + ms;
@@ -95,4 +97,18 @@ export const stopNode = async (n: TestNode) => {
     const exited = new Promise((resolve) => n.proc!.once('exit', resolve));
     n.proc.kill();
     await exited;
+};
+
+// A raw P2P peer the test controls (often playing an attacker). It sends a valid HELLO first, as every peer must;
+// pass hello fields to override them, or hello: null to send none.
+export const rawPeer = async (n: TestNode, hello: Record<string, unknown> | null = {}): Promise<WebSocket> => {
+    const genesis = (await get(n, '/blocks'))[0].hash;
+    const ws = new WebSocket(`ws://localhost:${n.p2p}`);
+    ws.on('error', () => { /* expected when the node closes us */ });
+    await new Promise((resolve) => ws.once('open', resolve));
+    if (hello !== null) {
+        const data = { protocol: 1, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
+        ws.send(JSON.stringify({ type: 7, data: JSON.stringify(data) }));
+    }
+    return ws;
 };
