@@ -169,6 +169,14 @@ for 128f) and its slow signing doesn't matter for coins that rarely move; the SH
 `keygen(SHAKE-256(seed ‖ "slh-dsa", 48 bytes))`. No ECDSA half: it would only guard against a SHA-256 break, which
 would sink the whole chain anyway.
 
+## Browser wallet
+
+Served by the node at `/wallet/` (same origin as the API, so the API needs no CORS and no other site can drive it).
+The page imports the node's compiled `crypto.ts` and the noble libraries through an import map, with no bundler. It
+keeps the seed in local storage, builds and signs transactions itself, and posts only the signed transaction
+(`POST /transaction`). `getTransactionId` moved into `crypto.ts` so both sides share one id rule. All inputs spend
+one address, so a single signature serves every input: one SLH-DSA signature for a multi-input cold payment.
+
 ## Library status
 
 `@noble/curves` is independently audited (Trail of Bits at 2.3.0, Aug 2026; Cure53 earlier) and so is

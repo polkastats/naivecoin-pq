@@ -1,10 +1,12 @@
 import express from 'express';
 import _ from 'lodash';
+import {fileURLToPath} from 'node:url';
 import {
     Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance, getColdBalance,
-    getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, MAX_BLOCK_BYTES, sendTransaction
+    getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, MAX_BLOCK_BYTES,
+    sendTransaction
 } from './blockchain.js';
-import {connectToPeers, getSockets, initP2PServer} from './p2p.js';
+import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {isValidAddress, UnspentTxOut} from './transaction.js';
 import {getTransactionPool} from './transactionPool.js';
 import {getAddressFromWallet, getColdAddressFromWallet, initWallet} from './wallet.js';
@@ -18,6 +20,13 @@ const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
 const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
     const app = express();
     app.use(express.json({limit: MAX_BLOCK_BYTES})); // /mineRawBlock carries a whole block
+
+    // The browser wallet (wallet/) and what it imports: this node's own compiled crypto.ts and the noble libraries.
+    // Same origin as the API, so the API needs no CORS, and no other website can use it through a visitor's browser.
+    const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
+    app.get('/wallet/crypto.js', (req, res) => res.sendFile(here('./crypto.js')));
+    app.use('/wallet', express.static(here('../wallet')));
+    app.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
 
     app.get('/blocks', (req, res) => {
         res.send(getBlockchain());
@@ -120,6 +129,17 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
             res.send(resp);
         } catch (e) {
             console.log(e.message);
+            res.status(400).send(e.message);
+        }
+    });
+
+    // A transaction built and signed elsewhere, such as in the browser wallet: validate, add to the pool, gossip.
+    app.post('/transaction', (req, res) => {
+        try {
+            handleReceivedTransaction(req.body);
+            broadCastTransactionPool();
+            res.send({'id': req.body.id});
+        } catch (e) {
             res.status(400).send(e.message);
         }
     });

@@ -204,6 +204,80 @@ coins aren't immediately at risk. But you've lost the hedge: a classical break o
 production wallet should derive a fresh address for every change output, so keys are exposed exactly once.
 </div>
 
+<h2 id="a-wallet-in-the-browser">A wallet in the browser</h2>
+<p>
+The node's wallet means trusting the node with your seed. The noble libraries are plain JavaScript, so a browser can do
+everything a wallet needs: hold the seed, derive the hot and cold keys, pick coins, build the transaction and sign it.
+The node then only ever sees the signed result. Every node serves such a wallet at
+<code>http://localhost:3001/wallet/</code>.
+</p>
+<figure class="diagram" aria-labelledby="bw-cap">
+<svg viewBox="0 0 760 250" role="img" aria-label="The browser holds the seed and signs; the node serves public data and receives only signed transactions">
+  <defs>
+    <marker id="arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="fill-muted"/>
+    </marker>
+  </defs>
+  <g font-size="12">
+    <rect x="10" y="20" width="270" height="200" rx="10" class="box-pq"/>
+    <text x="145" y="46" text-anchor="middle" font-weight="700" font-size="14">Browser: wallet page</text>
+    <text x="30" y="80">seed (local storage)</text>
+    <text x="30" y="106">hot + cold keys, addresses</text>
+    <text x="30" y="132">coin selection, change</text>
+    <text x="30" y="158">transaction id, signatures</text>
+    <text x="30" y="196" class="muted" font-size="11">crypto.js = the node's own crypto.ts</text>
+
+    <rect x="480" y="20" width="270" height="200" rx="10" class="box"/>
+    <text x="615" y="46" text-anchor="middle" font-weight="700" font-size="14">Node (same origin)</text>
+    <text x="500" y="80" class="mono" font-size="11">GET  /wallet/, /vendor/@noble/…</text>
+    <text x="500" y="106" class="mono" font-size="11">GET  /address/:address</text>
+    <text x="500" y="132" class="mono" font-size="11">GET  /transactionPool</text>
+    <text x="500" y="158" class="mono" font-size="11">POST /transaction</text>
+    <text x="500" y="196" class="muted" font-size="11">validate, pool, gossip</text>
+  </g>
+  <line x1="478" y1="92" x2="284" y2="92" class="line" marker-end="url(#arr5)"/>
+  <text x="380" y="84" text-anchor="middle" class="muted" font-size="11">code, UTXOs, pool (public)</text>
+  <line x1="284" y1="150" x2="478" y2="150" class="line" marker-end="url(#arr5)"/>
+  <text x="380" y="142" text-anchor="middle" class="muted" font-size="11">signed transaction only</text>
+  <text x="380" y="244" text-anchor="middle" class="muted" font-size="11">The seed and the secret keys never cross the line between the two.</text>
+</svg>
+<figcaption id="bw-cap">The browser wallet reads public data from the node and sends it nothing but signed transactions.</figcaption>
+</figure>
+<p>A few decisions keep it small and safe:</p>
+<ul>
+<li><strong>Served by the node, same origin as the API.</strong> Hosting the page somewhere else, such as GitHub Pages,
+would need CORS headers on the node. With those, <em>any</em> website could call this node's API from a visitor's browser,
+including <code>/sendTransaction</code>, which spends the node's own coins. On the same origin, no CORS is needed and no
+other site gets in.</li>
+<li><strong>No build step.</strong> The page is plain HTML and one ES module, <code>wallet/app.js</code>. An import map
+points <code>@noble/…</code> at <code>/vendor/@noble/…</code>, which the node serves straight from
+<code>node_modules</code>.</li>
+<li><strong>The node's own crypto.</strong> <code>/wallet/crypto.js</code> is the compiled <code>src/crypto.ts</code>, so
+the page derives addresses, computes transaction ids and signs with exactly the code that verifies them. That's why
+<code>getTransactionId</code> moved into <code>crypto.ts</code>
+(<a href="03-transactions.html#the-transaction-id">Chapter 3</a>).</li>
+<li><strong>A new endpoint.</strong> <code>POST /transaction</code> takes a transaction signed elsewhere, validates it like
+one from a peer, adds it to the pool and gossips it.</li>
+</ul>
+<p>Building the payment is the same four steps as on the node, with one shortcut:</p>
+<pre><code>tx.id = getTransactionId(tx);
+// Every input spends the same address and signs the same id, so one signature serves them all.
+const witness = fromCold ? signCold(seed, tx.id) : signHybrid(seed, tx.id);
+for (const txIn of tx.txIns) { txIn.witness = witness; }</code></pre>
+<p>
+For a cold payment that saves a second or two per extra input. The node's wallet signs every input separately; both are
+valid, because the signature covers the id, and the id is the same for every input.
+</p>
+<div class="callout note"><span class="callout-title">Still a toy: the seed sits in local storage</span>
+The page keeps the seed unencrypted in the browser's local storage. Any script running on that origin could read it.
+Real browser wallets encrypt the seed under a password, or keep keys in an extension or a hardware device.
+</div>
+<p>
+<code>test/browser/wallet.test.ts</code> drives the real page in headless Chrome or Edge over the DevTools protocol. It
+creates a wallet, receives coins from the node, pays from the hot address, moves coins to the cold address and pays from
+there with an SLH-DSA signature made in the browser. It also checks that the seed never shows up in the node's log.
+</p>
+
 <h2>Try it</h2>
 <pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"01…","coldAddress":"02…"}
 curl -X POST http://localhost:3001/mineBlock  # earn 50 coins
@@ -212,7 +286,7 @@ curl -H "Content-Type: application/json" \
      http://localhost:3001/sendTransaction     # signed, added to the pool, gossiped
 curl http://localhost:3001/transactionPool</code></pre>
 <p>The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input.</p>
-<p>Cold storage works the same way, with the cold address as receiver, and <code>"from": "cold"</code> to spend:</p>
+<p>Or open <code>http://localhost:3001/wallet/</code> for a wallet whose keys live in your browser. Cold storage works the same way, with the cold address as receiver, and <code>"from": "cold"</code> to spend:</p>
 <pre><code data-lang="bash">curl -H "Content-Type: application/json" --data '{"address": "&lt;your coldAddress&gt;", "amount": 20}'      http://localhost:3001/sendTransaction     # hot -&gt; cold
 curl -X POST http://localhost:3001/mineBlock
 curl http://localhost:3001/balance            # {"balance":80,"coldBalance":20}

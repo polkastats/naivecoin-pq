@@ -226,7 +226,8 @@ Integration:
    SLH-DSA-SHA2-128s, keys from the wallet seed, `"from": "cold"` in `/sendTransaction`.
 3. ~~**Integer amounts** instead of JS floats.~~ Done (#5).
 4. Tighter timestamp validation; authentication on the HTTP API (it already listens on `127.0.0.1` only, #11).
-5. A small browser wallet (the noble libraries run in the browser).
+5. ~~A small browser wallet (the noble libraries run in the browser).~~ Done (#31): `wallet/`, served at `/wallet/`,
+   signs in the browser and posts to `POST /transaction`.
 
 ---
 

@@ -5,6 +5,7 @@
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { sha3_256, shake256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes, concatBytes, utf8ToBytes, randomBytes } from '@noble/hashes/utils.js';
 
@@ -13,6 +14,24 @@ export const SIZES = { ecPub: 33, ecSig: 64, pqPub: 1952, pqSig: 3309 };
 export const COLD_SIZES = { slhPub: 32, slhSig: 7856 };
 
 export const newSeed = (): string => bytesToHex(randomBytes(32));
+
+// Transaction id = SHA-256 over the inputs' (txOutId + txOutIndex) and outputs' (address + amount), as in the
+// original naivecoin. Witnesses are deliberately NOT part of the id (no malleability of ids). It lives here, not in
+// transaction.ts, because this file also runs in the browser wallet: node and browser share one id rule.
+export interface TxContent {
+  txIns: { txOutId: string; txOutIndex: number }[];
+  txOuts: { address: string; amount: number }[];
+}
+
+export const getTransactionId = (transaction: TxContent): string => {
+  const txInContent: string = transaction.txIns
+    .map((txIn) => txIn.txOutId + txIn.txOutIndex)
+    .reduce((a, b) => a + b, '');
+  const txOutContent: string = transaction.txOuts
+    .map((txOut) => txOut.address + txOut.amount)
+    .reduce((a, b) => a + b, '');
+  return bytesToHex(sha256(utf8ToBytes(txInContent + txOutContent)));
+};
 
 // One 32-byte seed drives both key pairs.
 export function keysFromSeed(seedHex: string) {

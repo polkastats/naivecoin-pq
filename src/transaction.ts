@@ -1,8 +1,7 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import _ from 'lodash';
 import {
-    ADDRESS_VERSIONS, addressFromSeed, coldAddressFromSeed, ColdWitness, HybridWitness, signCold, signHybrid, verifyWitness,
+    ADDRESS_VERSIONS, addressFromSeed, coldAddressFromSeed, ColdWitness, getTransactionId, HybridWitness, signCold,
+    signHybrid, verifyWitness,
 } from './crypto.js';
 
 const COINBASE_AMOUNT: number = 50;
@@ -53,18 +52,7 @@ class Transaction {
     public txOuts: TxOut[];
 }
 
-const getTransactionId = (transaction: Transaction): string => {
-    const txInContent: string = transaction.txIns
-        .map((txIn: TxIn) => txIn.txOutId + txIn.txOutIndex)
-        .reduce((a, b) => a + b, '');
-
-    const txOutContent: string = transaction.txOuts
-        .map((txOut: TxOut) => txOut.address + txOut.amount)
-        .reduce((a, b) => a + b, '');
-
-    // Witnesses are deliberately NOT part of the id (no malleability of ids).
-    return bytesToHex(sha256(utf8ToBytes(txInContent + txOutContent)));
-};
+// getTransactionId lives in crypto.ts, which also runs in the browser wallet: one id rule for both.
 
 const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean => {
 

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Naivecoin-PQ browser wallet</title>
+<!-- The noble libraries, served by the node from node_modules: no bundler, no build step. -->
+<script type="importmap">
+{
+  "imports": {
+    "@noble/hashes/": "/vendor/@noble/hashes/",
+    "@noble/curves/": "/vendor/@noble/curves/",
+    "@noble/post-quantum/": "/vendor/@noble/post-quantum/"
+  }
+}
+</script>
+<script type="module" src="app.js"></script>
+<style>
+  :root { --bg: #fafafa; --fg: #1d1d1f; --muted: #666; --card: #fff; --line: #e2e2e6; --accent: #1f6feb; --bad: #c62828; --good: #2e7d32; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16171a; --fg: #e8e8ea; --muted: #a0a0a8; --card: #1f2024; --line: #33343a; --accent: #58a6ff; --bad: #ef5350; --good: #66bb6a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .lede { color: var(--muted); margin: 0 0 20px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 0 0 16px; }
+  .addr { display: grid; grid-template-columns: 70px 1fr auto; gap: 8px 12px; align-items: center; margin: 0 0 10px; }
+  .addr .kind { font-weight: 600; }
+  code, .mono { font: 12.5px/1.4 ui-monospace, "Cascadia Code", Consolas, monospace; word-break: break-all; }
+  .balance { font-size: 20px; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 13px; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .6; cursor: wait; }
+  input, select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid { display: grid; grid-template-columns: 1fr 140px 140px; gap: 0 12px; }
+  .warn { border-left: 3px solid var(--bad); padding: 6px 10px; margin: 12px 0 0; font-size: 13px; }
+  #status { margin: 12px 0 0; min-height: 1.5em; }
+  #status.bad { color: var(--bad); }
+  #status.good { color: var(--good); }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } .addr { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Naivecoin-PQ browser wallet</h1>
+  <p class="lede">Your seed, your keys and every signature stay in this page. The node only ever receives signed transactions.</p>
+
+  <section id="setup" hidden>
+    <h2>Open a wallet</h2>
+    <div class="row">
+      <button id="create" class="primary" type="button">Create a new wallet</button>
+      <span class="muted">or</span>
+    </div>
+    <label for="import-seed">Import a seed (64 hex characters)</label>
+    <div class="row">
+      <input id="import-seed" class="mono" autocomplete="off" spellcheck="false" style="flex: 1">
+      <button id="import" type="button">Import</button>
+    </div>
+  </section>
+
+  <section id="wallet" hidden>
+    <h2>Addresses</h2>
+    <div class="addr">
+      <span class="kind">Hot</span>
+      <code id="hot-address"></code>
+      <button type="button" data-copy="hot-address">Copy</button>
+    </div>
+    <div class="addr">
+      <span class="kind">Cold</span>
+      <code id="cold-address">deriving…</code>
+      <button type="button" data-copy="cold-address">Copy</button>
+    </div>
+    <p class="muted">Hot (<code>01</code>): hybrid ECDSA + ML-DSA-65, fast to sign. Cold (<code>02</code>): SLH-DSA, hash-only security, a few seconds to sign.</p>
+    <div class="row" style="gap: 32px">
+      <div><div class="muted">Hot balance</div><div class="balance" id="hot-balance">–</div></div>
+      <div><div class="muted">Cold balance</div><div class="balance" id="cold-balance">–</div></div>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+  </section>
+
+  <section id="send-section" hidden>
+    <h2>Send</h2>
+    <form id="send">
+      <div class="grid">
+        <div><label for="receiver">Receiver address</label><input id="receiver" class="mono" required autocomplete="off" spellcheck="false"></div>
+        <div><label for="amount">Amount</label><input id="amount" type="number" min="1" step="1" required></div>
+        <div><label for="from">From</label><select id="from"><option value="hot">Hot</option><option value="cold">Cold</option></select></div>
+      </div>
+      <div class="row" style="margin-top: 12px"><button id="send-button" class="primary" type="submit">Sign and send</button></div>
+    </form>
+    <p id="status" role="status"></p>
+  </section>
+
+  <section id="seed-section" hidden>
+    <h2>Seed</h2>
+    <div class="row">
+      <button id="reveal" type="button">Show seed</button>
+      <button id="forget" type="button">Forget this wallet</button>
+    </div>
+    <p id="seed-value" class="mono" hidden></p>
+    <p class="warn">Still a toy: the seed is stored unencrypted in this browser's local storage. Anyone who reads it can spend
+    both addresses. Write it down before you forget the wallet.</p>
+  </section>
+</main>
+</body>
+</html>
