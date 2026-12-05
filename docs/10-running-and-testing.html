@@ -55,12 +55,13 @@ scripts that produced the measurements.
 cd naivecoin-pq
 npm install
 npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</code></pre>
-<p>On first start the node creates a wallet seed in <code>node/wallet/seed</code>. Three environment variables configure a node:</p>
+<p>On first start the node creates a wallet seed in <code>node/wallet/seed</code>. Four environment variables configure a node:</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>HTTP_PORT</code></td><td>3001</td><td>Port of the HTTP API</td></tr>
+<tr><td><code>HTTP_HOST</code></td><td><code>127.0.0.1</code></td><td>Interface the HTTP API listens on. Only this machine can call it unless you change this (see <a href="#the-http-api">below</a>)</td></tr>
 <tr><td><code>P2P_PORT</code></td><td>6001</td><td>Port peers connect to (WebSocket)</td></tr>
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing)</td></tr>
 </tbody>
@@ -110,9 +111,17 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 </tbody>
 </table>
 </div>
-<div class="callout note"><span class="callout-title">Still a toy: no authentication</span>
-Anyone who can reach the HTTP port can spend the node's coins. Bind it to localhost or put it behind authentication
-before exposing it anywhere.
+<div class="callout bug"><span class="callout-title">Upstream bug: the API listened on every interface</span>
+<p>
+The API has no authentication: anyone who can reach it can spend the node's coins, stop the node or point it at other
+peers. Upstream called <code>app.listen(port)</code>, which listens on every network interface, so anyone on the same
+Wi-Fi, office network or cloud provider could do all three.
+</p>
+<p>
+Naivecoin-PQ listens on <code>127.0.0.1</code> unless <code>HTTP_HOST</code> says otherwise. P2P still listens on
+every interface: peers must be able to reach it, and it carries only public data. Set
+<code>HTTP_HOST=0.0.0.0</code> only behind a reverse proxy that adds authentication.
+</p>
 </div>
 
 <h2>Project layout</h2>
@@ -160,6 +169,7 @@ ones.
 <thead><tr><th>Test</th><th>Checks</th></tr></thead>
 <tbody>
 <tr><td>Mine, send, sync</td><td>Three nodes (A ← B ← C) agree on balances after a payment</td></tr>
+<tr><td>Loopback-only API</td><td>The HTTP API refuses connections on the machine's network address; P2P accepts them</td></tr>
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, serves a forged block: sync aborted, chain untouched</td></tr>

@@ -33,7 +33,8 @@ npm run test:integration       # local nodes: mine, send, sync, reject tampered/
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
 
-Environment: `HTTP_PORT`, `P2P_PORT`, `SEED_FILE`. A second local node:
+Environment: `HTTP_PORT`, `HTTP_HOST` (default `127.0.0.1`: the API is unauthenticated, so only this machine
+may call it), `P2P_PORT`, `SEED_FILE`. A second local node:
 
 ```
 HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 npm start
