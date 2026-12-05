@@ -6,6 +6,7 @@ import {
     getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, loadStoredChain,
     MAX_BLOCK_BYTES, sendTransaction, startMining
 } from './blockchain.js';
+import {faucetInfo, payFromFaucet} from './faucet.js';
 import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {isValidAddress, UnspentTxOut} from './transaction.js';
 import {getTransactionPool} from './transactionPool.js';
@@ -76,6 +77,21 @@ const publicRoutes = (): express.Router => {
         } catch (e) {
             res.status(400).send(e.message);
         }
+    });
+
+    // Testnet faucet (FAUCET_AMOUNT): GET says whether there is one, POST pays it out (rate-limited).
+    router.get('/faucet', (req, res) => {
+        const info = faucetInfo();
+        if (info === null) {
+            res.status(404).send('this node has no faucet');
+            return;
+        }
+        res.send(info);
+    });
+
+    router.post('/faucet', (req, res) => {
+        const {status, body} = payFromFaucet(req.body?.address, req.ip, (address, amount) => sendTransaction(address, amount));
+        res.status(status).send(body);
     });
 
     return router;
