@@ -1,0 +1,43 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { newSeed } from '../src/crypto.js';
+import { Block, calculateHash, getLatestBlock, isValidNewBlock } from '../src/blockchain.js';
+import { getAddressFromSeed, getCoinbaseTransaction, Transaction } from '../src/transaction.js';
+import { hexToBinary } from '../src/util.js';
+
+const addr = getAddressFromSeed(newSeed());
+const genesis = getLatestBlock();
+const now = () => Math.round(Date.now() / 1000);
+
+const mine = (data: Transaction[], difficulty: number, ts = now()): Block => {
+    for (let nonce = 0; ; nonce++) {
+        const hash = calculateHash(1, genesis.hash, ts, data, difficulty, nonce);
+        if (hexToBinary(hash).startsWith('0'.repeat(difficulty))) {
+            return new Block(1, hash, genesis.hash, ts, data, difficulty, nonce);
+        }
+    }
+};
+
+test('a block that really meets its claimed difficulty is accepted', () => {
+    assert.equal(isValidNewBlock(mine([getCoinbaseTransaction(addr, 1)], 8), genesis), true);
+});
+
+test('a block whose hash does not meet its claimed difficulty is rejected', () => {
+    const data = [getCoinbaseTransaction(addr, 1)];
+    const ts = now();
+    // Correct hash of the contents, but no work done: nonce 0 with a 40-bit claim.
+    let nonce = 0, hash = calculateHash(1, genesis.hash, ts, data, 40, nonce);
+    while (hexToBinary(hash).startsWith('0')) { hash = calculateHash(1, genesis.hash, ts, data, 40, ++nonce); }
+    assert.equal(isValidNewBlock(new Block(1, hash, genesis.hash, ts, data, 40, nonce), genesis), false);
+});
+
+test('non-integer, negative or absurd difficulty / nonce are rejected without throwing', () => {
+    const data = [getCoinbaseTransaction(addr, 1)];
+    const ts = now();
+    for (const [difficulty, nonce] of [[-1, 0], ['abc', 0], [1.5, 0], [NaN, 0], [257, 0], [0, -1], [0, 'x'], [0, 0.5]]) {
+        const hash = calculateHash(1, genesis.hash, ts, data, difficulty as number, nonce as number);
+        const b = new Block(1, hash, genesis.hash, ts, data, difficulty as number, nonce as number);
+        assert.doesNotThrow(() => isValidNewBlock(b, genesis));
+        assert.equal(isValidNewBlock(b, genesis), false, `difficulty=${difficulty} nonce=${nonce}`);
+    }
+});

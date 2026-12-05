@@ -172,7 +172,10 @@ const isValidBlockStructure = (block: Block): boolean => {
         && typeof block.hash === 'string'
         && typeof block.previousHash === 'string'
         && typeof block.timestamp === 'number'
-        && Array.isArray(block.data);
+        && Array.isArray(block.data)
+        // difficulty = required leading zero bits of a 256-bit hash; '0'.repeat() must get a sane integer
+        && Number.isInteger(block.difficulty) && block.difficulty >= 0 && block.difficulty <= 256
+        && Number.isSafeInteger(block.nonce) && block.nonce >= 0;
 };
 
 const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
@@ -219,7 +222,8 @@ const hasValidHash = (block: Block): boolean => {
     }
 
     if (!hashMatchesDifficulty(block.hash, block.difficulty)) {
-        console.log('block difficulty not satisfied. Expected: ' + block.difficulty + 'got: ' + block.hash);
+        console.log('block difficulty not satisfied. Expected: ' + block.difficulty + ' got: ' + block.hash);
+        return false; // without this, blocks needed no work at all
     }
     return true;
 };
