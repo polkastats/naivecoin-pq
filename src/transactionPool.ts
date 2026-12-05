@@ -1,5 +1,9 @@
 import _ from 'lodash';
-import {Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction.js';
+import {getTxSize, Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction.js';
+
+// Max total JSON size of the pool: four full blocks. Equal to p2p's MAX_BATCH_BYTES, so the whole pool
+// always fits in one gossip message. Without a cap any peer could grow it until the node ran out of memory.
+const MAX_POOL_BYTES: number = 4 * 1024 * 1024;
 
 let transactionPool: Transaction[] = [];
 
@@ -15,6 +19,11 @@ const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =>
 
     if (!isValidTxForPool(tx, transactionPool)) {
         throw Error('Trying to add invalid tx to pool');
+    }
+    // No fees, so nothing to rank txs by for eviction: a full pool refuses until a block makes room.
+    const poolBytes = transactionPool.reduce((sum, t) => sum + getTxSize(t), 0);
+    if (poolBytes + getTxSize(tx) > MAX_POOL_BYTES) {
+        throw Error('transaction pool is full (' + poolBytes + ' bytes); try again after the next block');
     }
     console.log('adding to txPool: %s', JSON.stringify(tx));
     transactionPool.push(tx);
@@ -68,4 +77,4 @@ const isValidTxForPool = (tx: Transaction, aTtransactionPool: Transaction[]): bo
     return true;
 };
 
-export {addToTransactionPool, getTransactionPool, updateTransactionPool};
+export {addToTransactionPool, getTransactionPool, updateTransactionPool, MAX_POOL_BYTES};

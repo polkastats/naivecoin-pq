@@ -5,6 +5,7 @@ import {
 } from './blockchain.js';
 import {Transaction} from './transaction.js';
 import {getTransactionPool} from './transactionPool.js';
+import {takeWithinBudget} from './util.js';
 
 const sockets: WebSocket[] = [];
 
@@ -127,16 +128,19 @@ const initMessageHandler = (ws: WebSocket) => {
                         console.log('invalid transaction received: %s', String(message.data).slice(0, 200));
                         break;
                     }
+                    let added = false;
                     receivedTransactions.forEach((transaction: Transaction) => {
                         try {
-                            handleReceivedTransaction(transaction);
-                            // if no error is thrown, transaction was indeed added to the pool
-                            // let's broadcast transaction pool
-                            broadCastTransactionPool();
+                            handleReceivedTransaction(transaction); // throws if not added to the pool
+                            added = true;
                         } catch (e) {
                             console.log(e.message);
                         }
                     });
+                    // Once per batch: re-broadcasting the (up to 4 MiB) pool after every tx was quadratic traffic.
+                    if (added) {
+                        broadCastTransactionPool();
+                    }
                     break;
                 }
             }
@@ -148,22 +152,6 @@ const initMessageHandler = (ws: WebSocket) => {
 
 const write = (ws: WebSocket, message: Message): void => ws.send(JSON.stringify(message));
 const broadcast = (message: Message): void => sockets.forEach((socket) => write(socket, message));
-
-// The longest prefix of items whose JSON fits in maxBytes; always at least one item (each item is
-// already bounded: a block by MAX_BLOCK_BYTES, a tx by MAX_TX_BYTES).
-const takeWithinBudget = <T>(items: T[], maxBytes: number): T[] => {
-    let used = 2; // "[]"
-    let n = 0;
-    while (n < items.length) {
-        const size = Buffer.byteLength(JSON.stringify(items[n]), 'utf8') + 1; // + ","
-        if (n > 0 && used + size > maxBytes) {
-            break;
-        }
-        used += size;
-        n++;
-    }
-    return items.slice(0, n);
-};
 
 const queryChainLengthMsg = (): Message => ({'type': MessageType.QUERY_LATEST, 'data': null});
 

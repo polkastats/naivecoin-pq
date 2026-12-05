@@ -6,7 +6,7 @@ import {
     getCoinbaseTransaction, isValidAddress, processTransactions, Transaction, UnspentTxOut
 } from './transaction.js';
 import {addToTransactionPool, getTransactionPool, updateTransactionPool} from './transactionPool.js';
-import {hexToBinary} from './util.js';
+import {hexToBinary, takeWithinBudget} from './util.js';
 import {createTransaction, findUnspentTxOuts, getBalance, getSeedFromWallet, getAddressFromWallet} from './wallet.js';
 
 class Block {
@@ -114,9 +114,15 @@ const getMyUnspentTransactionOutputs = () => {
     return findUnspentTxOuts(getAddressFromWallet(), getUnspentTxOuts());
 };
 
+// Generous upper bound for the JSON around "data" in a block (index, hashes, timestamp, difficulty, nonce).
+const BLOCK_HEADER_BYTES: number = 1024;
+
+// Coinbase first, then pool txs in arrival order while the block fits MAX_BLOCK_BYTES; the rest wait for
+// the next block. (Taking the whole pool made every block invalid once the pool outgrew one block.)
 const generateNextBlock = () => {
     const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
-    const blockData: Transaction[] = [coinbaseTx].concat(getTransactionPool());
+    const blockData: Transaction[] =
+        takeWithinBudget([coinbaseTx, ...getTransactionPool()], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES);
     return generateRawNextBlock(blockData);
 };
 

@@ -7,6 +7,7 @@ import {
     UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
+import { takeWithinBudget } from '../src/util.js';
 import { createTransaction } from '../src/wallet.js';
 
 const seedA = newSeed(), addrA = getAddressFromSeed(seedA), addrB = getAddressFromSeed(newSeed());
@@ -57,4 +58,15 @@ test('the pool refuses input-less txs', () => {
     const empty = { txIns: [], txOuts: [] } as unknown as Transaction;
     empty.id = getTransactionId(empty);
     assert.throws(() => addToTransactionPool(empty, utxos));
+});
+
+test('takeWithinBudget takes the longest prefix that fits, and never nothing', () => {
+    const items = Array.from({ length: 10 }, (_, i) => ({ id: i, pad: 'x'.repeat(100) })); // equal JSON sizes
+    const each = JSON.stringify(items[0]).length + 1; // + ","
+    const taken = takeWithinBudget(items, 2 + 3 * each);
+    assert.deepEqual(taken, items.slice(0, 3));
+    assert.ok(JSON.stringify(taken).length <= 2 + 3 * each);
+    assert.deepEqual(takeWithinBudget(items, 2 + 3 * each - 1), items.slice(0, 2));
+    assert.deepEqual(takeWithinBudget(items, 1), items.slice(0, 1)); // a block always gets its coinbase
+    assert.deepEqual(takeWithinBudget([], 100), []);
 });

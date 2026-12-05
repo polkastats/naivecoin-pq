@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
+import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } from '../../src/transaction.js';
 
 export interface TestNode {
     name: string; http: number; p2p: number; seed: string; address: string; seedFile: string;
@@ -16,6 +17,21 @@ export const makeNode = (name: string, http: number, p2p: number, dir: string): 
     writeFileSync(seedFile, seed);
     return { name, http, p2p, seed, address: addressFromSeed(seed), seedFile, log: '' };
 };
+
+// One input (owned by `seed`), the given outputs, hybrid-signed.
+export const txFrom = (seed: string, utxo: UnspentTxOut, outs: TxOut[]): Transaction => {
+    const txIn = new TxIn();
+    txIn.txOutId = utxo.txOutId;
+    txIn.txOutIndex = utxo.txOutIndex;
+    const tx = new Transaction();
+    tx.txIns = [txIn];
+    tx.txOuts = outs;
+    tx.id = getTransactionId(tx);
+    txIn.witness = signTxIn(tx, 0, seed, [utxo]);
+    return tx;
+};
+
+export const bytes = (x: unknown) => Buffer.byteLength(JSON.stringify(x), 'utf8');
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

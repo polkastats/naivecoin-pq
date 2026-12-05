@@ -6,10 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_BLOCK_BYTES } from '../../src/blockchain.js';
-import {
-    getCoinbaseTransaction, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut,
-} from '../../src/transaction.js';
-import { get, makeNode, post, startNode, waitFor } from './helpers.js';
+import { getCoinbaseTransaction, Transaction, TxOut, UnspentTxOut } from '../../src/transaction.js';
+import { bytes, get, makeNode, post, startNode, txFrom as signedTx, waitFor } from './helpers.js';
 
 const MAX_P2P_MESSAGE_BYTES = 16 * 1024 * 1024;
 const TARGET_CHAIN_BYTES = MAX_P2P_MESSAGE_BYTES + 1024 * 1024; // comfortably above the message limit
@@ -24,20 +22,7 @@ after(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 
-const bytes = (x: unknown) => Buffer.byteLength(JSON.stringify(x), 'utf8');
-
-// One input owned by A, outputs as given; signed with A's seed.
-const txFrom = (utxo: UnspentTxOut, outs: TxOut[]): Transaction => {
-    const txIn = new TxIn();
-    txIn.txOutId = utxo.txOutId;
-    txIn.txOutIndex = utxo.txOutIndex;
-    const tx = new Transaction();
-    tx.txIns = [txIn];
-    tx.txOuts = outs;
-    tx.id = getTransactionId(tx);
-    txIn.witness = signTxIn(tx, 0, A.seed, [utxo]);
-    return tx;
-};
+const txFrom = (utxo: UnspentTxOut, outs: TxOut[]): Transaction => signedTx(A.seed, utxo, outs);
 
 let height = 0;
 let chainBytes = 0;
