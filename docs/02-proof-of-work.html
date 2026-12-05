@@ -66,21 +66,43 @@ hash starts with one <code>0</code> hex digit; difficulty 8 means <code>00</code
 </p>
 
 <h2>Mining</h2>
-<p>Mining is a loop: try nonce 0, 1, 2, … until the hash meets the difficulty.</p>
-<pre><code>const findBlock = (index: number, previousHash: string, timestamp: number, data: Transaction[], difficulty: number): Block =&gt; {
-    let nonce = 0;
+<p>
+Mining is a loop: try nonce 0, 1, 2, … until the hash meets the difficulty. Upstream's loop was a plain
+<code>while (true)</code>, and JavaScript runs one thing at a time, so a mining node answered neither its peers nor HTTP
+until it found a block. That's invisible at difficulty 4 and fatal on a shared network, where difficulty rises with
+the number of miners. So Naivecoin-PQ mines in slices of about 20&nbsp;ms and yields to the event loop between them:
+</p>
+<pre><code>const findBlock = async (index: number, previousHash: string, data: Transaction[], difficulty: number,
+                         shouldStop: () =&gt; boolean = () =&gt; false): Promise&lt;Block | null&gt; =&gt; {
     const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
+    let nonce = 0;
     while (true) {
-        const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
-        if (hashMatchesDifficulty(hash, difficulty)) {
-            return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
+        if (shouldStop()) {
+            return null;                              // a peer's block arrived: this attempt is stale
         }
-        nonce++;
+        const timestamp: number = getCurrentTimestamp();
+        const sliceEnd = Date.now() + MINING_SLICE_MS;
+        do {
+            for (let i = 0; i &lt; 256; i++, nonce++) {
+                const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
+                if (hashMatchesDifficulty(hash, difficulty)) {
+                    return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
+                }
+            }
+        } while (Date.now() &lt; sliceEnd);
+        await new Promise((resolve) =&gt; setImmediate(resolve));   // let peers and HTTP in
     }
 };</code></pre>
 <p>
+Between slices the node handles whatever arrived. If that was a block extending its tip, <code>shouldStop</code> returns
+true and the attempt is abandoned: finishing it would only produce a block that loses. Each slice also refreshes the
+timestamp, as Bitcoin miners do.
+</p>
+<p>
 The node exposes this as <code>POST /mineBlock</code>: it takes a coinbase paying the node's own address, adds
 as many waiting transactions as fit in a block, oldest first (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>), mines the block, appends it and announces it to its peers.
+With <code>MINE=1</code> the node does that continuously: each attempt starts on the current tip with the current
+pool, and when a peer's block ends an attempt early, the next one starts on the new tip.
 </p>
 
 <h2>Adjusting the difficulty</h2>

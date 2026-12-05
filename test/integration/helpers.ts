@@ -9,6 +9,7 @@ import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } fr
 export interface TestNode {
     name: string; http: number; p2p: number; seed: string; address: string; seedFile: string; dataDir: string;
     proc?: ChildProcess; log: string;
+    env?: Record<string, string>; // extra environment, e.g. { MINE: '1' }
 }
 
 // The test owns each node's seed, so it can sign transactions as that node.
@@ -80,7 +81,7 @@ export const alive = async (n: TestNode) => Array.isArray(await get(n, '/blocks'
 
 export const startNode = async (n: TestNode) => {
     n.proc = spawn(process.execPath, ['dist/main.js'], {
-        env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: n.seedFile, DATA_DIR: n.dataDir },
+        env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: n.seedFile, DATA_DIR: n.dataDir, ...n.env },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     n.proc.stdout.on('data', (d) => { n.log += d; });

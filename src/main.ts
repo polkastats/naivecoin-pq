@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {
     Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance, getColdBalance,
     getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, loadStoredChain,
-    MAX_BLOCK_BYTES, sendTransaction
+    MAX_BLOCK_BYTES, sendTransaction, startMining
 } from './blockchain.js';
 import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {isValidAddress, UnspentTxOut} from './transaction.js';
@@ -71,26 +71,24 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         res.send(getMyUnspentTransactionOutputs());
     });
 
+    // Mining is asynchronous now. Express 4 doesn't catch rejected promises, and an unhandled rejection would stop
+    // the process, so every outcome is answered here.
+    const sendMined = (res, mining: Promise<Block | null>) => mining.then(
+        (newBlock) => (newBlock === null
+            ? res.status(400).send('could not generate block (the tip changed while mining, or the block was invalid)')
+            : res.send(newBlock)),
+        (e) => res.status(500).send('mining failed: ' + e.message));
+
     app.post('/mineRawBlock', (req, res) => {
         if (!Array.isArray(req.body?.data)) {
             res.status(400).send('data must be an array of transactions');
             return;
         }
-        const newBlock: Block = generateRawNextBlock(req.body.data);
-        if (newBlock === null) {
-            res.status(400).send('could not generate block');
-        } else {
-            res.send(newBlock);
-        }
+        sendMined(res, generateRawNextBlock(req.body.data));
     });
 
     app.post('/mineBlock', (req, res) => {
-        const newBlock: Block = generateNextBlock();
-        if (newBlock === null) {
-            res.status(400).send('could not generate block');
-        } else {
-            res.send(newBlock);
-        }
+        sendMined(res, generateNextBlock());
     });
 
     app.get('/balance', (req, res) => {
@@ -101,11 +99,11 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         res.send({'address': getAddressFromWallet(), 'coldAddress': getColdAddressFromWallet()});
     });
 
-    app.post('/mineTransaction', (req, res) => {
+    app.post('/mineTransaction', async (req, res) => {
         const address = req.body.address;
         const amount = req.body.amount;
         try {
-            const resp = generatenextBlockWithTransaction(address, amount);
+            const resp = await generatenextBlockWithTransaction(address, amount);
             res.send(resp);
         } catch (e) {
             console.log(e.message);
@@ -188,3 +186,6 @@ loadStoredChain();
 initHttpServer(httpPort, httpHost);
 initP2PServer(p2pPort);
 initWallet();
+if (process.env.MINE === '1') {
+    startMining();
+}

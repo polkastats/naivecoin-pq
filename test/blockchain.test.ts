@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
-import { Block, calculateHash, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock } from '../src/blockchain.js';
+import {
+    Block, calculateHash, findBlock, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock,
+} from '../src/blockchain.js';
 import { getAddressFromSeed, getCoinbaseTransaction, isValidAddress, processTransactions, Transaction } from '../src/transaction.js';
 import { hexToBinary } from '../src/util.js';
 
@@ -95,4 +97,23 @@ test('every block must use the required difficulty, not a self-chosen one', () =
     assert.notEqual(isValidChain(buildChain(11, (i) => (i === 11 ? 1 : 0))), null);
     assert.equal(isValidChain(buildChain(11, () => 0)), null, 'under-claimed difficulty (free coinbase rewards)');
     assert.equal(isValidChain(buildChain(2, (i) => (i === 2 ? 3 : 0))), null, 'claimed difficulty differs from required');
+});
+
+test('findBlock finds a block that passes validation', async () => {
+    const block = await findBlock(1, genesis.hash, [getCoinbaseTransaction(addr, 1)], 6);
+    assert.ok(block);
+    assert.equal(isValidNewBlock(block, genesis), true);
+});
+
+test('mining yields to the event loop and gives up when the attempt goes stale', { timeout: 5000 }, async () => {
+    let ticks = 0;
+    const timer = setInterval(() => { ticks++; }, 5);
+    let stale = false;
+    setTimeout(() => { stale = true; }, 150);
+    const t0 = Date.now();
+    const block = await findBlock(1, genesis.hash, [getCoinbaseTransaction(addr, 1)], 64, () => stale); // never found
+    clearInterval(timer);
+    assert.equal(block, null);
+    assert.ok(Date.now() - t0 < 1000, 'stopped soon after the attempt went stale');
+    assert.ok(ticks >= 3, `timers kept firing between 20 ms mining slices (${ticks}; a blocking loop gives 0)`);
 });

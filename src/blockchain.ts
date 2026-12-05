@@ -98,19 +98,38 @@ const getAdjustedDifficulty = (latestBlock: Block, aBlockchain: Block[]) => {
 
 const getCurrentTimestamp = (): number => Math.round(new Date().getTime() / 1000);
 
-const generateRawNextBlock = (blockData: Transaction[]) => {
+// Mine a block with these transactions on the current tip. Null if the attempt went stale (a peer's block arrived
+// first) or the block turned out invalid.
+const generateRawNextBlock = async (blockData: Transaction[]): Promise<Block | null> => {
     const previousBlock: Block = getLatestBlock();
     const difficulty: number = getDifficulty(getBlockchain());
-    const nextIndex: number = previousBlock.index + 1;
-    const nextTimestamp: number = getCurrentTimestamp();
-    const newBlock: Block = findBlock(nextIndex, previousBlock.hash, nextTimestamp, blockData, difficulty);
+    const newBlock = await findBlock(previousBlock.index + 1, previousBlock.hash, blockData, difficulty,
+        () => getLatestBlock().hash !== previousBlock.hash);
+    if (newBlock === null) {
+        console.log('tip changed while mining block %d: attempt abandoned', previousBlock.index + 1);
+        return null;
+    }
     if (addBlockToChain(newBlock)) {
         broadcastLatest();
         return newBlock;
-    } else {
-        return null;
     }
+    return null;
+};
 
+// MINE=1: mine continuously. Each attempt takes the current tip and pool; when a peer's block ends an attempt early,
+// the next one simply starts on the new tip.
+const startMining = async (): Promise<void> => {
+    console.log('mining continuously');
+    while (true) {
+        try {
+            if (await generateNextBlock() === null) {
+                await new Promise((resolve) => setTimeout(resolve, 200)); // don't spin on a block that keeps failing
+            }
+        } catch (e) {
+            console.log('mining error: %s', e.message);
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+    }
 };
 
 // gets the unspent transaction outputs owned by the wallet
@@ -124,14 +143,14 @@ const BLOCK_HEADER_BYTES: number = 1024;
 
 // Coinbase first, then pool txs in arrival order while the block fits MAX_BLOCK_BYTES; the rest wait for
 // the next block. (Taking the whole pool made every block invalid once the pool outgrew one block.)
-const generateNextBlock = () => {
+const generateNextBlock = (): Promise<Block | null> => {
     const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
     const blockData: Transaction[] =
         takeWithinBudget([coinbaseTx, ...getTransactionPool()], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES);
     return generateRawNextBlock(blockData);
 };
 
-const generatenextBlockWithTransaction = (receiverAddress: string, amount: number) => {
+const generatenextBlockWithTransaction = (receiverAddress: string, amount: number): Promise<Block | null> => {
     if (!isValidAddress(receiverAddress)) {
         throw Error('invalid address');
     }
@@ -144,15 +163,30 @@ const generatenextBlockWithTransaction = (receiverAddress: string, amount: numbe
     return generateRawNextBlock(blockData);
 };
 
-const findBlock = (index: number, previousHash: string, timestamp: number, data: Transaction[], difficulty: number): Block => {
-    let nonce = 0;
+// Search in slices of ~20 ms, yielding to the event loop between them, so the node keeps answering peers and HTTP
+// while it mines. Before each slice the timestamp is refreshed and shouldStop() is asked whether the attempt is
+// stale; if so, give up and return null. (A synchronous loop froze the node until it found a block.)
+const MINING_SLICE_MS = 20;
+
+const findBlock = async (index: number, previousHash: string, data: Transaction[], difficulty: number,
+                         shouldStop: () => boolean = () => false): Promise<Block | null> => {
     const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
+    let nonce = 0;
     while (true) {
-        const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
-        if (hashMatchesDifficulty(hash, difficulty)) {
-            return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
+        if (shouldStop()) {
+            return null;
         }
-        nonce++;
+        const timestamp: number = getCurrentTimestamp();
+        const sliceEnd = Date.now() + MINING_SLICE_MS;
+        do {
+            for (let i = 0; i < 256; i++, nonce++) {
+                const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
+                if (hashMatchesDifficulty(hash, difficulty)) {
+                    return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
+                }
+            }
+        } while (Date.now() < sliceEnd);
+        await new Promise((resolve) => setImmediate(resolve));
     }
 };
 
@@ -377,6 +411,6 @@ export {
     Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
-    getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
+    getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };
