@@ -12,27 +12,27 @@ import {getTransactionPool} from './transactionPool.js';
 import {getAddressFromWallet, getColdAddressFromWallet, initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
-// The API is unauthenticated and can spend this node's coins, so by default only this machine may call it.
+// The admin API is unauthenticated and can spend this node's coins, so by default only this machine may call it.
 // Set HTTP_HOST=0.0.0.0 to listen on every interface (only behind authentication or a proxy).
 const httpHost: string = process.env.HTTP_HOST || '127.0.0.1';
+// The optional public API: read-only routes, transaction submission and the browser wallet, nothing that spends,
+// mines or reconfigures the node. Off unless PUBLIC_HTTP_PORT is set; listens on every interface by default.
+const publicHttpPort: number = parseInt(process.env.PUBLIC_HTTP_PORT) || 0;
+const publicHttpHost: string = process.env.PUBLIC_HTTP_HOST || '0.0.0.0';
 const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
 
-const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
-    const app = express();
-    app.use(express.json({limit: MAX_BLOCK_BYTES})); // /mineRawBlock carries a whole block
+// Routes safe for anyone: they read public chain data, or accept a transaction signed elsewhere.
+const publicRoutes = (): express.Router => {
+    const router = express.Router();
 
     // The browser wallet (wallet/) and what it imports: this node's own compiled crypto.ts and the noble libraries.
     // Same origin as the API, so the API needs no CORS, and no other website can use it through a visitor's browser.
     const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
-    app.get('/wallet/crypto.js', (req, res) => res.sendFile(here('./crypto.js')));
-    app.use('/wallet', express.static(here('../wallet')));
-    app.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
+    router.get('/wallet/crypto.js', (req, res) => res.sendFile(here('./crypto.js')));
+    router.use('/wallet', express.static(here('../wallet')));
+    router.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
 
-    app.get('/blocks', (req, res) => {
-        res.send(getBlockchain());
-    });
-
-    app.get('/block/:hash', (req, res) => {
+    router.get('/block/:hash', (req, res) => {
         const block = _.find(getBlockchain(), {'hash' : req.params.hash});
         if (block === undefined) {
             res.status(404).send('block not found');
@@ -41,7 +41,7 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         res.send(block);
     });
 
-    app.get('/transaction/:id', (req, res) => {
+    router.get('/transaction/:id', (req, res) => {
         const tx = _(getBlockchain())
             .map((blocks) => blocks.data)
             .flatten()
@@ -53,7 +53,7 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         res.send(tx);
     });
 
-    app.get('/address/:address', (req, res) => {
+    router.get('/address/:address', (req, res) => {
         if (!isValidAddress(req.params.address)) {
             res.status(400).send('invalid address');
             return;
@@ -63,23 +63,49 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         res.send({'unspentTxOuts': unspentTxOuts});
     });
 
-    app.get('/unspentTransactionOutputs', (req, res) => {
+    router.get('/transactionPool', (req, res) => {
+        res.send(getTransactionPool());
+    });
+
+    // A transaction built and signed elsewhere, such as in the browser wallet: validate, add to the pool, gossip.
+    router.post('/transaction', (req, res) => {
+        try {
+            handleReceivedTransaction(req.body);
+            broadCastTransactionPool();
+            res.send({'id': req.body.id});
+        } catch (e) {
+            res.status(400).send(e.message);
+        }
+    });
+
+    return router;
+};
+
+// Routes for the node's operator only: the whole chain and UTXO set, this node's wallet, mining, peers, stopping.
+const adminRoutes = (): express.Router => {
+    const router = express.Router();
+
+    router.get('/blocks', (req, res) => {
+        res.send(getBlockchain());
+    });
+
+    router.get('/unspentTransactionOutputs', (req, res) => {
         res.send(getUnspentTxOuts());
     });
 
-    app.get('/myUnspentTransactionOutputs', (req, res) => {
+    router.get('/myUnspentTransactionOutputs', (req, res) => {
         res.send(getMyUnspentTransactionOutputs());
     });
 
-    // Mining is asynchronous now. Express 4 doesn't catch rejected promises, and an unhandled rejection would stop
-    // the process, so every outcome is answered here.
+    // Mining is asynchronous. Express 4 doesn't catch rejected promises, and an unhandled rejection would stop the
+    // process, so every outcome is answered here.
     const sendMined = (res, mining: Promise<Block | null>) => mining.then(
         (newBlock) => (newBlock === null
             ? res.status(400).send('could not generate block (the tip changed while mining, or the block was invalid)')
             : res.send(newBlock)),
         (e) => res.status(500).send('mining failed: ' + e.message));
 
-    app.post('/mineRawBlock', (req, res) => {
+    router.post('/mineRawBlock', (req, res) => {
         if (!Array.isArray(req.body?.data)) {
             res.status(400).send('data must be an array of transactions');
             return;
@@ -87,19 +113,19 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         sendMined(res, generateRawNextBlock(req.body.data));
     });
 
-    app.post('/mineBlock', (req, res) => {
+    router.post('/mineBlock', (req, res) => {
         sendMined(res, generateNextBlock());
     });
 
-    app.get('/balance', (req, res) => {
+    router.get('/balance', (req, res) => {
         res.send({'balance': getAccountBalance(), 'coldBalance': getColdBalance()});
     });
 
-    app.get('/address', (req, res) => {
+    router.get('/address', (req, res) => {
         res.send({'address': getAddressFromWallet(), 'coldAddress': getColdAddressFromWallet()});
     });
 
-    app.post('/mineTransaction', async (req, res) => {
+    router.post('/mineTransaction', async (req, res) => {
         const address = req.body.address;
         const amount = req.body.amount;
         try {
@@ -111,7 +137,7 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         }
     });
 
-    app.post('/sendTransaction', (req, res) => {
+    router.post('/sendTransaction', (req, res) => {
         try {
             const address = req.body.address;
             const amount = req.body.amount;
@@ -131,25 +157,11 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         }
     });
 
-    // A transaction built and signed elsewhere, such as in the browser wallet: validate, add to the pool, gossip.
-    app.post('/transaction', (req, res) => {
-        try {
-            handleReceivedTransaction(req.body);
-            broadCastTransactionPool();
-            res.send({'id': req.body.id});
-        } catch (e) {
-            res.status(400).send(e.message);
-        }
-    });
-
-    app.get('/transactionPool', (req, res) => {
-        res.send(getTransactionPool());
-    });
-
-    app.get('/peers', (req, res) => {
+    router.get('/peers', (req, res) => {
         res.send(getSockets().map((s: any) => s._socket.remoteAddress + ':' + s._socket.remotePort));
     });
-    app.post('/addPeer', (req, res) => {
+
+    router.post('/addPeer', (req, res) => {
         const peer = req.body?.peer;
         if (typeof peer !== 'string' || !/^wss?:\/\//.test(peer)) {
             res.status(400).send('peer must be a ws:// or wss:// URL');
@@ -164,11 +176,22 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         res.send();
     });
 
-    app.post('/stop', (req, res) => {
+    router.post('/stop', (req, res) => {
         res.send({'msg' : 'stopping server'});
         process.exit();
     });
 
+    return router;
+};
+
+// One HTTP server: a JSON body limit, its routers, then plain-text 404s and errors.
+const startHttpServer = (name: string, port: number, host: string, bodyLimit: number, routers: express.Router[]) => {
+    const app = express();
+    app.use(express.json({limit: bodyLimit}));
+    routers.forEach((router) => app.use(router));
+    app.use((req, res) => {
+        res.status(404).send('not found');
+    });
     // Last, so it also catches errors thrown by the routes: the error's own status (400 malformed JSON, 413 body
     // too large) or 500, with a plain message instead of Express's HTML page and stack trace.
     app.use((err, req, res, next) => {
@@ -176,14 +199,18 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         console.log('HTTP %d: %s', status, err.message);
         res.status(status).send(status < 500 ? err.message : 'internal error');
     });
-
-    app.listen(myHttpPort, myHttpHost, () => {
-        console.log('Listening http on: ' + myHttpHost + ':' + myHttpPort);
+    app.listen(port, host, () => {
+        console.log('Listening http (%s) on: %s:%d', name, host, port);
     });
 };
 
 loadStoredChain();
-initHttpServer(httpPort, httpHost);
+const publicRouter = publicRoutes();
+// /mineRawBlock carries a whole block; a public request carries at most one transaction (MAX_TX_BYTES = 64 KiB).
+startHttpServer('admin', httpPort, httpHost, MAX_BLOCK_BYTES, [publicRouter, adminRoutes()]);
+if (publicHttpPort) {
+    startHttpServer('public', publicHttpPort, publicHttpHost, 128 * 1024, [publicRouter]);
+}
 initP2PServer(p2pPort);
 initWallet();
 if (process.env.MINE === '1') {
