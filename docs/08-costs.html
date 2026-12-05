@@ -280,6 +280,7 @@ payments; at 5.9&nbsp;ms per ECDSA verification that's about 9.4 seconds of vali
 <tr><td><code>MAX_TX_BYTES</code></td><td>64&nbsp;KiB</td><td>Six inputs fit (65,472&nbsp;B). Normal payments work; many small UTXOs must be consolidated first. Enforced in validation, so it binds blocks too.</td></tr>
 <tr><td><code>MAX_BLOCK_BYTES</code></td><td>1&nbsp;MiB</td><td>94 typical payments, ~1.1&nbsp;s to validate: safely under the 10&nbsp;s interval.</td></tr>
 <tr><td><code>MAX_BATCH_BYTES</code></td><td>4&nbsp;MiB</td><td>One sync batch or pool response: bigger than a block, well under the message cap with room for JSON escaping.</td></tr>
+<tr><td><code>MAX_POOL_BYTES</code></td><td>4&nbsp;MiB</td><td>About 4 blocks of waiting payments. Equal to a batch, so the whole pool fits in one gossip message.</td></tr>
 <tr><td><code>MAX_P2P_MESSAGE_BYTES</code></td><td>16&nbsp;MiB</td><td>Hard cap on any incoming WebSocket message.</td></tr>
 </tbody>
 </table>

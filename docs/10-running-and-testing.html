@@ -100,7 +100,7 @@ curl http://localhost:3003/address/$B                              # node 3 agre
 <tr><td>GET</td><td><code>/unspentTransactionOutputs</code></td><td>The whole UTXO set</td></tr>
 <tr><td>GET</td><td><code>/myUnspentTransactionOutputs</code></td><td>This node's UTXOs</td></tr>
 <tr><td>GET</td><td><code>/transactionPool</code></td><td>Transactions waiting to be mined</td></tr>
-<tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block with the coinbase and the whole pool</td></tr>
+<tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block: the coinbase plus as much of the pool as fits, oldest first</td></tr>
 <tr><td>POST</td><td><code>/sendTransaction</code></td><td><code>{"address", "amount"}</code>: sign, add to the pool, gossip</td></tr>
 <tr><td>POST</td><td><code>/mineTransaction</code></td><td><code>{"address", "amount"}</code>: sign and mine immediately</td></tr>
 <tr><td>POST</td><td><code>/mineRawBlock</code></td><td><code>{"data": [transactions]}</code>: mine exactly these (testing)</td></tr>
@@ -143,7 +143,7 @@ before exposing it anywhere.
 <tr><td><code>test/crypto.test.ts</code></td><td>Hybrid signatures: each half invalid alone, wrong keys, replay across transactions, every malformed field, determinism</td></tr>
 <tr><td><code>test/transaction.test.ts</code></td><td>Transaction validation, coinbase, ids pinned to the old library, negative, zero and fractional amounts, input-less transactions, duplicate inputs</td></tr>
 <tr><td><code>test/blockchain.test.ts</code></td><td>Proof of work enforcement, required difficulty, difficulty adjustment, block hash commitment, genesis hash</td></tr>
-<tr><td><code>test/limits.test.ts</code></td><td>Six vs seven inputs, oversized blocks, malformed blocks</td></tr>
+<tr><td><code>test/limits.test.ts</code></td><td>Six vs seven inputs, oversized blocks, malformed blocks, filling a byte budget</td></tr>
 </tbody>
 </table>
 </div>
@@ -163,6 +163,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, serves a forged block: sync aborted, chain untouched</td></tr>
+<tr><td>A pool bigger than a block</td><td>400 payments (4.3&nbsp;MB) sent over P2P: the pool stops at 4&nbsp;MiB and is broadcast once per batch, mining drains it in blocks of at most 1&nbsp;MiB, refused payments are accepted later</td></tr>
 <tr><td>Large-chain sync</td><td>A fresh node syncs an 18&nbsp;MB, 53-block chain in batches</td></tr>
 </tbody>
 </table>

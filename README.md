@@ -28,7 +28,8 @@ npm install
 npm start                      # HTTP on 3001, P2P on 6001
 npm test                       # unit tests
 npm run test:integration       # local nodes: mine, send, sync, reject tampered/oversized input,
-                               # and sync a >16 MiB chain in batches (slow: ~1-2 min)
+                               # mine a >4 MiB pool across blocks, and sync a >16 MiB chain
+                               # in batches (slow: ~1-2 min)
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
 
@@ -98,6 +99,7 @@ curl http://localhost:3001/peers
 | Max block size (JSON) | 1 MiB | `MAX_BLOCK_BYTES`, `src/blockchain.ts` |
 | Max P2P message | 16 MiB | `MAX_P2P_MESSAGE_BYTES`, `src/p2p.ts` |
 | Max blocks / pool txs per P2P response | 4 MiB of JSON | `MAX_BATCH_BYTES`, `src/p2p.ts` |
+| Max pool size | 4 MiB of JSON (~4 blocks) | `MAX_POOL_BYTES`, `src/transactionPool.ts` |
 
 Chains of any size sync in batches (`QUERY_BLOCKS` / `RESPONSE_BLOCKS`): see
 [P2P chain sync](docs/results.md#p2p-chain-sync-paginated).
