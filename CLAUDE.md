@@ -17,7 +17,10 @@ production hardening, or performance tuning.
 
 ---
 
-## 2. The codebase as it is today (verified)
+## 2. The upstream codebase we started from (verified)
+
+This describes upstream naivecoin before this project. Phases 0–6 are done: for the current state, see the
+README, `docs/results.md` and the tutorial in `docs/`.
 
 TypeScript, about 1,200 lines in `src/`:
 
@@ -56,7 +59,7 @@ Key facts:
 | SHA-256 (tx id, PoW) | Grover leaves about 128-bit security, which is fine | Fine | Keep |
 | PoW | Grover speedup is theoretical | 51% attacks (out of scope) | Keep |
 | P2P | Public data, encryption not needed | **DoS from oversized messages** (much bigger txs now) | Size limits, safe JSON parsing |
-| Amounts as JS floats | — | Precision bugs | Stretch goal: integer units |
+| Amounts as JS floats | — | Precision bugs | **Done** (#5): positive safe integers in the smallest unit |
 
 ---
 
@@ -219,8 +222,8 @@ Integration:
 1. **Address version byte** (`01` = hybrid v1) for crypto-agility.
 2. **SLH-DSA** (`@noble/post-quantum/slh-dsa.js`) as an alternative scheme for "cold" addresses:
    security rests on hash functions only, signatures roughly 8–17 KB.
-3. **Integer amounts** instead of JS floats.
-4. Tighter timestamp validation; authentication on the HTTP API.
+3. ~~**Integer amounts** instead of JS floats.~~ Done (#5).
+4. Tighter timestamp validation; authentication on the HTTP API (it already listens on `127.0.0.1` only, #11).
 5. A small browser wallet (the noble libraries run in the browser).
 
 ---
