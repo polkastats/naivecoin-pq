@@ -97,9 +97,10 @@ docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 \
 docker exec naivecoin node -e "fetch('http://127.0.0.1:3001/balance').then(r => r.text()).then(console.log)"
 ```
 
-Then open `http://<host>:8080/wallet/` and `http://<host>:8080/explorer/`. `docker compose up --build` starts a local
-three-node testnet (`docker-compose.yml`): node1 bootstraps, mines and runs a faucet; their public APIs are on
-`localhost:8081`–`8083`.
+Then open `http://<host>:8080/wallet/` and `http://<host>:8080/explorer/` (a bare `http://<host>:8080/` leads to the
+explorer). `docker compose up --build` starts a local three-node testnet (`docker-compose.yml`): node1 bootstraps,
+mines and runs a faucet. Open `http://localhost:8081/wallet/` and `http://localhost:8081/explorer/` (8082 and 8083 for
+the other two nodes).
 
 **Consensus changes** (new rules, a new genesis) are coordinated, not negotiated: the change bumps the handshake's
 protocol version or the genesis block, it is announced (an issue in this repository), and every operator updates and

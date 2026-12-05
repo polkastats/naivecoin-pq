@@ -141,8 +141,10 @@ The table above is the <strong>admin</strong> API: every route, on <code>127.0.0
 (<code>PUBLIC_HTTP_HOST</code>). It has only the routes marked "Public": blocks a page at a time, single blocks and
 transactions, an address's coins, the pool, transaction submission, the faucet, the browser wallet and the explorer. Nothing on it spends the node's coins, mines, lists
 the whole chain or UTXO set, adds peers or stops the node. Those answer 404 there. It accepts bodies of at most
-128&nbsp;KiB, room for one transaction, and each client IP gets 60 requests at once, refilled at 2 per second
-(loopback clients are exempt); beyond that it answers 429. A testnet node can serve its wallet to everyone while its operator keeps the
+128&nbsp;KiB, room for one transaction, and each client IP gets 60 API requests at once, refilled at 2 per second;
+beyond that it answers 429. The wallet's and explorer's files don't count (one wallet page alone is over 20 module
+files), and loopback clients are exempt. Behind Docker Desktop's port mapping every visitor arrives from the same
+gateway address and shares one budget. A testnet node can serve its wallet to everyone while its operator keeps the
 admin API to themselves.
 </p>
 <pre><code data-lang="bash">PUBLIC_HTTP_PORT=8080 npm start     # http://&lt;host&gt;:8080/wallet/ for everyone, admin API still on 127.0.0.1:3001</code></pre>
@@ -240,8 +242,9 @@ docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 \
 docker exec naivecoin node -e "fetch('http://127.0.0.1:3001/balance').then(r =&gt; r.text()).then(console.log)"</code></pre>
 <p>
 <code>docker compose up --build</code> starts a local three-node testnet from <code>docker-compose.yml</code>. node1
-bootstraps the others, mines and runs a faucet; node2 and node3 know only node1 and find each other through it. Their
-public APIs are on <code>localhost:8081</code> to <code>8083</code>. CI builds the image on every pull request, checks that a
+bootstraps the others, mines and runs a faucet; node2 and node3 know only node1 and find each other through it. Open
+<code>http://localhost:8081/wallet/</code> and <code>http://localhost:8081/explorer/</code>, or ports 8082 and 8083 for the
+other nodes. A bare <code>http://localhost:8081/</code> leads to the explorer. CI builds the image on every pull request, checks that a
 container serves its public API and nothing more, and runs the compose network until both followers see two peers and
 the mined blocks.
 </p>
@@ -306,7 +309,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
-<tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer and a peer serving forged blocks: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick requests (all through the LAN address)</td></tr>
+<tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer and a peer serving forged blocks: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick API requests but never for the wallet's and explorer's files (all through the LAN address)</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
 <tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 128&nbsp;KiB refused; public on every interface, admin on loopback</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
