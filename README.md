@@ -36,7 +36,8 @@ npm run check:docs             # tutorial: every internal link and anchor resolv
 ```
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all four on Node 22 and 24 for every pull request
-and every push to `master`.
+and every push to `master`. `master` is protected: a pull request merges only when both CI jobs pass and it is up
+to date with `master`, and nobody (admins included) can push to `master` directly.
 
 Environment: `HTTP_PORT`, `HTTP_HOST` (default `127.0.0.1`: the API is unauthenticated, so only this machine
 may call it), `P2P_PORT`, `SEED_FILE`. A second local node:
