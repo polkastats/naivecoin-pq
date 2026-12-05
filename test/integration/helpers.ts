@@ -39,11 +39,17 @@ const url = (n: TestNode, path: string) => `http://localhost:${n.http}${path}`;
 
 export const get = async (n: TestNode, path: string) => (await fetch(url(n, path))).json();
 
+export const getRaw = async (n: TestNode, path: string) => {
+    const res = await fetch(url(n, path));
+    return { status: res.status, body: await res.text() };
+};
+
+// A string body is sent as is (to test malformed JSON); anything else as JSON.
 // node:http with a fresh connection per request: reusing pooled keep-alive sockets for ~1 MiB
 // bodies raced the server's idle timeout and failed with ECONNRESET.
 export const post = (n: TestNode, path: string, body: unknown = {}): Promise<{ status: number, body: any }> =>
     new Promise((resolve, reject) => {
-        const payload = JSON.stringify(body);
+        const payload = typeof body === 'string' ? body : JSON.stringify(body);
         const req = request({
             host: 'localhost', port: n.http, path, method: 'POST', agent: false,
             headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },

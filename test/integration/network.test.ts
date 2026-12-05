@@ -9,7 +9,7 @@ import _ from 'lodash';
 import { signHybrid } from '../../src/crypto.js';
 import { getTransactionId, signTxIn, Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
-import { alive, get, makeNode, post, sleep, startNode, TestNode, waitFor } from './helpers.js';
+import { alive, get, getRaw, makeNode, post, sleep, startNode, TestNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-'));
 const nodes: TestNode[] = ['A', 'B', 'C'].map((name, i) => makeNode(name, 3201 + i, 6201 + i, dir));
@@ -48,6 +48,39 @@ test('the HTTP API is reachable on loopback only; P2P on every interface', async
     const ws = new WebSocket(`ws://${lan.address}:${A.p2p}`);
     await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
     ws.close();
+});
+
+test('the HTTP API answers bad requests with the right status and a plain message', async () => {
+    const zeros = '0'.repeat(64);
+    const gets: [string, number, RegExp][] = [
+        [`/block/${zeros}`, 404, /block not found/],
+        [`/transaction/${zeros}`, 404, /transaction not found/],
+        ['/address/xyz', 400, /invalid address/],
+        [`/block/${(await get(A, '/blocks'))[0].hash}`, 200, /"index":0/],
+    ];
+    for (const [path, status, body] of gets) {
+        const res = await getRaw(A, path);
+        assert.equal(res.status, status, `GET ${path}: ${res.body.slice(0, 200)}`);
+        assert.match(res.body, body, `GET ${path}`);
+    }
+    const posts: [string, unknown, number, RegExp][] = [
+        ['/mineRawBlock', {}, 400, /data must be an array/],
+        ['/mineRawBlock', { data: 'x' }, 400, /data must be an array/],
+        ['/mineRawBlock', { data: [null] }, 400, /could not generate block/],
+        ['/addPeer', {}, 400, /peer must be a ws/],
+        ['/addPeer', { peer: 'nope' }, 400, /peer must be a ws/],
+        ['/addPeer', { peer: 'ws://' }, 400, /invalid peer/],
+        ['/sendTransaction', { address: 'xyz', amount: 1 }, 400, /^invalid address/],
+        ['/sendTransaction', '{bad json', 400, /JSON/],
+    ];
+    for (const [path, body, status, message] of posts) {
+        const res = await post(A, path, body);
+        const text = String(res.body);
+        assert.equal(res.status, status, `POST ${path} ${JSON.stringify(body)}: ${text.slice(0, 200)}`);
+        assert.match(text, message, `POST ${path} ${JSON.stringify(body)}`);
+        assert.doesNotMatch(text, /<!DOCTYPE|at .*.js:d+/, 'no HTML error page or stack trace');
+    }
+    assert.equal((await get(A, '/blocks')).length, 1, 'no block was mined by a bad request');
 });
 
 test('A mines, sends to B; after sync every node sees B\'s balance', async () => {

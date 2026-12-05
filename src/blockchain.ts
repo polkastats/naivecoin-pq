@@ -156,6 +156,9 @@ const getAccountBalance = (): number => {
 };
 
 const sendTransaction = (address: string, amount: number): Transaction => {
+    if (!isValidAddress(address)) {
+        throw Error('invalid address');
+    }
     const tx: Transaction = createTransaction(address, amount, getSeedFromWallet(), getUnspentTxOuts(), getTransactionPool());
     addToTransactionPool(tx, getUnspentTxOuts());
     broadCastTransactionPool();
