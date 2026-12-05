@@ -52,6 +52,7 @@ spending re-opens the window for the ECDSA half, but the ML-DSA half still holds
 - `@noble/post-quantum` is not constant-time and not independently audited (self-audit at 0.6.1).
 - Browser wallet: the seed sits unencrypted in local storage on the node's origin. The page is served by the node
   itself, so a malicious node operator could serve a page that steals it; use only a node you run.
-- No P2P authentication or encryption; no HTTP API authentication. The API listens on `127.0.0.1` by default
+- No P2P authentication or encryption; no HTTP API authentication. Operators who serve others use the separate
+  public API (`PUBLIC_HTTP_PORT`), which has no route that spends, mines or reconfigures the node. The API listens on `127.0.0.1` by default
   (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins.
 - Address reuse exposes the ECDSA public key from the first spend onward.

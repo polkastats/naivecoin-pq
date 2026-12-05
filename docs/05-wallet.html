@@ -265,7 +265,9 @@ one from a peer, adds it to the pool and gossips it.</li>
 const witness = fromCold ? signCold(seed, tx.id) : signHybrid(seed, tx.id);
 for (const txIn of tx.txIns) { txIn.witness = witness; }</code></pre>
 <p>
-For a cold payment that saves a second or two per extra input. The node's wallet signs every input separately; both are
+A node with a public API (<code>PUBLIC_HTTP_PORT</code>, <a href="10-running-and-testing.html#public-and-admin-apis">Chapter 10</a>)
+serves the wallet to everyone without exposing anything that spends its own coins. For a cold payment the shortcut above
+saves a second or two per extra input. The node's wallet signs every input separately; both are
 valid, because the signature covers the id, and the id is the same for every input.
 </p>
 <div class="callout note"><span class="callout-title">Still a toy: the seed sits in local storage</span>

@@ -58,6 +58,10 @@ HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 DATA_DIR=node/data2 npm
 
 ## API
 
+These are the **admin** API routes (loopback only). `PUBLIC_HTTP_PORT` (and `PUBLIC_HTTP_HOST`, default `0.0.0.0`)
+adds a **public** API for everyone: `/block/:hash`, `/transaction/:id`, `/address/:address`, `/transactionPool`,
+`POST /transaction` and the browser wallet, nothing that spends, mines or reconfigures the node.
+
 ##### Get blockchain
 ```
 curl http://localhost:3001/blocks
