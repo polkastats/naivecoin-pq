@@ -77,8 +77,15 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     // genesis, so the UTXO set must come back identical.
     const key = (u: { txOutId: string, txOutIndex: number, address: string, amount: number }) =>
         `${u.txOutId}:${u.txOutIndex}:${u.address}:${u.amount}`;
-    const before = (await get(A, '/unspentTransactionOutputs')).map(key).sort();
     assert.equal((await get(A, `/address/${payee}`)).unspentTxOuts.length, 0, 'the abandoned payment is undone');
+    // ... but not lost: it's back in the pool, and the next block confirms it on the new chain.
+    const payment = chainA[11].data[1];
+    assert.deepEqual((await get(A, '/transactionPool')).map((t: { id: string }) => t.id), [payment.id]);
+    assert.match(A.log, /returned 1 transactions from abandoned blocks to the pool/);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    assert.deepEqual((await get(A, `/address/${payee}`)).unspentTxOuts.map((u: { amount: number }) => u.amount), [7]);
+
+    const before = (await get(A, '/unspentTransactionOutputs')).map(key).sort();
     await stopNode(A);
     await startNode(A);
     assert.deepEqual((await get(A, '/unspentTransactionOutputs')).map(key).sort(), before);

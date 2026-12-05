@@ -408,11 +408,13 @@ const replaceChain = (newBlocks: Block[]) => {
         return;
     }
     console.log('switching to a heavier chain: fork point at block %d, validated %d new blocks', fork, candidate.length - fork - 1);
+    const abandoned = blockchain.slice(fork + 1);
     blockchain = candidate;
     undoData = undoData.slice(0, fork + 1).concat(result.undo);
     saveChain(blockchain);
     setUnspentTxOuts(result.utxos);
     updateTransactionPool(unspentTxOuts);
+    returnToPool(abandoned);
     broadcastLatest();
 };
 
@@ -435,6 +437,24 @@ const loadStoredChain = (): void => {
     setUnspentTxOuts(validated.utxos);
     saveChain(blockchain); // rewrite cleanly: a dropped torn line must not stay in front of the next append
     console.log('loaded %d blocks from %s', blockchain.length, blocksFile);
+};
+
+// Payments in blocks the node just abandoned would otherwise vanish: put back every one that is still valid on the new
+// chain (those the new chain already contains, or that now conflict with it, fail validation and are dropped).
+const returnToPool = (abandoned: Block[]): void => {
+    let returned = 0;
+    for (const tx of abandoned.flatMap((block) => block.data.slice(1))) { // slice(1): not the coinbase
+        try {
+            addToTransactionPool(tx, getUnspentTxOuts());
+            returned++;
+        } catch (e) {
+            // already in the new chain, spent differently there, or no longer fits the pool
+        }
+    }
+    if (returned > 0) {
+        console.log('returned %d transactions from abandoned blocks to the pool', returned);
+        broadCastTransactionPool();
+    }
 };
 
 const handleReceivedTransaction = (transaction: Transaction) => {
