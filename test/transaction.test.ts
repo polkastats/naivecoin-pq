@@ -126,3 +126,23 @@ test('outputs to an invalid address make the tx invalid', () => {
     t.id = getTransactionId(t);
     assert.equal(validateTransaction(t, utxos), false);
 });
+
+// Re-sign after editing outputs, so the amounts are the only thing wrong with the tx.
+const resigned = (txOuts: { address: string, amount: number }[]): Transaction => {
+    const t = _.cloneDeep(tx);
+    t.txOuts = txOuts;
+    t.id = getTransactionId(t);
+    t.txIns[0].witness = signTxIn(t, 0, seedA, utxos);
+    return t;
+};
+
+test('negative amounts cannot mint coins (50 in -> +1000 / -950 out)', () => {
+    assert.equal(validateTransaction(resigned([{ address: addrA, amount: 1000 }, { address: addrB, amount: -950 }]), utxos), false);
+});
+
+test('zero and non-finite amounts are rejected; a re-signed honest split is accepted', () => {
+    assert.equal(validateTransaction(resigned([{ address: addrA, amount: 50 }, { address: addrB, amount: 0 }]), utxos), false);
+    assert.equal(validateTransaction(resigned([{ address: addrB, amount: NaN }]), utxos), false);
+    assert.equal(validateTransaction(resigned([{ address: addrB, amount: Infinity }]), utxos), false);
+    assert.equal(validateTransaction(resigned([{ address: addrA, amount: 25 }, { address: addrB, amount: 25 }]), utxos), true);
+});
