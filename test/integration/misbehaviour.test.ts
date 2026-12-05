@@ -84,6 +84,12 @@ test('at most 4 inbound connections per IP', async (t) => {
 
 test('the public API limits each client; loopback clients are exempt', async (t) => {
     if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
+    // The wallet's and explorer's files are free: one wallet page is over 20 module files.
+    for (const path of ['/wallet/', '/wallet/app.js', '/wallet/crypto.js', '/vendor/@noble/post-quantum/ml-dsa.js', '/explorer/', '/explorer/app.js']) {
+        for (let i = 0; i < 20; i++) {
+            assert.equal((await fetch(`http://${lan}:3172${path}`)).status, 200, `static ${path} never rate-limited`);
+        }
+    }
     const statuses = async (host: string) => {
         const codes: number[] = [];
         for (let i = 0; i < 80; i++) { codes.push((await fetch(`http://${host}:3172/transactionPool`)).status); }

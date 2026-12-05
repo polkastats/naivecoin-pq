@@ -44,6 +44,12 @@ jobs:
           curl -fsS -o /dev/null localhost:8080/wallet/
           curl -fsS -o /dev/null localhost:8080/explorer/
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/balance)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/)" = 302
+          # Through Docker's port mapping every request comes from the gateway address, so the per-client limit
+          # applies: loading the wallet's files over and over must still never hit it (it counts API calls only).
+          for i in $(seq 1 100); do
+            test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/vendor/@noble/post-quantum/ml-dsa.js)" = 200
+          done
           docker logs node | tail -5
       - name: Three compose nodes find each other and follow the mining node
         run: |

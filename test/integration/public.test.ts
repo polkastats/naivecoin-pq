@@ -90,5 +90,8 @@ test('blocks come a page at a time, /info sums up the chain, and the explorer is
         assert.equal((await getRaw(P, `/blocks${bad}`)).status, 400, bad);
     }
     assert.equal((await getRaw(P, '/explorer/')).status, 200);
+    const root = await getRaw(P, '/');
+    assert.equal(root.status, 302, 'a bare address redirects');
+    assert.match(root.body, /\/explorer\//);
     assert.equal((await getRaw(P, '/explorer/app.js')).status, 200);
 });
