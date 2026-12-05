@@ -1,7 +1,9 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import _ from 'lodash';
-import { ADDRESS_VERSIONS, addressFromSeed, HybridWitness, signHybrid, verifyWitness } from './crypto.js';
+import {
+    ADDRESS_VERSIONS, addressFromSeed, coldAddressFromSeed, ColdWitness, HybridWitness, signCold, signHybrid, verifyWitness,
+} from './crypto.js';
 
 const COINBASE_AMOUNT: number = 50;
 
@@ -28,8 +30,9 @@ class UnspentTxOut {
 class TxIn {
     public txOutId: string;
     public txOutIndex: number;
-    // Both public keys + both signatures. Absent (null) in the coinbase input.
-    public witness: HybridWitness | null;
+    // Public key(s) + signature(s) for the spent output's address version (01: hybrid, 02: cold).
+    // Absent (null) in the coinbase input.
+    public witness: HybridWitness | ColdWitness | null;
 }
 
 class TxOut {
@@ -210,7 +213,7 @@ const getCoinbaseTransaction = (address: string, blockIndex: number): Transactio
 };
 
 const signTxIn = (transaction: Transaction, txInIndex: number,
-                  seed: string, aUnspentTxOuts: UnspentTxOut[]): HybridWitness => {
+                  seed: string, aUnspentTxOuts: UnspentTxOut[]): HybridWitness | ColdWitness => {
     const txIn: TxIn = transaction.txIns[txInIndex];
 
     const referencedUnspentTxOut: UnspentTxOut = findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts);
@@ -220,12 +223,15 @@ const signTxIn = (transaction: Transaction, txInIndex: number,
     }
     const referencedAddress = referencedUnspentTxOut.address;
 
-    if (getAddressFromSeed(seed) !== referencedAddress) {
-        console.log('trying to sign an input with a seed' +
-            ' that does not match the address that is referenced in txIn');
-        throw Error();
+    // The seed owns two addresses: hot (hybrid) and cold (SLH-DSA). Sign with the key that owns this output.
+    if (referencedAddress === getAddressFromSeed(seed)) {
+        return signHybrid(seed, transaction.id);
     }
-    return signHybrid(seed, transaction.id);
+    if (referencedAddress.startsWith('02') && referencedAddress === coldAddressFromSeed(seed)) {
+        return signCold(seed, transaction.id);
+    }
+    console.log('trying to sign an input with a seed that does not own the referenced output');
+    throw Error('seed does not own the referenced output');
 };
 
 const updateUnspentTxOuts = (aTransactions: Transaction[], aUnspentTxOuts: UnspentTxOut[]): UnspentTxOut[] => {
@@ -259,10 +265,11 @@ const processTransactions = (aTransactions: Transaction[], aUnspentTxOuts: Unspe
 const getAddressFromSeed = (seed: string): string => addressFromSeed(seed);
 
 // Shape only; exact byte lengths are checked by the verifier (verifyWitness).
-const isValidWitnessStructure = (w: HybridWitness): boolean =>
-    w != null && typeof w === 'object'
-    && typeof w.ecPub === 'string' && typeof w.pqPub === 'string'
-    && typeof w.ecSig === 'string' && typeof w.pqSig === 'string';
+const isValidWitnessStructure = (w: any): boolean =>
+    w != null && typeof w === 'object' && (
+        (typeof w.ecPub === 'string' && typeof w.pqPub === 'string'
+            && typeof w.ecSig === 'string' && typeof w.pqSig === 'string')   // 01: hybrid
+        || (typeof w.slhPub === 'string' && typeof w.slhSig === 'string'));  // 02: cold
 
 const isValidTxInStructure = (txIn: TxIn): boolean => {
     if (txIn == null) {

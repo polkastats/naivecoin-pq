@@ -1,9 +1,10 @@
 import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'fs';
 import _ from 'lodash';
-import {newSeed} from './crypto.js';
+import {coldAddressFromSeed, newSeed} from './crypto.js';
 import {getAddressFromSeed, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction.js';
 
-// The wallet is a single 32-byte seed (hex); both the ECDSA and the ML-DSA keys derive from it.
+// The wallet is a single 32-byte seed (hex). Every key derives from it: ECDSA + ML-DSA for the hot (01) address,
+// SLH-DSA for the cold (02) address.
 const seedLocation = process.env.SEED_FILE || 'node/wallet/seed';
 
 const getSeedFromWallet = (): string => {
@@ -12,6 +13,10 @@ const getSeedFromWallet = (): string => {
 
 const getAddressFromWallet = (): string => {
     return getAddressFromSeed(getSeedFromWallet());
+};
+
+const getColdAddressFromWallet = (): string => {
+    return coldAddressFromSeed(getSeedFromWallet());
 };
 
 const initWallet = () => {
@@ -86,13 +91,14 @@ const filterTxPoolTxs = (unspentTxOuts: UnspentTxOut[], transactionPool: Transac
     return _.without(unspentTxOuts, ...removable);
 };
 
+// Spends from the hot address, or from the cold one if fromCold; change goes back to the address spent from.
 const createTransaction = (receiverAddress: string, amount: number, seed: string,
-                           unspentTxOuts: UnspentTxOut[], txPool: Transaction[]): Transaction => {
+                           unspentTxOuts: UnspentTxOut[], txPool: Transaction[], fromCold = false): Transaction => {
     if (!Number.isSafeInteger(amount) || amount <= 0) {
         throw Error('amount must be a positive integer (smallest unit): ' + String(JSON.stringify(amount)).slice(0, 50));
     }
 
-    const myAddress: string = getAddressFromSeed(seed);
+    const myAddress: string = fromCold ? coldAddressFromSeed(seed) : getAddressFromSeed(seed);
     const myUnspentTxOutsA = unspentTxOuts.filter((uTxO: UnspentTxOut) => uTxO.address === myAddress);
 
     const myUnspentTxOuts = filterTxPoolTxs(myUnspentTxOutsA, txPool);
@@ -122,5 +128,5 @@ const createTransaction = (receiverAddress: string, amount: number, seed: string
     return tx;
 };
 
-export {createTransaction, getAddressFromWallet,
+export {createTransaction, getAddressFromWallet, getColdAddressFromWallet,
     getSeedFromWallet, getBalance, initWallet, deleteWallet, findUnspentTxOuts};

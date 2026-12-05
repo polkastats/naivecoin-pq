@@ -1,13 +1,13 @@
 import express from 'express';
 import _ from 'lodash';
 import {
-    Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance,
+    Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance, getColdBalance,
     getBlockchain, getMyUnspentTransactionOutputs, getUnspentTxOuts, MAX_BLOCK_BYTES, sendTransaction
 } from './blockchain.js';
 import {connectToPeers, getSockets, initP2PServer} from './p2p.js';
 import {isValidAddress, UnspentTxOut} from './transaction.js';
 import {getTransactionPool} from './transactionPool.js';
-import {getAddressFromWallet, initWallet} from './wallet.js';
+import {getAddressFromWallet, getColdAddressFromWallet, initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
 // The API is unauthenticated and can spend this node's coins, so by default only this machine may call it.
@@ -85,13 +85,11 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
     });
 
     app.get('/balance', (req, res) => {
-        const balance: number = getAccountBalance();
-        res.send({'balance': balance});
+        res.send({'balance': getAccountBalance(), 'coldBalance': getColdBalance()});
     });
 
     app.get('/address', (req, res) => {
-        const address: string = getAddressFromWallet();
-        res.send({'address': address});
+        res.send({'address': getAddressFromWallet(), 'coldAddress': getColdAddressFromWallet()});
     });
 
     app.post('/mineTransaction', (req, res) => {
@@ -110,11 +108,15 @@ const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
         try {
             const address = req.body.address;
             const amount = req.body.amount;
+            const from = req.body.from ?? 'hot'; // spend from the hot (hybrid) or the cold (SLH-DSA) address
 
             if (address === undefined || amount === undefined) {
                 throw Error('invalid address or amount');
             }
-            const resp = sendTransaction(address, amount);
+            if (from !== 'hot' && from !== 'cold') {
+                throw Error('from must be "hot" or "cold"');
+            }
+            const resp = sendTransaction(address, amount, from === 'cold');
             res.send(resp);
         } catch (e) {
             console.log(e.message);
