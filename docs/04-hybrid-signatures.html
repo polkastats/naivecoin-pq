@@ -220,8 +220,54 @@ flexible, but harder to explain and easier to get wrong. For a toy chain the har
 </p>
 </div>
 
+<h2 id="cold-addresses">Cold addresses: SLH-DSA</h2>
+<p>
+The hybrid design bets on two families: elliptic curves, which fall to Shor, and lattices, which are young. For coins
+that sit untouched for years, a more conservative bet exists. <strong>SLH-DSA</strong> (FIPS 205, formerly SPHINCS+)
+is built from a hash function and nothing else. If SHA-256 holds, it holds. Its weakness is size and speed, and both
+matter little for coins that rarely move. Naivecoin-PQ offers it as address version <code>02</code>, a "cold" address
+next to the "hot" hybrid one.
+</p>
+<p>We measured three parameter sets with <code>@noble/post-quantum</code> 0.7.1 before choosing:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Parameter set</th><th class="num">Public key</th><th class="num">Signature</th><th class="num">Key generation</th><th class="num">Sign</th><th class="num">Verify</th></tr></thead>
+<tbody>
+<tr><td><strong>SLH-DSA-SHA2-128s</strong> (chosen)</td><td class="num">32&nbsp;B</td><td class="num">7,856&nbsp;B</td><td class="num">~0.2&nbsp;s</td><td class="num">1–2&nbsp;s</td><td class="num">~2&nbsp;ms</td></tr>
+<tr><td>SLH-DSA-SHA2-128f</td><td class="num">32&nbsp;B</td><td class="num">17,088&nbsp;B</td><td class="num">3&nbsp;ms</td><td class="num">57&nbsp;ms</td><td class="num">4&nbsp;ms</td></tr>
+<tr><td>SLH-DSA-SHAKE-128s</td><td class="num">32&nbsp;B</td><td class="num">7,856&nbsp;B</td><td class="num">0.9&nbsp;s</td><td class="num">6.7&nbsp;s</td><td class="num">7&nbsp;ms</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+The "s" (small) sets trade signing time for signature size; "f" (fast) does the opposite. For cold storage the
+second it takes to sign doesn't matter, but every block carries the signature, so 128s it is. It's NIST security
+category 1 (ML-DSA-65 is category 3): 128-bit security against quantum attackers, resting only on the hash.
+</p>
+<pre><code data-lang="text">cold address = hex( 02 ‖ SHA3-256( 02 ‖ slhPub (32 B) ) )      → 66 hex characters
+cold witness = { slhPub (32 B), slhSig (7,856 B) }</code></pre>
+<p>Verification follows the same rules as the hybrid path: exact lengths, keys that hash to the address, never a throw.</p>
+<pre><code>export function verifyCold(address: string, txId: string, w: ColdWitness): boolean {
+  try {
+    const slhPub = hexToBytes(w.slhPub), slhSig = hexToBytes(w.slhSig);
+    if (slhPub.length !== COLD_SIZES.slhPub || slhSig.length !== COLD_SIZES.slhSig) return false;
+    if (versionedAddress(V_COLD, slhPub) !== address) return false;
+    return slh_dsa_sha2_128s.verify(slhSig, msgFor(txId), slhPub);
+  } catch { return false; }
+}</code></pre>
+<p>
+<code>verifyWitness</code> gained one line, <code>case '02': return verifyCold(…)</code>, which is the whole point of
+versioned addresses. Cold keys come from the same wallet seed (<a href="05-wallet.html#hot-and-cold">Chapter 5</a>).
+</p>
+<div class="callout lesson"><span class="callout-title">Why not hybrid here too?</span>
+The hybrid address pairs two unrelated assumptions so that either one can fail. A cold address could add ECDSA to
+SLH-DSA in the same way, but ECDSA would only protect against SHA-256 breaking, and if SHA-256 breaks, this chain is
+lost anyway: proof of work, transaction ids, block hashes and addresses all depend on it. Against quantum computers
+ECDSA adds nothing. Hash-only is the point.
+</div>
+
 <h2>The witness</h2>
-<p>Each input carries a witness with four hex strings:</p>
+<p>Each input spending a hybrid (<code>01</code>) output carries a witness with four hex strings:</p>
 <pre><code>export interface HybridWitness { ecPub: string; pqPub: string; ecSig: string; pqSig: string; }</code></pre>
 <pre><code data-lang="json">"witness": {
   "ecPub": "03949fa10b51a23b6f9d29540b9ff3a73dd1ad2e7f07ef90342240b6bb3be57509",
@@ -232,11 +278,12 @@ flexible, but harder to explain and easier to get wrong. For a toy chain the har
 <p>
 Binary, that's 33 + 1,952 + 64 + 3,309 = <strong>5,358 bytes</strong> per input. Hex in JSON doubles it, and with
 field names an input costs about <strong>10,866 bytes</strong> on the wire, against about 251 for an original
-Naivecoin input.
+Naivecoin input. A cold (<code>02</code>) witness has two fields, <code>slhPub</code> and <code>slhSig</code>: 7,888
+bytes binary, about 15,900 on the wire.
 </p>
 
 <h2>What exactly is signed</h2>
-<p>Both signatures cover the same message: a fixed domain tag followed by the transaction id.</p>
+<p>Both signatures cover the same message, a fixed domain tag followed by the transaction id. Cold signatures do too.</p>
 <pre><code data-lang="text">message = utf8("naivecoin-pq-v1|") ‖ bytes(txId)</code></pre>
 <p>
 The tag is <strong>domain separation</strong>. Without it the keys would sign a bare 32-byte hash, and a signature

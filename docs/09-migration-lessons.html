@@ -216,8 +216,9 @@ exercise the AND logic instead of stopping at a decoding error.
 Today's post-quantum choice won't be the last. Naivecoin-PQ leaves the door open in small ways: the signed message is
 versioned (<code>v1</code>), cryptographic dependencies are pinned to exact versions, and every address starts with a
 <strong>version byte</strong> (<code>01</code> = hybrid v1, <a href="04-hybrid-signatures.html#versioned-addresses">Chapter 4</a>)
-so a future scheme can coexist with this one. A stretch goal, <strong>SLH-DSA</strong> addresses for cold storage, would
-be the second version. Being able to change cryptography without another
+so a future scheme can coexist with this one. The second version already exists: <strong>SLH-DSA</strong> cold
+addresses (<code>02</code>, <a href="04-hybrid-signatures.html#cold-addresses">Chapter 4</a>), which took one new case in
+<code>verifyWitness</code> and no change to anything already on the chain. Being able to change cryptography without another
 flag-day migration is called <em>crypto-agility</em>.
 </p>
 <div class="callout note"><span class="callout-title">Library maturity is part of the design</span>

@@ -1,8 +1,11 @@
 // Measurements for docs/results.md:  npx tsx scripts/measure.ts
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { hexToBytes } from '@noble/hashes/utils.js';
-import { addressFromSeed, keysFromSeed, newSeed, signHybrid, verifyHybrid } from '../src/crypto.js';
+import {
+    addressFromSeed, coldAddressFromSeed, keysFromSeed, newSeed, signCold, signHybrid, verifyCold, verifyHybrid,
+} from '../src/crypto.js';
 import { MAX_BLOCK_BYTES } from '../src/blockchain.js';
 import {
     getAddressFromSeed, getCoinbaseTransaction, getTxSize, MAX_TX_BYTES, processTransactions, Transaction,
@@ -79,3 +82,29 @@ out(`MAX_BLOCK_BYTES = ${MAX_BLOCK_BYTES}`);
 out(`1-in/2-out txs per block: ${nTx} (old format: ~${Math.floor((MAX_BLOCK_BYTES - blockJsonOverhead) / (bytes(oldTx(1)) + 1))})`);
 out(`block JSON bytes: ${bytes(blockTxs) + blockJsonOverhead}`);
 out(`validate full block (processTransactions): ${blockMs.toFixed(0)} ms  (${(blockMs / nTx).toFixed(2)} ms per tx)`);
+
+// --- cold addresses (version 02, SLH-DSA-SHA2-128s) ------------------------------------------
+const coldAddr = coldAddressFromSeed(seed), cw = signCold(seed, txId);
+out('\n## Cold addresses: SLH-DSA-SHA2-128s (ms per op, mean)');
+out('| operation | ms |\n|---|---|');
+out(`| SLH-DSA keygen (cold address from seed, uncached) | ${bench(() => slh_dsa_sha2_128s.keygen(new Uint8Array(48).fill(1)), 5).toFixed(1)} |`);
+out(`| cold sign (signCold, includes keygen) | ${bench(() => signCold(seed, txId), 3).toFixed(0)} |`);
+out(`| cold verify (verifyCold: decode + SHA3 address + SLH-DSA) | ${bench(() => verifyCold(coldAddr, txId, cw), 50).toFixed(2)} |`);
+
+const coldA = coldAddressFromSeed(seedA);
+let coldUtxos: UnspentTxOut[] = [];
+for (let h = 1; h <= 10; h++) { coldUtxos = processTransactions([getCoinbaseTransaction(coldA, h)], coldUtxos, h); }
+out('\n## Cold transaction size and validation (2 outputs)');
+out('| inputs | JSON bytes | fits MAX_TX_BYTES | validateTransaction ms |\n|---|---|---|---|');
+let coldOneInput = 0;
+for (const nIn of [1, 2, 3, 4, 5]) {
+    const tx: Transaction = createTransaction(addrB, 50 * nIn - 1, seedA, coldUtxos, [], true);
+    const ok = getTxSize(tx) <= MAX_TX_BYTES;
+    if (nIn === 1) { coldOneInput = getTxSize(tx); }
+    const ms = bench(() => {
+        if (ok && !validateTransaction(tx, coldUtxos)) { throw Error('invalid'); }
+        if (!ok) { tx.txIns.forEach((i) => verifyCold(coldA, tx.id, i.witness as any)); }
+    }, 10);
+    out(`| ${nIn} | ${getTxSize(tx)} | ${ok ? 'yes' : 'no'} | ${ms.toFixed(2)} |`);
+}
+out(`1-in/2-out cold payments per block: ${Math.floor((MAX_BLOCK_BYTES - blockJsonOverhead) / (coldOneInput + 1))}`);

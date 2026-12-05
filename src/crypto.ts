@@ -1,13 +1,16 @@
-// Hybrid ECDSA (secp256k1) + ML-DSA-65 (FIPS 204) signatures.
-// An input is valid only if BOTH signatures verify: an attacker must break both schemes.
+// Address version 01: hybrid ECDSA (secp256k1) + ML-DSA-65 (FIPS 204) signatures. An input is valid only if
+// BOTH signatures verify: an attacker must break both schemes.
+// Address version 02: SLH-DSA-SHA2-128s (FIPS 205) "cold" addresses, whose security rests on SHA-256 alone.
 // Hex strings at the boundary, Uint8Array inside.
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { sha3_256 } from '@noble/hashes/sha3.js';
+import { sha3_256, shake256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, hexToBytes, concatBytes, utf8ToBytes, randomBytes } from '@noble/hashes/utils.js';
 
 const DOMAIN = utf8ToBytes('naivecoin-pq-v1|');
 export const SIZES = { ecPub: 33, ecSig: 64, pqPub: 1952, pqSig: 3309 };
+export const COLD_SIZES = { slhPub: 32, slhSig: 7856 };
 
 export const newSeed = (): string => bytesToHex(randomBytes(32));
 
@@ -24,8 +27,10 @@ export function keysFromSeed(seedHex: string) {
 // key bytes of one scheme can never produce another scheme's address.
 export const ADDRESS_VERSIONS: Record<string, string> = {
   '01': 'hybrid secp256k1 ECDSA + ML-DSA-65',
+  '02': 'SLH-DSA-SHA2-128s (hash-based, for cold storage)',
 };
 const V_HYBRID = 0x01;
+const V_COLD = 0x02;
 
 const versionedAddress = (version: number, publicKeys: Uint8Array): string => {
   const v = Uint8Array.of(version);
@@ -38,6 +43,23 @@ export const addressOf = (ecPub: Uint8Array, pqPub: Uint8Array): string =>
 export const addressFromSeed = (seedHex: string): string => {
   const k = keysFromSeed(seedHex);
   return addressOf(k.ecPub, k.pqPub);
+};
+
+// Cold keys: SLH-DSA-SHA2-128s from the same seed (one backup covers both). Security rests on SHA-256 alone, no
+// lattices and no curves. The price: 7,856-byte signatures that take about a second to make.
+function coldKeysFromSeed(seedHex: string) {
+  return slh_dsa_sha2_128s.keygen(shake256(concatBytes(hexToBytes(seedHex), utf8ToBytes('slh-dsa')), { dkLen: 48 }));
+}
+
+// Key generation takes ~0.2 s, so the address (never the secret key) is remembered per seed.
+const coldAddresses = new Map<string, string>();
+export const coldAddressFromSeed = (seedHex: string): string => {
+  let address = coldAddresses.get(seedHex);
+  if (address === undefined) {
+    address = versionedAddress(V_COLD, coldKeysFromSeed(seedHex).publicKey);
+    coldAddresses.set(seedHex, address);
+  }
+  return address;
 };
 
 // Domain separation: these keys never sign a bare tx id.
@@ -54,14 +76,32 @@ export function signHybrid(seedHex: string, txId: string): HybridWitness {
   };
 }
 
+export interface ColdWitness { slhPub: string; slhSig: string; }
+
+export function signCold(seedHex: string, txId: string): ColdWitness {
+  const k = coldKeysFromSeed(seedHex);
+  return { slhPub: bytesToHex(k.publicKey), slhSig: bytesToHex(slh_dsa_sha2_128s.sign(msgFor(txId), k.secretKey)) };
+}
+
 // Spending: the version of the address being spent picks the verifier. Unknown version: invalid.
 // Never throws.
 export function verifyWitness(address: string, txId: string, witness: unknown): boolean {
   if (typeof address !== 'string') return false;
   switch (address.slice(0, 2)) {
     case '01': return verifyHybrid(address, txId, witness as HybridWitness);
+    case '02': return verifyCold(address, txId, witness as ColdWitness);
     default: return false;
   }
+}
+
+// Never throws: any decoding problem means "invalid".
+export function verifyCold(address: string, txId: string, w: ColdWitness): boolean {
+  try {
+    const slhPub = hexToBytes(w.slhPub), slhSig = hexToBytes(w.slhSig);
+    if (slhPub.length !== COLD_SIZES.slhPub || slhSig.length !== COLD_SIZES.slhSig) return false;
+    if (versionedAddress(V_COLD, slhPub) !== address) return false;
+    return slh_dsa_sha2_128s.verify(slhSig, msgFor(txId), slhPub);
+  } catch { return false; }
 }
 
 // Never throws: any decoding problem means "invalid".

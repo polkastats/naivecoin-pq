@@ -11,6 +11,9 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
 
 - **Address** = `hex(01 ‖ SHA3-256(01 ‖ ecPub33 ‖ pqPub1952))` (66 hex characters). The version byte `01` names
   the scheme (hybrid ECDSA + ML-DSA-65), so others can be added later. Public keys stay hidden until you spend.
+- **Cold addresses** (version `02`): `hex(02 ‖ SHA3-256(02 ‖ slhPub))`, spent with one SLH-DSA-SHA2-128s (FIPS 205)
+  signature: hash-only security for coins that rarely move (7,856-byte signatures, ~1–2 s to sign).
+  `GET /address` and `/balance` report `coldAddress` / `coldBalance`; spend with `"from": "cold"`.
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
 - **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
 - New genesis block: this chain is incompatible with the original naivecoin.

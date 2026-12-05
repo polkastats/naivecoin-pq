@@ -43,6 +43,8 @@
 <dd>Receiving coins at an address after spending from it. The public keys are then already on chain. <a href="05-wallet.html#address-reuse">Ch. 5</a></dd>
 <dt>Block locator</dt>
 <dd>A list of a node's own blocks, dense near the tip and exponentially sparser towards genesis. A peer uses it to find the fork point and sends only the blocks after it. <a href="07-p2p-network.html#starting-at-the-fork-point">Ch. 7</a></dd>
+<dt>Cold address</dt>
+<dd>Address version <code>02</code>: <code>02 ‖ SHA3-256(02 ‖ slhPub)</code>, spent with a single SLH-DSA-SHA2-128s signature. Hash-only security, big slow signatures; meant for coins that rarely move. <a href="04-hybrid-signatures.html#cold-addresses">Ch. 4</a>, <a href="05-wallet.html#hot-and-cold">Ch. 5</a></dd>
 <dt>Coinbase</dt>
 <dd>The first transaction of every block. It creates 50 new coins for the miner, and has one input that spends nothing and carries no witness. <a href="03-transactions.html#the-coinbase-transaction">Ch. 3</a></dd>
 <dt>Consolidation</dt>
@@ -90,11 +92,11 @@
 <h2>S–W</h2>
 <dl class="glossary">
 <dt>Seed</dt>
-<dd>The wallet's single secret: 32 random bytes from which both key pairs derive. <a href="05-wallet.html#one-seed-two-key-pairs">Ch. 5</a></dd>
+<dd>The wallet's single secret: 32 random bytes from which both key pairs derive. <a href="05-wallet.html#one-seed-every-key">Ch. 5</a></dd>
 <dt>Shor's algorithm</dt>
 <dd>A quantum algorithm that solves the discrete logarithm (and factoring) efficiently, breaking ECDSA and RSA. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
 <dt>SLH-DSA</dt>
-<dd>Stateless hash-based signatures, NIST FIPS 205 (formerly SPHINCS+). Security from hash functions alone; signatures of 8–17&nbsp;KB at the 128-bit level. A stretch goal here. <a href="08-costs.html#winning-bytes-back">Ch. 8</a></dd>
+<dd>Stateless hash-based signatures, NIST FIPS 205 (formerly SPHINCS+). Security from hash functions alone; signatures of 8–17&nbsp;KB at the 128-bit level. Naivecoin-PQ uses SLH-DSA-SHA2-128s for cold addresses. <a href="04-hybrid-signatures.html#cold-addresses">Ch. 4</a>, <a href="08-costs.html#cold-addresses-cost">Ch. 8</a></dd>
 <dt>Strict decoding</dt>
 <dd>Accepting exactly one encoding of each key and signature (exact byte lengths) and treating any decoding error as invalid, never as an exception. <a href="04-hybrid-signatures.html#strict-decoding">Ch. 4</a></dd>
 <dt>Transaction id</dt>

@@ -7,7 +7,9 @@ import {
 } from './transaction.js';
 import {addToTransactionPool, getTransactionPool, updateTransactionPool} from './transactionPool.js';
 import {hexToBinary, takeWithinBudget} from './util.js';
-import {createTransaction, findUnspentTxOuts, getBalance, getSeedFromWallet, getAddressFromWallet} from './wallet.js';
+import {
+    createTransaction, findUnspentTxOuts, getAddressFromWallet, getBalance, getColdAddressFromWallet, getSeedFromWallet,
+} from './wallet.js';
 
 class Block {
 
@@ -112,7 +114,8 @@ const generateRawNextBlock = (blockData: Transaction[]) => {
 
 // gets the unspent transaction outputs owned by the wallet
 const getMyUnspentTransactionOutputs = () => {
-    return findUnspentTxOuts(getAddressFromWallet(), getUnspentTxOuts());
+    return findUnspentTxOuts(getAddressFromWallet(), getUnspentTxOuts())
+        .concat(findUnspentTxOuts(getColdAddressFromWallet(), getUnspentTxOuts()));
 };
 
 // Generous upper bound for the JSON around "data" in a block (index, hashes, timestamp, difficulty, nonce).
@@ -156,11 +159,16 @@ const getAccountBalance = (): number => {
     return getBalance(getAddressFromWallet(), getUnspentTxOuts());
 };
 
-const sendTransaction = (address: string, amount: number): Transaction => {
+const getColdBalance = (): number => {
+    return getBalance(getColdAddressFromWallet(), getUnspentTxOuts());
+};
+
+const sendTransaction = (address: string, amount: number, fromCold = false): Transaction => {
     if (!isValidAddress(address)) {
         throw Error('invalid address');
     }
-    const tx: Transaction = createTransaction(address, amount, getSeedFromWallet(), getUnspentTxOuts(), getTransactionPool());
+    const tx: Transaction = createTransaction(address, amount, getSeedFromWallet(), getUnspentTxOuts(),
+        getTransactionPool(), fromCold);
     addToTransactionPool(tx, getUnspentTxOuts());
     broadCastTransactionPool();
     return tx;
@@ -346,6 +354,6 @@ export {
     Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs,
-    getAccountBalance, isValidBlockStructure, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
+    getAccountBalance, getColdBalance, isValidBlockStructure, isValidNewBlock, hasRequiredDifficulty, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };
