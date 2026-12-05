@@ -291,7 +291,11 @@ curl -H "Content-Type: application/json" \
      --data '{"address": "&lt;receiver address&gt;", "amount": 30}' \
      http://localhost:3001/sendTransaction     # signed, added to the pool, gossiped
 curl http://localhost:3001/transactionPool</code></pre>
-<p>The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input.</p>
+<p>
+The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input. Add
+<code>"fee": 1</code> to pay the miner a fee (<a href="03-transactions.html#fees">Chapter 3</a>); without it the node pays
+its own minimum (<code>MIN_RELAY_FEE</code>, 0 by default). The browser wallet has a fee field too.
+</p>
 <p>Or open <code>http://localhost:3001/wallet/</code> for a wallet whose keys live in your browser. Cold storage works the same way, with the cold address as receiver, and <code>"from": "cold"</code> to spend:</p>
 <pre><code data-lang="bash">curl -H "Content-Type: application/json" --data '{"address": "&lt;your coldAddress&gt;", "amount": 20}'      http://localhost:3001/sendTransaction     # hot -&gt; cold
 curl -X POST http://localhost:3001/mineBlock

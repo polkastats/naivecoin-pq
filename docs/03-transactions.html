@@ -183,7 +183,8 @@ spends nothing (its <code>txOutIndex</code> holds the block height, so every coi
 };</code></pre>
 <p>
 Validators check it with special rules: correct id, exactly one input whose index equals the block height, exactly
-one output of exactly 50 coins, and <strong>no witness</strong>. The last rule is new: without it a miner could
+one output of exactly the reward (50 coins) plus the fees of the block's other transactions
+(<a href="#fees">below</a>), and <strong>no witness</strong>. The last rule is new: without it a miner could
 stuff a coinbase input with megabytes of junk that no signature check would ever look at.
 </p>
 
@@ -208,13 +209,13 @@ so a garbage transaction is rejected before any expensive signature verification
     if (!hasValidTxIns) {
         return false;
     }
-    const totalTxInValues: number = transaction.txIns          // 5. coins in == coins out
+    const totalTxInValues: number = transaction.txIns          // 5. coins out &lt;= coins in
         .map((txIn) =&gt; getTxInAmount(txIn, aUnspentTxOuts))
         .reduce((a, b) =&gt; (a + b), 0);
     const totalTxOutValues: number = transaction.txOuts
         .map((txOut) =&gt; txOut.amount)
         .reduce((a, b) =&gt; (a + b), 0);
-    return totalTxOutValues === totalTxInValues;
+    return totalTxOutValues &lt;= totalTxInValues;              // the difference is the fee
 };</code></pre>
 <p>
 Step 4 is where the post-quantum work lives. <code>validateTxIn</code> finds the referenced UTXO and hands its
@@ -286,6 +287,25 @@ The check needs no UTXO set, so it now runs in step 1, before any signature is v
     return false;
 }</code></pre>
 </div>
+
+<h2 id="fees">Fees</h2>
+<p>
+Upstream required coins in to equal coins out, so transactions were free. That's fine on a private network, but on a
+public testnet with a faucet it means anyone can fill every node's pool with self-payments at no cost. So outputs may
+now pay <em>less</em> than the inputs hold; the difference is the <strong>fee</strong>, and the miner who includes the
+transaction claims it in the coinbase. The coinbase must claim exactly the reward plus the block's fees: more would mint
+coins, and an exact rule keeps every block's issuance checkable.
+</p>
+<pre><code>// The coinbase claims exactly the block reward plus the fees of the block's transactions.
+const fees = normalTransactions.reduce((sum, tx) =&gt; sum + getTxFee(tx, aUnspentTxOuts), 0);
+if (coinbaseTx.txOuts[0].amount !== COINBASE_AMOUNT + fees) {
+    return false;
+}</code></pre>
+<p>
+Fees are whole coins, because the smallest unit is the coin (<a href="#missing-structure-rules">above</a>). That's coarse,
+1 coin is 2% of a block reward, but enough to make spam cost something. How much a node asks for, and what it does
+when its pool is full, is pool policy (<a href="06-transaction-pool.html#fees-and-a-full-pool">Chapter 6</a>).
+</p>
 
 <h2>Updating the UTXO set</h2>
 <p>

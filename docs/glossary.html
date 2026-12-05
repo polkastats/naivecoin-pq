@@ -67,6 +67,8 @@
 <dd>Elliptic Curve Digital Signature Algorithm; here over the secp256k1 curve, as in Bitcoin. Broken by Shor's algorithm. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
 <dt>Faucet</dt>
 <dd>A testnet service that gives newcomers free coins. Here, <code>POST /faucet</code> on a node started with <code>FAUCET_AMOUNT</code>, limited per address and per client. <a href="10-running-and-testing.html#a-faucet">Ch. 10</a></dd>
+<dt>Fee</dt>
+<dd>What a transaction's inputs hold beyond what its outputs pay. The miner claims it in the coinbase; a pool may require a minimum (<code>MIN_RELAY_FEE</code>) and prefers higher fees per byte. <a href="03-transactions.html#fees">Ch. 3</a>, <a href="06-transaction-pool.html#fees-and-a-full-pool">Ch. 6</a></dd>
 <dt>Genesis block</dt>
 <dd>Block 0, hard-coded in every node. Naivecoin-PQ has a new one, because the address format changed. <a href="01-blockchain.html#the-genesis-block">Ch. 1</a></dd>
 <dt>Grover's algorithm</dt>
