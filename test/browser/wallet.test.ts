@@ -22,6 +22,7 @@ const browserPath = [
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-browser-'));
 const A = makeNode('A', 3901, 6901, dir);
+A.env = { FAUCET_AMOUNT: '10' };
 let browser: ChildProcess | undefined;
 let cdp: WebSocket | undefined;
 
@@ -143,6 +144,14 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     await page(`(() => { document.getElementById('receiver').value = 'nope'; document.getElementById('amount').value = '1';
         document.getElementById('send-button').click(); })()`);
     await waitFor('validation message', async () => /must be a 01/.test(await text('status')));
+
+    // 6. The node runs a faucet, so the page offers it; the payout arrives once mined.
+    assert.equal(await page(`document.getElementById('faucet-row').hidden`), false);
+    assert.equal(await text('faucet'), 'Get 10 test coins');
+    await page(`document.getElementById('faucet').click()`);
+    await waitFor('faucet payout', async () => /The faucet sent 10 coins/.test(await text('status')));
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    await refresh('23', '6');
 
     assert.deepEqual(pageErrors, [], 'no errors in the page');
     assert.doesNotMatch(A.log, new RegExp(seed), 'the seed never reached the node');

@@ -78,7 +78,23 @@ const render = async () => {
   $('cold-address').textContent = wallet.cold;
   document.body.dataset.ready = 'true';
   await refreshBalances();
+  // Offer the faucet button if this node runs a faucet (GET /faucet answers 404 otherwise).
+  const faucet = await api('/faucet').catch(() => null);
+  $('faucet-row').hidden = faucet === null;
+  if (faucet !== null) { $('faucet').textContent = `Get ${faucet.amount} test coins`; }
 };
+
+$('faucet').addEventListener('click', async () => {
+  $('faucet').disabled = true;
+  try {
+    const { id, amount } = await api('/faucet', { address: wallet.hot });
+    setStatus(`The faucet sent ${amount} coins in transaction ${id.slice(0, 16)}…. They count once a block includes them.`, 'good');
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  } finally {
+    $('faucet').disabled = false;
+  }
+});
 
 const openSeed = (hex) => {
   seed = hex;
