@@ -55,7 +55,7 @@ scripts that produced the measurements.
 cd naivecoin-pq
 npm install
 npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</code></pre>
-<p>On first start the node creates a wallet seed in <code>node/wallet/seed</code>. Four environment variables configure a node:</p>
+<p>On first start the node creates a wallet seed in <code>node/wallet/seed</code> and stores its chain in <code>node/data/</code>. Five environment variables configure a node:</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Variable</th><th>Default</th><th>Meaning</th></tr></thead>
@@ -64,6 +64,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>HTTP_HOST</code></td><td><code>127.0.0.1</code></td><td>Interface the HTTP API listens on. Only this machine can call it unless you change this (see <a href="#the-http-api">below</a>)</td></tr>
 <tr><td><code>P2P_PORT</code></td><td>6001</td><td>Port peers connect to (WebSocket)</td></tr>
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing)</td></tr>
+<tr><td><code>DATA_DIR</code></td><td><code>node/data</code></td><td>Where the chain is stored (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>); each node needs its own</td></tr>
 </tbody>
 </table>
 </div>
@@ -72,9 +73,9 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 </div>
 
 <h2>A small network</h2>
-<p>Start two more nodes in separate terminals, each with its own ports and seed file:</p>
-<pre><code data-lang="bash">HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 npm start
-HTTP_PORT=3003 P2P_PORT=6003 SEED_FILE=node/wallet/seed3 npm start</code></pre>
+<p>Start two more nodes in separate terminals, each with its own ports, seed file and data directory:</p>
+<pre><code data-lang="bash">HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 DATA_DIR=node/data2 npm start
+HTTP_PORT=3003 P2P_PORT=6003 SEED_FILE=node/wallet/seed3 DATA_DIR=node/data3 npm start</code></pre>
 <p>Connect them, mine on node 1, and pay node 2:</p>
 <pre><code data-lang="bash">curl -H "Content-Type: application/json" --data '{"peer": "ws://localhost:6001"}' http://localhost:3002/addPeer
 curl -H "Content-Type: application/json" --data '{"peer": "ws://localhost:6002"}' http://localhost:3003/addPeer
@@ -142,6 +143,7 @@ every interface: peers must be able to reach it, and it carries only public data
 <tr><td><code>src/transaction.ts</code></td><td>Transactions, ids, validation, UTXO updates</td><td><a href="03-transactions.html">3</a></td></tr>
 <tr><td><code>src/wallet.ts</code></td><td>Seed file, coin selection, signing</td><td><a href="05-wallet.html">5</a></td></tr>
 <tr><td><code>src/transactionPool.ts</code></td><td>The mempool</td><td><a href="06-transaction-pool.html">6</a></td></tr>
+<tr><td><code>src/storage.ts</code></td><td>The chain on disk</td><td><a href="01-blockchain.html#keeping-the-chain-on-disk">1</a></td></tr>
 <tr><td><code>src/p2p.ts</code></td><td>WebSocket protocol, paginated sync</td><td><a href="07-p2p-network.html">7</a></td></tr>
 <tr><td><code>src/main.ts</code></td><td>HTTP API, serves the browser wallet</td><td>10</td></tr>
 <tr><td><code>wallet/</code></td><td>Browser wallet: <code>index.html</code>, <code>app.js</code></td><td><a href="05-wallet.html#a-wallet-in-the-browser">5</a></td></tr>
@@ -184,6 +186,7 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, wrong length, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Junk is dropped, 16&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a forged block: each sync aborted, chain untouched</td></tr>
+<tr><td>Storage</td><td>The chain survives a restart; a torn last line is dropped and the file repaired; a tampered file is set aside and the node starts from genesis</td></tr>
 <tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, rejects tampered ones</td></tr>
 <tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change, balances right</td></tr>
 <tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads only the blocks after the fork point, switches to the heavier chain</td></tr>
@@ -215,7 +218,7 @@ Every stretch goal in the project plan is done. The next step is a small public 
 with. A local network of nodes works today; a public one needs these, in this order (tracked in <a href="https://github.com/polkastats/naivecoin-pq/issues/46">#46</a>):
 </p>
 <ol>
-<li><strong>Persistent disk storage</strong>: a restarted node keeps its chain instead of re-downloading it. <a href="https://github.com/polkastats/naivecoin-pq/issues/33">#33</a></li>
+<li><strong>Persistent disk storage</strong> (done): a restarted node keeps its chain instead of re-downloading it. <a href="https://github.com/polkastats/naivecoin-pq/issues/33">#33</a></li>
 <li><strong>A miner that doesn’t freeze the node</strong>: today <code>findBlock</code> blocks the event loop until it finds a block. <a href="https://github.com/polkastats/naivecoin-pq/issues/34">#34</a></li>
 <li><strong>A P2P handshake</strong>: peers check protocol version and genesis before talking, and learn each other’s public address. <a href="https://github.com/polkastats/naivecoin-pq/issues/35">#35</a></li>
 <li><strong>Peer discovery</strong>: bootstrap peers, peer exchange, reconnect with backoff, connection caps. <a href="https://github.com/polkastats/naivecoin-pq/issues/36">#36</a></li>

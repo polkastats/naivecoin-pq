@@ -48,10 +48,11 @@ and every push to `master`. `master` is protected: a pull request merges only wh
 to date with `master`, and nobody (admins included) can push to `master` directly.
 
 Environment: `HTTP_PORT`, `HTTP_HOST` (default `127.0.0.1`: the API is unauthenticated, so only this machine
-may call it), `P2P_PORT`, `SEED_FILE`. A second local node:
+may call it), `P2P_PORT`, `SEED_FILE`, `DATA_DIR` (default `node/data`: the chain, one block per JSON line; each
+node needs its own). A second local node:
 
 ```
-HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 npm start
+HTTP_PORT=3002 P2P_PORT=6002 SEED_FILE=node/wallet/seed2 DATA_DIR=node/data2 npm start
 ```
 
 ## API
