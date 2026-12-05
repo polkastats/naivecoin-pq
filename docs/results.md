@@ -98,6 +98,7 @@ These came from the original naivecoin, not from the post-quantum change. Each f
 | `/mineBlock` took the whole pool; the pool had no limit | With hybrid txs and `MAX_BLOCK_BYTES`, a pool of ~95 payments made every mined block invalid: mining stopped, and the pool never drained | Fill blocks within `MAX_BLOCK_BYTES`; `MAX_POOL_BYTES` |
 | Each accepted gossip tx re-broadcast the whole pool | Quadratic traffic: ~1.5 GB per peer for a full pool | Broadcast once per received batch |
 | Duplicate inputs were only checked per block | The pool accepted a tx spending one UTXO twice; `/mineBlock` then built invalid blocks forever, on every node it was gossiped to | Reject duplicate inputs in `isValidTransactionStructure` |
+| The unauthenticated HTTP API listened on every interface | Anyone on the network could spend the node's coins (`/sendTransaction`) or stop it (`/stop`) | Listen on `127.0.0.1` by default; `HTTP_HOST` opts in |
 
 The block hash is no longer identical to upstream's output, by design. The tx id rule is still unchanged.
 

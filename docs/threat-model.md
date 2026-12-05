@@ -49,5 +49,6 @@ spending re-opens the window for the ECDSA half, but the ML-DSA half still holds
 ## Known limitations (accepted)
 
 - `@noble/post-quantum` is not constant-time and not independently audited (self-audit at 0.6.1).
-- No P2P authentication or encryption; no HTTP API authentication.
+- No P2P authentication or encryption; no HTTP API authentication. The API listens on `127.0.0.1` by default
+  (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins.
 - Address reuse exposes the ECDSA public key from the first spend onward.
