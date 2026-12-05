@@ -233,14 +233,29 @@ const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean =&gt; {
     return true;
 };</code></pre>
 <p>
-The timestamp rule is loose on purpose: a block may be up to a minute older than its parent and up to a minute
-in the future. Clocks drift, but a miner can't backdate or postdate blocks by much. That bound turns out to
-matter for chain sync in <a href="07-p2p-network.html">Chapter 7</a>.
+A block's timestamp is bounded on both sides. It may be at most a minute ahead of the validating node's clock. That
+bound turns out to matter for chain sync in <a href="07-p2p-network.html">Chapter 7</a>. And it may not be older than
+the <strong>median time past</strong>: the median timestamp of the previous 11 blocks.
 </p>
-<pre><code>const isValidTimestamp = (newBlock: Block, previousBlock: Block): boolean =&gt; {
-    return ( previousBlock.timestamp - 60 &lt; newBlock.timestamp )
-        &amp;&amp; newBlock.timestamp - 60 &lt; getCurrentTimestamp();
+<pre><code>// At most a minute ahead of our clock.
+const isValidTimestamp = (newBlock: Block, previousBlock: Block): boolean =&gt;
+    newBlock.timestamp - 60 &lt; getCurrentTimestamp();
+
+// Median time past: the median timestamp of the last 11 blocks. A block's timestamp may not be older.
+const medianTimePast = (chainBefore: Block[]): number =&gt; {
+    const times = chainBefore.slice(-11).map((b) =&gt; b.timestamp).sort((a, b) =&gt; a - b);
+    return times[Math.floor(times.length / 2)];
 };</code></pre>
+<p>
+Upstream only required a block to be at most a minute older than its parent. Difficulty is computed from timestamps
+(<a href="02-proof-of-work.html#adjusting-the-difficulty">Chapter 2</a>), so a miner who can move the clock around can
+nudge difficulty: block after block, each a little older than the last, makes a run of blocks look slower than it was. A
+median of 11 can't be moved by one miner's block, and it never goes backwards. Bitcoin requires a timestamp strictly
+<em>greater</em> than the median. With one-second timestamps and blocks seconds apart, Naivecoin-PQ settles for "not
+older": a strict rule would push fast miners' timestamps ahead of the clock and into the one-minute limit. Freezing time
+at the median gains an attacker nothing, since it makes blocks look faster and difficulty go up. The miner itself
+uses the later of its clock and the median, so a node with a slow clock still mines valid blocks.
+</p>
 <div class="callout lesson"><span class="callout-title">Lesson: validation returns false, it never throws</span>
 Every check on peer data returns <code>false</code> and logs, instead of throwing. The original code mostly did
 this, but several paths threw on odd input: a negative difficulty made <code>'0'.repeat()</code> throw, and a
