@@ -23,10 +23,11 @@ after(() => {
 test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most MAX_BLOCK_BYTES', { timeout: 5 * 60 * 1000 }, async () => {
     await startNode(A);
 
-    // 400 one-coin UTXOs: 8 coinbases, each fanned out into 50 outputs.
-    for (let i = 0; i < 8; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
+    // 400 one-coin UTXOs: 8 coinbases, each fanned out into 50 outputs. A 9th stays whole, to pay a fee later.
+    for (let i = 0; i < 9; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
     const coinbases: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs')).filter((u: UnspentTxOut) => u.address === A.address);
-    const fanOut = coinbases.map((u) => txFrom(A.seed, u, Array.from({ length: 50 }, () => new TxOut(A.address, 1))));
+    const feeSource = coinbases[8];
+    const fanOut = coinbases.slice(0, 8).map((u) => txFrom(A.seed, u, Array.from({ length: 50 }, () => new TxOut(A.address, 1))));
     const height = (await get(A, '/blocks')).length;
     assert.equal((await post(A, '/mineRawBlock', { data: [getCoinbaseTransaction(A.address, height), ...fanOut] })).status, 200);
     const ones: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs')).filter((u: UnspentTxOut) => u.address === A.address && u.amount === 1);
@@ -48,14 +49,28 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
     const pool: Transaction[] = await get(A, '/transactionPool');
     assert.ok(bytes(pool) <= MAX_POOL_BYTES, `pool holds ${bytes(pool)} bytes`);
     assert.ok(pool.length > 300 && pool.length < 400, `pool holds ${pool.length} txs`);
-    const refused = payments.filter((p) => !pool.some((t) => t.id === p.id));
     ws.close();
+
+    // The full pool still takes a payment that pays more per byte than its cheapest: it evicts as many as needed.
+    const payee2 = addressFromSeed(newSeed());
+    const feeTx = txFrom(A.seed, feeSource, [new TxOut(payee2, 45)]); // 50 in, 45 out: a fee of 5
+    const accepted = await post(A, '/transaction', feeTx);
+    assert.equal(accepted.status, 200, String(accepted.body));
+    assert.match(A.log, /pool full: evicted \d+ transactions paying less per byte/);
+    const poolAfter: Transaction[] = await get(A, '/transactionPool');
+    assert.ok(bytes(poolAfter) <= MAX_POOL_BYTES);
+    assert.ok(poolAfter.some((t) => t.id === feeTx.id));
+    const refused = payments.filter((p) => !poolAfter.some((t) => t.id === p.id)); // the evicted ones included
 
     // Mining drains the pool block by block; every block stays within the limit.
     let blocks = 0;
     while ((await get(A, '/transactionPool')).length > 0) {
         const res = await post(A, '/mineBlock');
         assert.equal(res.status, 200, String(res.body).slice(0, 200));
+        if (blocks === 0) {
+            assert.equal(res.body.data[1].id, feeTx.id, 'the best fee per byte is mined first');
+            assert.equal(res.body.data[0].txOuts[0].amount, 55, 'the coinbase claims the reward plus the fee');
+        }
         assert.ok(bytes(res.body) <= MAX_BLOCK_BYTES, `block of ${bytes(res.body)} bytes`);
         assert.ok(res.body.data.length > 1, 'each block carries pool transactions');
         blocks++;

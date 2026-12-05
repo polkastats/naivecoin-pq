@@ -25,25 +25,26 @@ const unspentOf = async (address) => (await api(`/address/${address}`)).unspentT
 
 // Build and sign a payment entirely in the page. Coins already being spent by a pool transaction are skipped, and the
 // change goes back to the address the coins came from.
-const buildPayment = async (receiver, amount, fromCold) => {
+const buildPayment = async (receiver, amount, fromCold, fee) => {
   const from = fromCold ? wallet.cold : wallet.hot;
   const [unspent, pool] = await Promise.all([unspentOf(from), api('/transactionPool')]);
   const pending = new Set(pool.flatMap((tx) => tx.txIns.map((txIn) => `${txIn.txOutId}:${txIn.txOutIndex}`)));
   const picked = [];
   let total = 0;
   for (const u of unspent) {
-    if (total >= amount) { break; }
+    if (total >= amount + fee) { break; }
     if (pending.has(`${u.txOutId}:${u.txOutIndex}`)) { continue; }
     picked.push(u);
     total += u.amount;
   }
-  if (total < amount) { throw Error(`not enough coins: ${total} available`); }
+  if (total < amount + fee) { throw Error(`not enough coins: ${total} available, ${amount + fee} needed with the fee`); }
 
   const tx = {
     txIns: picked.map((u) => ({ txOutId: u.txOutId, txOutIndex: u.txOutIndex, witness: null })),
     txOuts: [{ address: receiver, amount }],
   };
-  if (total > amount) { tx.txOuts.push({ address: from, amount: total - amount }); }
+  // Whatever the inputs hold beyond the payment and the change is the fee, for the miner.
+  if (total > amount + fee) { tx.txOuts.push({ address: from, amount: total - amount - fee }); }
   tx.id = getTransactionId(tx);
   // Every input spends the same address and signs the same id, so one signature serves them all.
   const witness = fromCold ? signCold(seed, tx.id) : signHybrid(seed, tx.id);
@@ -78,6 +79,9 @@ const render = async () => {
   $('cold-address').textContent = wallet.cold;
   document.body.dataset.ready = 'true';
   await refreshBalances();
+  // Default the fee to the smallest this node accepts.
+  const fees = await api('/fees').catch(() => ({ minRelayFee: 0 }));
+  $('fee').value = String(fees.minRelayFee);
   // Offer the faucet button if this node runs a faucet (GET /faucet answers 404 otherwise).
   const faucet = await api('/faucet').catch(() => null);
   $('faucet-row').hidden = faucet === null;
@@ -130,7 +134,9 @@ $('send').addEventListener('submit', async (event) => {
   event.preventDefault();
   const receiver = $('receiver').value.trim();
   const amount = Number($('amount').value);
+  const fee = Number($('fee').value);
   const fromCold = $('from').value === 'cold';
+  if (!Number.isSafeInteger(fee) || fee < 0) { setStatus('The fee must be a whole number, 0 or more.', 'bad'); return; }
   if (!/^0[12][0-9a-f]{64}$/.test(receiver)) { setStatus('The receiver must be a 01… or 02… address (66 hex characters).', 'bad'); return; }
   if (!Number.isSafeInteger(amount) || amount <= 0) { setStatus('The amount must be a positive whole number.', 'bad'); return; }
 
@@ -138,11 +144,11 @@ $('send').addEventListener('submit', async (event) => {
   setStatus(fromCold ? 'Signing with SLH-DSA: this takes a few seconds…' : 'Signing…');
   await paint();
   try {
-    const { tx, bytes } = await buildPayment(receiver, amount, fromCold);
+    const { tx, bytes } = await buildPayment(receiver, amount, fromCold, fee);
     await api('/transaction', tx);
     setStatus(`Sent ${amount} in transaction ${tx.id.slice(0, 16)}… (${bytes.toLocaleString()} bytes). ` +
       'It counts once a block includes it.', 'good');
-    $('send').reset();
+    $('receiver').value = ''; $('amount').value = ''; // keep the fee and the source for the next payment
     await refreshBalances();
   } catch (e) {
     setStatus(e.message, 'bad');

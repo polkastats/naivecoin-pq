@@ -3,9 +3,9 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import _ from 'lodash';
 import {broadcastLatest, broadCastTransactionPool} from './p2p.js';
 import {
-    getCoinbaseTransaction, isValidAddress, processTransactions, Transaction, UnspentTxOut
+    getCoinbaseTransaction, getTxFee, getTxSize, isValidAddress, processTransactions, Transaction, UnspentTxOut
 } from './transaction.js';
-import {addToTransactionPool, getTransactionPool, updateTransactionPool} from './transactionPool.js';
+import {addToTransactionPool, getTransactionPool, minRelayFee, updateTransactionPool} from './transactionPool.js';
 import {appendBlock, blocksFile, loadBlocks, saveChain, setAsideBlocks} from './storage.js';
 import {hexToBinary, takeWithinBudget} from './util.js';
 import {
@@ -145,13 +145,25 @@ const getMyUnspentTransactionOutputs = () => {
 // Generous upper bound for the JSON around "data" in a block (index, hashes, timestamp, difficulty, nonce).
 const BLOCK_HEADER_BYTES: number = 1024;
 
-// Coinbase first, then pool txs in arrival order while the block fits MAX_BLOCK_BYTES; the rest wait for
-// the next block. (Taking the whole pool made every block invalid once the pool outgrew one block.)
+// Pool txs paying the most per byte first (arrival order among equals) while the block fits MAX_BLOCK_BYTES; the rest
+// wait for the next block. The coinbase comes first and claims the reward plus the chosen txs' fees. (Taking the whole
+// pool made every block invalid once the pool outgrew one block.)
 const generateNextBlock = (): Promise<Block | null> => {
-    const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
-    const blockData: Transaction[] =
-        takeWithinBudget([coinbaseTx, ...getTransactionPool()], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES);
-    return generateRawNextBlock(blockData);
+    const index = getLatestBlock().index + 1;
+    const utxos = getUnspentTxOuts();
+    const withFee = getTransactionPool().map((tx) => {
+        try {
+            return {tx, fee: getTxFee(tx, utxos)};
+        } catch (e) {
+            return null; // spends something no longer unspent: the pool will drop it
+        }
+    }).filter((t) => t !== null);
+    const byRate = withFee.sort((a, b) => b.fee / getTxSize(b.tx) - a.fee / getTxSize(a.tx));
+    // The coinbase's amount grows by a few digits at most once fees are added: well within BLOCK_HEADER_BYTES.
+    const placeholder = getCoinbaseTransaction(getAddressFromWallet(), index);
+    const chosen = takeWithinBudget([placeholder, ...byRate.map((t) => t.tx)], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES).slice(1);
+    const fees = byRate.filter((t) => chosen.includes(t.tx)).reduce((sum, t) => sum + t.fee, 0);
+    return generateRawNextBlock([getCoinbaseTransaction(getAddressFromWallet(), index, fees), ...chosen]);
 };
 
 const generatenextBlockWithTransaction = (receiverAddress: string, amount: number): Promise<Block | null> => {
@@ -161,8 +173,9 @@ const generatenextBlockWithTransaction = (receiverAddress: string, amount: numbe
     if (typeof amount !== 'number') {
         throw Error('invalid amount');
     }
-    const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
     const tx: Transaction = createTransaction(receiverAddress, amount, getSeedFromWallet(), getUnspentTxOuts(), getTransactionPool());
+    const coinbaseTx: Transaction =
+        getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1, getTxFee(tx, getUnspentTxOuts()));
     const blockData: Transaction[] = [coinbaseTx, tx];
     return generateRawNextBlock(blockData);
 };
@@ -202,12 +215,13 @@ const getColdBalance = (): number => {
     return getBalance(getColdAddressFromWallet(), getUnspentTxOuts());
 };
 
-const sendTransaction = (address: string, amount: number, fromCold = false): Transaction => {
+// The node's own payments pay at least its own pool minimum, so it never refuses what it sends.
+const sendTransaction = (address: string, amount: number, fromCold = false, fee: number = minRelayFee): Transaction => {
     if (!isValidAddress(address)) {
         throw Error('invalid address');
     }
     const tx: Transaction = createTransaction(address, amount, getSeedFromWallet(), getUnspentTxOuts(),
-        getTransactionPool(), fromCold);
+        getTransactionPool(), fromCold, fee);
     addToTransactionPool(tx, getUnspentTxOuts());
     broadCastTransactionPool();
     return tx;

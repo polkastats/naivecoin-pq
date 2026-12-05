@@ -7,12 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { UnspentTxOut } from '../../src/transaction.js';
+import { createTransaction } from '../../src/wallet.js';
 import { get, getRaw, makeNode, post, sleep, startNode, stopNode, TestNode } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-faucet-'));
 const A = makeNode('A', 3161, 6161, dir);
 const B = makeNode('B', 3163, 6163, dir);
-A.env = { PUBLIC_HTTP_PORT: '3162', FAUCET_AMOUNT: '10', FAUCET_INTERVAL: '2' };
+A.env = { PUBLIC_HTTP_PORT: '3162', FAUCET_AMOUNT: '10', FAUCET_INTERVAL: '2', MIN_RELAY_FEE: '1' };
 const P: TestNode = { ...A, name: 'A (public)', http: 3162 };
 const newcomer = () => addressFromSeed(newSeed());
 const coins = async (address: string) =>
@@ -71,4 +72,19 @@ test('when every confirmed coin is already spent by a waiting payout, the faucet
     assert.equal((await post(A, '/mineBlock')).status, 200, 'mining confirms the payouts');
     await sleep(2100);
     assert.equal((await post(P, '/faucet', { address: newcomer() })).status, 200, 'and frees coins again');
+});
+
+test('MIN_RELAY_FEE: fee-free transactions are refused, and the node pays the fee on its own payouts', async () => {
+    assert.deepEqual(await get(P, '/fees'), { minRelayFee: 1 });
+    const seed = newSeed(), mine = addressFromSeed(seed);
+    await sleep(2100);
+    assert.equal((await post(P, '/faucet', { address: mine })).status, 200, 'the faucet pays its fee itself');
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    const utxos: UnspentTxOut[] = (await get(A, `/address/${mine}`)).unspentTxOuts;
+
+    const free = await post(P, '/transaction', createTransaction(newcomer(), 5, seed, utxos, [], false, 0));
+    assert.equal(free.status, 400);
+    assert.match(String(free.body), /fee 0 is below this node's minimum of 1/);
+    const paying = await post(P, '/transaction', createTransaction(newcomer(), 5, seed, utxos, [], false, 1));
+    assert.equal(paying.status, 200, String(paying.body));
 });
