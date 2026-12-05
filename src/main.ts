@@ -10,9 +10,12 @@ import {getTransactionPool} from './transactionPool.js';
 import {getAddressFromWallet, initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
+// The API is unauthenticated and can spend this node's coins, so by default only this machine may call it.
+// Set HTTP_HOST=0.0.0.0 to listen on every interface (only behind authentication or a proxy).
+const httpHost: string = process.env.HTTP_HOST || '127.0.0.1';
 const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
 
-const initHttpServer = (myHttpPort: number) => {
+const initHttpServer = (myHttpPort: number, myHttpHost: string) => {
     const app = express();
     app.use(express.json({limit: MAX_BLOCK_BYTES})); // /mineRawBlock carries a whole block
 
@@ -130,11 +133,11 @@ const initHttpServer = (myHttpPort: number) => {
         process.exit();
     });
 
-    app.listen(myHttpPort, () => {
-        console.log('Listening http on port: ' + myHttpPort);
+    app.listen(myHttpPort, myHttpHost, () => {
+        console.log('Listening http on: ' + myHttpHost + ':' + myHttpPort);
     });
 };
 
-initHttpServer(httpPort);
+initHttpServer(httpPort, httpHost);
 initP2PServer(p2pPort);
 initWallet();

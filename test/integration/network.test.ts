@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import _ from 'lodash';
@@ -38,6 +38,16 @@ before(async () => {
 after(() => {
     for (const n of nodes) { n.proc?.kill(); }
     rmSync(dir, { recursive: true, force: true });
+});
+
+test('the HTTP API is reachable on loopback only; P2P on every interface', async (t) => {
+    const lan = Object.values(networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal);
+    if (!lan) { t.skip('no non-loopback IPv4 interface on this machine'); return; }
+    await assert.rejects(fetch(`http://${lan.address}:${A.http}/blocks`), 'HTTP API reachable from the network');
+    assert.equal(await alive(A), true);
+    const ws = new WebSocket(`ws://${lan.address}:${A.p2p}`);
+    await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
+    ws.close();
 });
 
 test('A mines, sends to B; after sync every node sees B\'s balance', async () => {
