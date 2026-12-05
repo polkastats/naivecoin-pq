@@ -7,7 +7,7 @@ import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } from '../../src/transaction.js';
 
 export interface TestNode {
-    name: string; http: number; p2p: number; seed: string; address: string; seedFile: string;
+    name: string; http: number; p2p: number; seed: string; address: string; seedFile: string; dataDir: string;
     proc?: ChildProcess; log: string;
 }
 
@@ -15,7 +15,7 @@ export interface TestNode {
 export const makeNode = (name: string, http: number, p2p: number, dir: string): TestNode => {
     const seed = newSeed(), seedFile = join(dir, `${name}.seed`);
     writeFileSync(seedFile, seed);
-    return { name, http, p2p, seed, address: addressFromSeed(seed), seedFile, log: '' };
+    return { name, http, p2p, seed, address: addressFromSeed(seed), seedFile, dataDir: join(dir, `${name}-data`), log: '' };
 };
 
 // One input (owned by `seed`), the given outputs, hybrid-signed.
@@ -80,10 +80,18 @@ export const alive = async (n: TestNode) => Array.isArray(await get(n, '/blocks'
 
 export const startNode = async (n: TestNode) => {
     n.proc = spawn(process.execPath, ['dist/main.js'], {
-        env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: n.seedFile },
+        env: { ...process.env, HTTP_PORT: String(n.http), P2P_PORT: String(n.p2p), SEED_FILE: n.seedFile, DATA_DIR: n.dataDir },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     n.proc.stdout.on('data', (d) => { n.log += d; });
     n.proc.stderr.on('data', (d) => { n.log += d; });
     await waitFor(`${n.name} up`, () => alive(n));
+};
+
+// Stop a node and wait until its process has exited (its files are closed).
+export const stopNode = async (n: TestNode) => {
+    if (!n.proc || n.proc.exitCode !== null) { return; }
+    const exited = new Promise((resolve) => n.proc!.once('exit', resolve));
+    n.proc.kill();
+    await exited;
 };

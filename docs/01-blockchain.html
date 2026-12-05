@@ -300,6 +300,36 @@ theirs.
 <p>
 "Most work" only means something if the work is real. In the original code it wasn't, as the next chapter shows.
 </p>
+
+<h2 id="keeping-the-chain-on-disk">Keeping the chain on disk</h2>
+<p>
+A node keeps its chain in <code>DATA_DIR/blocks.jsonl</code> (default <code>node/data</code>), one block per line of
+JSON. Every accepted block is appended. When the node switches to a heavier chain, the whole chain is written to a
+temporary file and renamed over the old one, so a crash leaves either the old chain or the new one, never a mix.
+</p>
+<p>On start, the stored chain gets no special trust: it's validated exactly like a chain from a peer.</p>
+<pre><code>const loadStoredChain = (): void =&gt; {
+    const stored = loadBlocks();
+    if (stored === null) {
+        saveChain(blockchain);                        // first start: write genesis
+        return;
+    }
+    const storedUnspentTxOuts = stored.length &gt; 0 ? isValidChain(stored as Block[]) : null;
+    if (storedUnspentTxOuts === null) {
+        console.log('stored chain is invalid, moved to %s: starting from genesis', setAsideBlocks());
+        saveChain(blockchain);
+        return;
+    }
+    blockchain = stored as Block[];
+    setUnspentTxOuts(storedUnspentTxOuts);
+    saveChain(blockchain); // rewrite cleanly: a dropped torn line must not stay in front of the next append
+};</code></pre>
+<p>
+A crash in the middle of an append leaves a torn last line, which is dropped. The rewrite after loading matters: without
+it, the next block would be appended right after the torn fragment, and the restart after that would lose it. The
+storage test caught exactly that bug. Validating on load costs about a second per full hybrid block; skipping it would
+trust whatever is on disk, and a tampered file could hand the node coins that don't exist.
+</p>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>
 <footer class="site-footer">
