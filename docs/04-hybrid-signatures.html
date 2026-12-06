@@ -163,7 +163,8 @@ leading <code>01</code> is the address version (<a href="#versioned-addresses">b
 With hashed addresses, a quantum attacker gets the ECDSA key only when the owner broadcasts a spend, and has until
 the transaction is mined to forge a competing one. The ML-DSA half still has to be broken too. The hash also
 <em>shrinks</em> outputs: 66 hex characters instead of 130. One caveat: reusing an address after spending from it
-re-exposes the ECDSA key for good (<a href="05-wallet.html#address-reuse">Chapter 5</a>).
+re-exposes the ECDSA key for good. That's why the wallet pays each address only once
+(<a href="05-wallet.html#fresh-addresses">Chapter 5</a>).
 </div>
 <div class="compare">
 <div class="before"><p class="label">Naivecoin: validateTxIn</p>

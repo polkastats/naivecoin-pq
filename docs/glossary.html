@@ -38,7 +38,7 @@
 <dt>Address</dt>
 <dd>In Naivecoin-PQ, <code>hex(01 ‖ SHA3-256(01 ‖ ecPub ‖ pqPub))</code>, 66 hex characters. In Naivecoin it was the raw ECDSA public key. <a href="04-hybrid-signatures.html#hiding-public-keys-behind-a-hash">Ch. 4</a></dd>
 <dt>Address reuse</dt>
-<dd>Receiving coins at an address after spending from it. The public keys are then already on chain. <a href="05-wallet.html#address-reuse">Ch. 5</a></dd>
+<dd>Receiving coins at an address after spending from it. The public keys are then already on chain. The wallet avoids it with a fresh address for every payment. <a href="05-wallet.html#fresh-addresses">Ch. 5</a></dd>
 <dt>Address version</dt>
 <dd>The first byte of an address. It names the signature scheme that protects the coins (<code>01</code> = hybrid ECDSA + ML-DSA-65) and picks the verifier when they're spent. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a></dd>
 <dt>Binary encoding</dt>
@@ -49,6 +49,8 @@
 <dd>A well-known node address (<code>PEERS</code>) that a new node dials first, to learn the rest of the network from it by peer exchange. <a href="07-p2p-network.html#finding-peers">Ch. 7</a></dd>
 <dt>Browser wallet</dt>
 <dd>The wallet page every node serves at <code>/wallet/</code>. The seed, keys and signing stay in the browser; the node receives only signed transactions (<code>POST /transaction</code>). <a href="05-wallet.html#a-wallet-in-the-browser">Ch. 5</a></dd>
+<dt>Child seed</dt>
+<dd>The seed of the wallet's address number <em>i</em>: the wallet seed itself for 0, otherwise <code>SHA3-256(seed ‖ "naivecoin-pq-address" ‖ i)</code>. One wallet seed gives any number of addresses. <a href="05-wallet.html#fresh-addresses">Ch. 5</a></dd>
 <dt>Coinbase</dt>
 <dd>The first transaction of every block. It creates 50 new coins (plus fees) for the miner, and has one input that spends nothing (the null outpoint, 32 zero bytes) and carries no witness. <a href="03-transactions.html#the-coinbase-transaction">Ch. 3</a></dd>
 <dt>Cold address</dt>
@@ -73,6 +75,10 @@
 <dd>A testnet service that gives newcomers free coins. Here, <code>POST /faucet</code> on a node started with <code>FAUCET_AMOUNT</code>, limited per address and per client. <a href="10-running-and-testing.html#a-faucet">Ch. 10</a></dd>
 <dt>Fee</dt>
 <dd>What a transaction's inputs hold beyond what its outputs pay. The miner claims it in the coinbase; a pool may require a minimum (<code>MIN_RELAY_FEE</code>) and prefers higher fees per byte. <a href="03-transactions.html#fees">Ch. 3</a>, <a href="06-transaction-pool.html#fees-and-a-full-pool">Ch. 6</a></dd>
+<dt>Fresh address</dt>
+<dd>One of the wallet's addresses that no block and no pool transaction has ever paid. Every payment received, every change output and every mined block goes to one. <a href="05-wallet.html#fresh-addresses">Ch. 5</a></dd>
+<dt>Gap limit</dt>
+<dd>How many never-paid addresses in a row end the search for a wallet's coins when it is restored from its seed: 5 here, 20 in Bitcoin's BIP 44. <a href="05-wallet.html#fresh-addresses">Ch. 5</a></dd>
 <dt>Genesis block</dt>
 <dd>Block 0, hard-coded in every node. Naivecoin-PQ has a new one, because the address format changed, and another since the binary encoding changed every block hash. <a href="01-blockchain.html#the-genesis-block">Ch. 1</a></dd>
 <dt>Grover's algorithm</dt>
@@ -110,7 +116,7 @@
 <h2>S–W</h2>
 <dl class="glossary">
 <dt>Seed</dt>
-<dd>The wallet's single secret: 32 random bytes from which both key pairs derive. <a href="05-wallet.html#one-seed-every-key">Ch. 5</a></dd>
+<dd>The wallet's single secret: 32 random bytes from which every address and key pair derives. <a href="05-wallet.html#one-seed-every-key">Ch. 5</a></dd>
 <dt>Shor's algorithm</dt>
 <dd>A quantum algorithm that solves the discrete logarithm (and factoring) efficiently, breaking ECDSA and RSA. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
 <dt>SLH-DSA</dt>

@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import _ from 'lodash';
-import { addressFromSeed, newSeed } from '../../src/crypto.js';
+import { addressFromSeed, childSeed, newSeed } from '../../src/crypto.js';
 import { Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
 import { get, getRaw, makeNode, post, startNode } from './helpers.js';
@@ -84,6 +84,7 @@ test('POST /transaction accepts a transaction signed elsewhere, and rejects tamp
     assert.equal((await post(A, '/mineBlock')).status, 200);
     const amounts = async (a: string) => ((await get(A, `/address/${a}`)).unspentTxOuts as UnspentTxOut[]).map((u) => u.amount);
     assert.deepEqual(await amounts(payee), [5]);
-    assert.deepEqual(await amounts(mine), [15]);
+    assert.deepEqual(await amounts(mine), [], 'nothing is left at the spent address');
+    assert.deepEqual(await amounts(addressFromSeed(childSeed(seed, 1))), [15], 'the change is at the next address');
     assert.doesNotMatch(A.log, new RegExp(seed), 'the node never saw the seed');
 });

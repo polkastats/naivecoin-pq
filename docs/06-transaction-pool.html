@@ -218,7 +218,7 @@ const BLOCK_HEADER_BYTES: number = 60;
 
 const generateNextBlock = () =&gt; {
     // (Simplified: the pool is sorted by fee per byte first, and the coinbase claims the chosen fees, see below.)
-    const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
+    const coinbaseTx: Transaction = getCoinbaseTransaction(receiveAddress(), getLatestBlock().index + 1); // a fresh address
     const blockData: Transaction[] =
         takeWithinBudget([coinbaseTx, ...getTransactionPool()], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES, getTxSize);
     return generateRawNextBlock(blockData);

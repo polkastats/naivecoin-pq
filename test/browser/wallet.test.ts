@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { addressFromSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
+import { addressFromSeed, childSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
 import { Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { get, makeNode, post, sleep, startNode, waitFor } from '../integration/helpers.js';
 
@@ -82,7 +82,7 @@ const openPage = async (url: string) => {
 const amounts = async (address: string) =>
     ((await get(A, `/address/${address}`)).unspentTxOuts as UnspentTxOut[]).map((u) => u.amount).sort((a, b) => a - b);
 
-test('the browser wallet creates keys, receives, and pays from hot and cold addresses', { timeout: 5 * 60 * 1000 }, async (t) => {
+test('the browser wallet creates keys, receives at fresh addresses, and pays from hot and cold ones', { timeout: 5 * 60 * 1000 }, async (t) => {
     if (!browserPath) {
         if (process.env.REQUIRE_BROWSER) { assert.fail('no Chrome or Edge found; set CHROME_PATH'); }
         t.skip('no Chrome or Edge found; set CHROME_PATH');
@@ -103,7 +103,8 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     };
     const refresh = async (hot: string, cold: string) => {
         await page(`document.getElementById('refresh').click()`);
-        await waitFor(`balances ${hot}/${cold}`, async () => (await text('hot-balance')) === hot && (await text('cold-balance')) === cold);
+        // Cold addresses take a while to derive in the page, longer on a CI runner.
+        await waitFor(`balances ${hot}/${cold}`, async () => (await text('hot-balance')) === hot && (await text('cold-balance')) === cold, 30000);
     };
 
     // 1. Create a wallet: the page derives the same addresses the node's code would.
@@ -114,12 +115,14 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     const hot: string = await text('hot-address'), cold: string = await text('cold-address');
     assert.equal(hot, addressFromSeed(seed));
     assert.equal(cold, coldAddressFromSeed(seed));
+    const hotAt = (i: number) => addressFromSeed(childSeed(seed, i));
 
     // 2. Receive 30 from the node.
     assert.equal((await post(A, '/mineBlock')).status, 200);
     assert.equal((await post(A, '/sendTransaction', { address: hot, amount: 30 })).status, 200);
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('30', '0');
+    assert.equal(await text('hot-address'), hotAt(1), 'paid once: the wallet offers its next address');
 
     // 3. Pay 7 from hot with a fee of 1; the node gets only the signed transaction.
     const payee = addressFromSeed(newSeed());
@@ -127,6 +130,8 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     const pool: Transaction[] = await get(A, '/transactionPool');
     assert.equal(pool.length, 1);
     assert.equal(typeof (pool[0].txIns[0].witness as any).pqSig, 'string');
+    assert.deepEqual(pool[0].txOuts.map((o) => [o.address, o.amount]), [[payee, 7], [hotAt(1), 22]], 'change to a fresh address');
+    await waitFor('the change took address 1', async () => (await text('hot-address')) === hotAt(2));
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('22', '0');
 
@@ -140,6 +145,8 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('12', '6');
     assert.deepEqual(await amounts(payee), [4, 7]);
+    assert.deepEqual(await amounts(coldAddressFromSeed(childSeed(seed, 1))), [6], 'cold change to a fresh cold address');
+    assert.equal(await text('cold-address'), coldAddressFromSeed(childSeed(seed, 2)));
 
     // 5. Bad input is caught in the page, before anything is signed.
     await page(`(() => { document.getElementById('receiver').value = 'nope'; document.getElementById('amount').value = '1';
@@ -153,6 +160,7 @@ test('the browser wallet creates keys, receives, and pays from hot and cold addr
     await waitFor('faucet payout', async () => /The faucet sent 10 coins/.test(await text('status')));
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('22', '6');
+    assert.deepEqual(await amounts(hotAt(3)), [10], 'the faucet paid the fresh address');
 
     // 7. The explorer: latest blocks, a block's transactions, an address found by search.
     await page(`location.href = '/explorer/'`);

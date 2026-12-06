@@ -4,8 +4,8 @@ import { newSeed } from '../src/crypto.js';
 import { Block, calculateHash, getLatestBlock, isValidNewBlock, MAX_BLOCK_BYTES } from '../src/blockchain.js';
 import { encodeBlock } from '../src/encoding.js';
 import {
-    getAddressFromSeed, getCoinbaseTransaction, getTransactionId, getTxSize, MAX_TX_BYTES, processTransactions, Transaction,
-    UnspentTxOut, validateTransaction,
+    getAddressFromSeed, getCoinbaseTransaction, getTransactionId, getTxSize, MAX_TX_BYTES, processTransactions, signTxIn,
+    Transaction, TxIn, TxOut, UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
 import { takeWithinBudget } from '../src/util.js';
@@ -24,9 +24,13 @@ test('a 12-input tx fits MAX_TX_BYTES and enters the pool', () => {
     assert.equal(getTransactionPool().length, 1);
 });
 
-test('oversized tx (13 inputs) is rejected by the pool and by validation', () => {
-    const tx = createTransaction(addrB, 13 * 50 - 1, seedA, utxos, []);
-    assert.equal(tx.txIns.length, 13);
+test('the wallet makes no tx over 12 inputs; a 13-input tx is rejected by the pool and by validation', () => {
+    assert.throws(() => createTransaction(addrB, 13 * 50 - 1, seedA, utxos, []), /not enough coins in 12 inputs/);
+    const tx = new Transaction();
+    tx.txIns = utxos.slice(0, 13).map((u) => Object.assign(new TxIn(), { txOutId: u.txOutId, txOutIndex: u.txOutIndex }));
+    tx.txOuts = [new TxOut(addrB, 13 * 50)];
+    tx.id = getTransactionId(tx);
+    tx.txIns.forEach((txIn, i) => { txIn.witness = signTxIn(tx, i, seedA, utxos); });
     assert.ok(getTxSize(tx) > MAX_TX_BYTES);
     assert.equal(validateTransaction(tx, utxos), false); // also applies to txs mined directly into blocks
     assert.throws(() => addToTransactionPool(tx, utxos));

@@ -1,101 +1,183 @@
-import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'fs';
-import _ from 'lodash';
-import {coldAddressFromSeed, newSeed} from './crypto.js';
-import {getAddressFromSeed, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction.js';
+import {appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync} from 'fs';
+import {addressFromSeed, childSeed, coldAddressFromSeed, COLD_SIZES, newSeed, SIZES} from './crypto.js';
+import {getTransactionId, MAX_TX_BYTES, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction.js';
 import {logger} from './log.js';
 
-// The wallet is a single 32-byte seed (hex). Every key derives from it: ECDSA + ML-DSA for the hot (01) address,
-// SLH-DSA for the cold (02) address.
+// The wallet is a single 32-byte seed (hex), and every key derives from it: hot (01, ECDSA + ML-DSA) and cold (02,
+// SLH-DSA) addresses, numbered 0, 1, 2, ... (crypto.ts, childSeed). Each address is paid once: every payment received,
+// every change output and every mined block goes to a fresh one, the first that neither the chain nor the pool has
+// ever paid. Its public keys stay hidden behind the hash until its coins are spent, and then no coin is left behind
+// them (pickCoins). Nor does one address link a wallet's payments together.
 const seedLocation = process.env.SEED_FILE || 'node/wallet/seed';
+
+export type Kind = 'hot' | 'cold';
+
+// Whether the chain (ever, not only its unspent outputs) or the pool has paid an address.
+export type UsedCheck = (address: string) => boolean;
+
+// Restoring from the seed alone looks this far past the last paid address (BIP 44's gap limit). The wallet never hands
+// out an address beyond its first unpaid one, so a gap means only payments that never confirmed.
+const GAP = 5;
+
+// Addresses derived so far, by seed and kind, in index order. Deriving is slow (about 4 ms a hot address, 0.27 s a
+// cold one) and a miner takes a new address for every block, so the node's own are also kept in a file next to the
+// seed: one "<kind> <address>" line each, in index order per kind. Only a cache: rebuilt if missing, damaged, or
+// written for another seed.
+const derived = new Map<string, string[]>();
+const cacheLocation = seedLocation + '.addresses';
+let cachedSeed: string | null = null;
+
+const addressAt = (seed: string, kind: Kind, index: number): string => {
+    const key = kind + ':' + seed;
+    if (!derived.has(key)) {
+        derived.set(key, []);
+    }
+    const addresses = derived.get(key);
+    while (addresses.length <= index) {
+        const child = childSeed(seed, addresses.length);
+        const address = kind === 'hot' ? addressFromSeed(child) : coldAddressFromSeed(child);
+        addresses.push(address);
+        if (seed === cachedSeed) {
+            appendFileSync(cacheLocation, `${kind} ${address}\n`);
+        }
+    }
+    return addresses[index];
+};
+
+const loadAddressCache = (seed: string): void => {
+    const lists: Record<Kind, string[]> = {hot: [], cold: []};
+    const lines = existsSync(cacheLocation) ? readFileSync(cacheLocation, 'utf8').split('\n') : [];
+    for (const line of lines) {
+        const [kind, address] = line.split(' ');
+        if (!((kind === 'hot' && /^01[0-9a-f]{64}$/.test(address)) || (kind === 'cold' && /^02[0-9a-f]{64}$/.test(address)))) {
+            break; // the end, or a line cut short by a crash
+        }
+        lists[kind].push(address);
+    }
+    if (lists.hot[0] !== addressFromSeed(childSeed(seed, 0))) {
+        lists.hot = [];
+        lists.cold = [];
+    }
+    writeFileSync(cacheLocation, [...lists.hot.map((a) => `hot ${a}\n`), ...lists.cold.map((a) => `cold ${a}\n`)].join(''),
+        {mode: 0o600});
+    derived.set('hot:' + seed, lists.hot);
+    derived.set('cold:' + seed, lists.cold);
+    cachedSeed = seed;
+};
+
+// The wallet's addresses of one kind, in index order: every one up to the last paid, then GAP unpaid ones.
+const walletAddresses = (seed: string, kind: Kind, used: UsedCheck): string[] => {
+    const addresses: string[] = [];
+    for (let unpaid = 0; unpaid < GAP;) {
+        const address = addressAt(seed, kind, addresses.length);
+        addresses.push(address);
+        unpaid = used(address) ? 0 : unpaid + 1;
+    }
+    return addresses;
+};
+
+// Where the next payment to this wallet goes: its first address never paid, other than those in `avoid`.
+const freshAddress = (seed: string, kind: Kind, used: UsedCheck, avoid: string[] = []): string => {
+    for (let index = 0; ; index++) {
+        const address = addressAt(seed, kind, index);
+        if (!used(address) && !avoid.includes(address)) {
+            return address;
+        }
+    }
+};
+
+// Without the chain's history: paid if it holds unspent coins or a pool transaction pays it. The node also knows the
+// history (blockchain.ts, addressUsed), so an address whose coins were all spent is never handed out again.
+const paidIn = (unspentTxOuts: UnspentTxOut[], txPool: Transaction[]): UsedCheck => {
+    const paid = new Set([...unspentTxOuts.map((u) => u.address), ...txPool.flatMap((tx) => tx.txOuts.map((o) => o.address))]);
+    return (address) => paid.has(address);
+};
 
 const getSeedFromWallet = (): string => {
     return readFileSync(seedLocation, 'utf8').trim();
 };
 
-const getAddressFromWallet = (): string => {
-    return getAddressFromSeed(getSeedFromWallet());
-};
-
-const getColdAddressFromWallet = (): string => {
-    return coldAddressFromSeed(getSeedFromWallet());
-};
-
 const initWallet = () => {
     // let's not override an existing seed
-    if (existsSync(seedLocation)) {
-        return;
+    if (!existsSync(seedLocation)) {
+        writeFileSync(seedLocation, newSeed(), {mode: 0o600});
+        logger('wallet').info('Created a new wallet seed', {file: seedLocation});
     }
-    writeFileSync(seedLocation, newSeed(), {mode: 0o600});
-    logger('wallet').info('Created a new wallet seed', {file: seedLocation});
+    loadAddressCache(getSeedFromWallet());
 };
 
 const deleteWallet = () => {
-    if (existsSync(seedLocation)) {
-        unlinkSync(seedLocation);
-    }
-};
-
-const getBalance = (address: string, unspentTxOuts: UnspentTxOut[]): number => {
-    return _(findUnspentTxOuts(address, unspentTxOuts))
-        .map((uTxO: UnspentTxOut) => uTxO.amount)
-        .sum();
-};
-
-const findUnspentTxOuts = (ownerAddress: string, unspentTxOuts: UnspentTxOut[]) => {
-    return _.filter(unspentTxOuts, (uTxO: UnspentTxOut) => uTxO.address === ownerAddress);
-};
-
-const findTxOutsForAmount = (amount: number, myUnspentTxOuts: UnspentTxOut[]) => {
-    let currentAmount = 0;
-    const includedUnspentTxOuts = [];
-    for (const myUnspentTxOut of myUnspentTxOuts) {
-        includedUnspentTxOuts.push(myUnspentTxOut);
-        currentAmount = currentAmount + myUnspentTxOut.amount;
-        if (currentAmount >= amount) {
-            const leftOverAmount = currentAmount - amount;
-            return {includedUnspentTxOuts, leftOverAmount};
+    for (const file of [seedLocation, cacheLocation]) {
+        if (existsSync(file)) {
+            unlinkSync(file);
         }
     }
-
-    throw Error('not enough coins: required ' + amount + ', available ' + currentAmount +
-        ' in ' + myUnspentTxOuts.length + ' unspent outputs (excluding outputs already spent in the pool)');
 };
 
-const createTxOuts = (receiverAddress: string, myAddress: string, amount, leftOverAmount: number) => {
-    const txOut1: TxOut = new TxOut(receiverAddress, amount);
-    if (leftOverAmount === 0) {
-        return [txOut1];
-    } else {
-        const leftOverTx = new TxOut(myAddress, leftOverAmount);
-        return [txOut1, leftOverTx];
+// The wallet's unspent outputs of one kind, at any of its addresses.
+const findUnspentTxOuts = (seed: string, kind: Kind, unspentTxOuts: UnspentTxOut[], used: UsedCheck): UnspentTxOut[] => {
+    const mine = new Set(walletAddresses(seed, kind, used));
+    return unspentTxOuts.filter((u) => mine.has(u.address));
+};
+
+const getBalance = (seed: string, kind: Kind, unspentTxOuts: UnspentTxOut[], used: UsedCheck): number =>
+    findUnspentTxOuts(seed, kind, unspentTxOuts, used).reduce((sum, u) => sum + u.amount, 0);
+
+// What one input adds (outpoint 36 bytes, witness type 1, public keys, signatures), and so how many fit in one
+// transaction beside two outputs: 12 hot, 8 cold.
+const INPUT_BYTES: Record<Kind, number> = {
+    hot: 37 + SIZES.ecPub + SIZES.pqPub + SIZES.ecSig + SIZES.pqSig,
+    cold: 37 + COLD_SIZES.slhPub + COLD_SIZES.slhSig,
+};
+const maxInputs = (kind: Kind): number => Math.floor((MAX_TX_BYTES - 100) / INPUT_BYTES[kind]);
+
+// Coins covering `amount`, in the order given. Spending reveals an address's public keys, so all of an address's coins
+// go together when they fit in one transaction: none is left behind keys that are now public. (Usually an address
+// holds one coin; more only if a payer reused it, or for a wallet from before fresh addresses.) An address with more
+// coins than fit gives only as many as the amount needs.
+const pickCoins = (amount: number, coins: UnspentTxOut[], limit: number) => {
+    const byAddress = new Map<string, UnspentTxOut[]>();
+    for (const coin of coins) {
+        byAddress.has(coin.address) ? byAddress.get(coin.address).push(coin) : byAddress.set(coin.address, [coin]);
     }
+    const picked: UnspentTxOut[] = [];
+    let total = 0;
+    for (const group of byAddress.values()) {
+        if (total >= amount) {
+            break;
+        }
+        const whole = picked.length + group.length <= limit;
+        for (const coin of group) {
+            if (picked.length === limit || (!whole && total >= amount)) {
+                break;
+            }
+            picked.push(coin);
+            total += coin.amount;
+        }
+    }
+    if (total < amount) {
+        const available = coins.reduce((sum, c) => sum + c.amount, 0);
+        throw Error(available >= amount
+            ? `not enough coins in ${limit} inputs, the most one transaction holds: required ${amount}, they hold ${total}; `
+                + 'send yourself smaller amounts first to consolidate'
+            : `not enough coins: required ${amount}, available ${available} in ${coins.length} unspent outputs `
+                + '(excluding outputs already spent in the pool)');
+    }
+    return {includedUnspentTxOuts: picked, leftOverAmount: total - amount};
 };
 
+// Outputs a pool transaction already spends can't be spent again.
 const filterTxPoolTxs = (unspentTxOuts: UnspentTxOut[], transactionPool: Transaction[]): UnspentTxOut[] => {
-    const txIns: TxIn[] = _(transactionPool)
-        .map((tx: Transaction) => tx.txIns)
-        .flatten()
-        .value();
-    const removable: UnspentTxOut[] = [];
-    for (const unspentTxOut of unspentTxOuts) {
-        const txIn = _.find(txIns, (aTxIn: TxIn) => {
-            return aTxIn.txOutIndex === unspentTxOut.txOutIndex && aTxIn.txOutId === unspentTxOut.txOutId;
-        });
-
-        if (txIn === undefined) {
-
-        } else {
-            removable.push(unspentTxOut);
-        }
-    }
-
-    return _.without(unspentTxOuts, ...removable);
+    const pending = new Set(transactionPool.flatMap((tx) => tx.txIns.map((txIn) => txIn.txOutId + ':' + txIn.txOutIndex)));
+    return unspentTxOuts.filter((u) => !pending.has(u.txOutId + ':' + u.txOutIndex));
 };
 
-// Spends from the hot address, or from the cold one if fromCold; change goes back to the address spent from. The fee
-// is whatever the inputs hold beyond the payment and the change.
-const createTransaction = (receiverAddress: string, amount: number, seed: string,
-                           unspentTxOuts: UnspentTxOut[], txPool: Transaction[], fromCold = false, fee = 0): Transaction => {
+// Spends the wallet's hot coins, or its cold ones if fromCold, from its oldest addresses first; change goes to a fresh
+// address of the same kind. The fee is whatever the inputs hold beyond the payment and the change. `used` should know
+// the chain's history (the node passes it); the default sees only unspent outputs and the pool.
+const createTransaction = (receiverAddress: string, amount: number, seed: string, unspentTxOuts: UnspentTxOut[],
+                           txPool: Transaction[], fromCold = false, fee = 0,
+                           used: UsedCheck = paidIn(unspentTxOuts, txPool)): Transaction => {
     if (!Number.isSafeInteger(amount) || amount <= 0) {
         throw Error('amount must be a positive integer (smallest unit): ' + String(JSON.stringify(amount)).slice(0, 50));
     }
@@ -103,35 +185,32 @@ const createTransaction = (receiverAddress: string, amount: number, seed: string
         throw Error('fee must be a non-negative integer: ' + String(JSON.stringify(fee)).slice(0, 50));
     }
 
-    const myAddress: string = fromCold ? coldAddressFromSeed(seed) : getAddressFromSeed(seed);
-    const myUnspentTxOutsA = unspentTxOuts.filter((uTxO: UnspentTxOut) => uTxO.address === myAddress);
+    const kind: Kind = fromCold ? 'cold' : 'hot';
+    const indexOf = new Map(walletAddresses(seed, kind, used).map((address, index) => [address, index]));
+    const coins = filterTxPoolTxs(unspentTxOuts.filter((u) => indexOf.has(u.address)), txPool)
+        .sort((a, b) => indexOf.get(a.address) - indexOf.get(b.address));
+    const {includedUnspentTxOuts, leftOverAmount} = pickCoins(amount + fee, coins, maxInputs(kind));
 
-    const myUnspentTxOuts = filterTxPoolTxs(myUnspentTxOutsA, txPool);
-
-    // filter from unspentOutputs such inputs that are referenced in pool
-    const {includedUnspentTxOuts, leftOverAmount} = findTxOutsForAmount(amount + fee, myUnspentTxOuts);
-
-    const toUnsignedTxIn = (unspentTxOut: UnspentTxOut) => {
+    const tx: Transaction = new Transaction();
+    tx.txIns = includedUnspentTxOuts.map((unspentTxOut) => {
         const txIn: TxIn = new TxIn();
         txIn.txOutId = unspentTxOut.txOutId;
         txIn.txOutIndex = unspentTxOut.txOutIndex;
         return txIn;
-    };
-
-    const unsignedTxIns: TxIn[] = includedUnspentTxOuts.map(toUnsignedTxIn);
-
-    const tx: Transaction = new Transaction();
-    tx.txIns = unsignedTxIns;
-    tx.txOuts = createTxOuts(receiverAddress, myAddress, amount, leftOverAmount);
+    });
+    tx.txOuts = [new TxOut(receiverAddress, amount)];
+    if (leftOverAmount > 0) {
+        tx.txOuts.push(new TxOut(freshAddress(seed, kind, used, [receiverAddress]), leftOverAmount));
+    }
     tx.id = getTransactionId(tx);
 
-    tx.txIns = tx.txIns.map((txIn: TxIn, index: number) => {
-        txIn.witness = signTxIn(tx, index, seed, unspentTxOuts);
-        return txIn;
+    // Each input is signed with the keys of the address it spends.
+    tx.txIns.forEach((txIn: TxIn, index: number) => {
+        const owner = childSeed(seed, indexOf.get(includedUnspentTxOuts[index].address));
+        txIn.witness = signTxIn(tx, index, owner, unspentTxOuts);
     });
-
     return tx;
 };
 
-export {createTransaction, getAddressFromWallet, getColdAddressFromWallet,
-    getSeedFromWallet, getBalance, initWallet, deleteWallet, findUnspentTxOuts};
+export {createTransaction, deleteWallet, findUnspentTxOuts, freshAddress, getBalance, getSeedFromWallet, initWallet,
+    walletAddresses};

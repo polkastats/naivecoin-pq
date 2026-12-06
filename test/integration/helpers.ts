@@ -5,7 +5,7 @@ import { request } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
 import { join } from 'node:path';
-import { addressFromSeed, newSeed } from '../../src/crypto.js';
+import { addressFromSeed, childSeed, newSeed } from '../../src/crypto.js';
 import { encodeBlock, encodeBlocks, encodeTransaction, encodeTransactions } from '../../src/encoding.js';
 import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } from '../../src/transaction.js';
 
@@ -23,7 +23,23 @@ export const makeNode = (name: string, http: number, p2p: number, dir: string): 
     return { name, http, p2p, seed, address: addressFromSeed(seed), seedFile, dataDir: join(dir, `${name}-data`), log: '' };
 };
 
-// One input (owned by `seed`), the given outputs, hybrid-signed.
+// A node's hot address number `index`: every block it mines, and all its change, goes to a fresh one.
+export const addressAt = (n: TestNode, index: number): string => addressFromSeed(childSeed(n.seed, index));
+
+// The child seed that owns one of `seed`'s hot addresses, for signing as the node would (searches the first 1,000).
+const owners = new Map<string, string>(), searched = new Map<string, number>();
+export const ownerOf = (seed: string, address: string): string => {
+    let index = searched.get(seed) ?? 0;
+    while (!owners.has(address) && index < 1000) {
+        const child = childSeed(seed, index++);
+        owners.set(addressFromSeed(child), child);
+    }
+    searched.set(seed, index);
+    if (!owners.has(address)) { throw Error(`${address} is not one of this seed's first 1,000 addresses`); }
+    return owners.get(address)!;
+};
+
+// One input (owned by `seed`, at any of its addresses), the given outputs, hybrid-signed.
 export const txFrom = (seed: string, utxo: UnspentTxOut, outs: TxOut[]): Transaction => {
     const txIn = new TxIn();
     txIn.txOutId = utxo.txOutId;
@@ -32,7 +48,7 @@ export const txFrom = (seed: string, utxo: UnspentTxOut, outs: TxOut[]): Transac
     tx.txIns = [txIn];
     tx.txOuts = outs;
     tx.id = getTransactionId(tx);
-    txIn.witness = signTxIn(tx, 0, seed, [utxo]);
+    txIn.witness = signTxIn(tx, 0, ownerOf(seed, utxo.address), [utxo]);
     return tx;
 };
 

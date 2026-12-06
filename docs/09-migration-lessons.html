@@ -133,8 +133,9 @@ only one (<a href="04-hybrid-signatures.html#why-hybrid-and-why-and">Chapter 4</
 Changing the signature scheme without changing the address format leaves the biggest exposure in place. Hashed
 addresses (<code>SHA3-256(ecPub ‖ pqPub)</code>) shrink the window for a quantum attack on the ECDSA half from "since
 the coins arrived" to "between broadcast and confirmation". It changes the transaction format, since inputs must carry
-the keys, and the genesis block. It also makes address reuse a security question for wallets
-(<a href="05-wallet.html#address-reuse">Chapter 5</a>).
+the keys, and the genesis block. It also makes address reuse a security question for wallets: this one ended up
+paying every address only once, which in turn needs the chain's history, not just its unspent outputs, to know which
+addresses are still fresh (<a href="05-wallet.html#fresh-addresses">Chapter 5</a>).
 </p>
 
 <h2 id="strict-everything">7. Domain-separate, decode strictly, never throw</h2>
@@ -259,7 +260,7 @@ time.
 <li>Upgrade the toolchain in a separate step, with a baseline smoke test run <em>before</em> and after.</li>
 <li>Pin identifiers (transaction ids, hashes) with tests before swapping any library.</li>
 <li>Use hybrid signatures with an AND rule; test each half failing alone.</li>
-<li>Hide public keys behind hashed addresses; decide how wallets avoid reuse.</li>
+<li>Hide public keys behind hashed addresses, and give wallets a fresh address for every payment.</li>
 <li>Domain-separate signed messages; enforce exact lengths; never throw on untrusted input.</li>
 <li>Pick one canonical binary encoding for everything that is hashed or measured; keep hex and JSON at the edges.</li>
 <li>Measure real sizes and verify times, then set transaction, block and message limits and enforce them in consensus.</li>

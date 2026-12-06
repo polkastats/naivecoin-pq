@@ -33,6 +33,18 @@ export const getTransactionId = (transaction: TxContent): string => {
   return bytesToHex(sha256(utf8ToBytes(txInContent + txOutContent)));
 };
 
+// One wallet seed, many addresses: address number `index` uses this child seed. Index 0 is the wallet seed itself
+// (the wallet's first address, as before fresh addresses); every other index hashes it with a domain tag. There is
+// no public derivation as in Bitcoin's BIP 32 (xpub): ML-DSA and SLH-DSA keys can't be derived from a public key, so
+// only the seed's owner can compute the wallet's addresses.
+export const childSeed = (seedHex: string, index: number): string => {
+  if (!Number.isSafeInteger(index) || index < 0 || index > 0xffffffff) throw Error('address index must be a u32');
+  if (index === 0) return seedHex;
+  const i = new Uint8Array(4);
+  new DataView(i.buffer).setUint32(0, index);
+  return bytesToHex(sha3_256(concatBytes(hexToBytes(seedHex), utf8ToBytes('naivecoin-pq-address'), i)));
+};
+
 // One 32-byte seed drives both key pairs.
 export function keysFromSeed(seedHex: string) {
   const seed = hexToBytes(seedHex);
