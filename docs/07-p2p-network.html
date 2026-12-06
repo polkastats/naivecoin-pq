@@ -92,7 +92,7 @@ people who start their own chains. A peer with another genesis would look like a
 and a peer on an older protocol would misread our messages without either side noticing.
 </p>
 <p>So both sides now send <code>HELLO</code> first, and nothing else is processed until the other's arrives and checks out:</p>
-<pre><code>const PROTOCOL_VERSION = 2; // 2: blocks and transactions in their binary encoding
+<pre><code>const PROTOCOL_VERSION = 3; // 2: blocks and transactions in their binary encoding; 3: proportional difficulty retarget
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 
 // Why this HELLO is unacceptable, or null if it's fine.

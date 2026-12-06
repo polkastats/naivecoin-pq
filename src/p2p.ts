@@ -38,7 +38,7 @@ enum MessageType {
 
 // The handshake. Both sides send HELLO first and process nothing else until the other's arrives: peers on another
 // protocol version or another chain (genesis) are disconnected instead of misunderstanding each other quietly.
-const PROTOCOL_VERSION = 2; // 2: blocks and transactions in their binary encoding
+const PROTOCOL_VERSION = 3; // 2: blocks and transactions in their binary encoding; 3: proportional difficulty retarget
 const HELLO_TIMEOUT_MS = 5000;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 const publicUrl: string | undefined = process.env.P2P_URL; // where other nodes can dial us, if anywhere

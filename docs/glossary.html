@@ -60,7 +60,7 @@
 <dt>Crypto-agility</dt>
 <dd>Being able to add or replace cryptographic schemes without a flag-day migration, for example with an address version byte. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a>, <a href="09-migration-lessons.html#plan-the-next-migration">Ch. 9</a></dd>
 <dt>Difficulty</dt>
-<dd>The number of leading zero bits a block hash must have. Adjusted every 10 blocks to aim for one block per 10 seconds. <a href="02-proof-of-work.html">Ch. 2</a></dd>
+<dd>The number of leading zero bits a block hash must have. Adjusted every 10 blocks, in proportion to how far the last 10 were off one block per 10 seconds: up to two bits (4×) either way. <a href="02-proof-of-work.html#adjusting-the-difficulty">Ch. 2</a></dd>
 <dt>Domain separation</dt>
 <dd>Prefixing signed data with a fixed tag (<code>naivecoin-pq-v1|</code>) so a signature can't be replayed in another context. <a href="04-hybrid-signatures.html#what-exactly-is-signed">Ch. 4</a></dd>
 </dl>
