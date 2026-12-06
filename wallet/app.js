@@ -32,19 +32,23 @@ const paint = () => new Promise((resolve) => setTimeout(resolve, 30)); // let th
 const addressAt = async (kind, index) => {
   const list = derived[kind];
   while (list.length <= index) {
-    const child = childSeed(seed, list.length);
     if (kind === 'cold') { await paint(); } // SLH-DSA key generation: about 0.3 s per address
+    // Another scan may have derived more while this one waited: number the next address only now, so no index is
+    // derived twice.
+    if (list.length > index) { break; }
+    const child = childSeed(seed, list.length);
     list.push(kind === 'hot' ? addressFromSeed(child) : coldAddressFromSeed(child));
   }
   return list[index];
 };
 
-// Ask the node about this wallet's addresses, GAP at a time, until GAP in a row were never paid.
+// Ask the node about this wallet's addresses until GAP in a row were never paid. Each round derives only as many as
+// could still complete that run: cold addresses are slow to derive.
 const scan = async (kind) => {
   const found = [];
   for (let unpaid = 0; unpaid < GAP;) {
     const batch = [];
-    for (let i = 0; i < GAP; i++) { batch.push(await addressAt(kind, found.length + i)); }
+    for (let i = 0; i < GAP - unpaid; i++) { batch.push(await addressAt(kind, found.length + i)); }
     for (const a of (await api('/addresses', { addresses: batch })).addresses) {
       found.push({ ...a, index: found.length });
       unpaid = a.used ? 0 : unpaid + 1;

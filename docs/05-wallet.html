@@ -350,7 +350,7 @@ can refuse one over 64&nbsp;KiB before sending it.</li>
 through the binary encoding and back (anything the encoding has no field for is dropped, and the id is recomputed),
 validates it like one from a peer, adds it to the pool and gossips it. <code>POST /addresses</code> answers, for up to
 100 addresses at once, whether the chain or the pool has ever paid each one, and its unspent outputs. That's what the
-page needs to search for its addresses five at a time and to tell which is fresh.</li>
+page needs to search for its addresses, a few per request, and to tell which is fresh.</li>
 </ul>
 <p>Building the payment is the same four steps as on the node, with one shortcut:</p>
 <pre><code>tx.id = getTransactionId(tx);

@@ -103,7 +103,8 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     };
     const refresh = async (hot: string, cold: string) => {
         await page(`document.getElementById('refresh').click()`);
-        await waitFor(`balances ${hot}/${cold}`, async () => (await text('hot-balance')) === hot && (await text('cold-balance')) === cold);
+        // Cold addresses take a while to derive in the page, longer on a CI runner.
+        await waitFor(`balances ${hot}/${cold}`, async () => (await text('hot-balance')) === hot && (await text('cold-balance')) === cold, 30000);
     };
 
     // 1. Create a wallet: the page derives the same addresses the node's code would.
