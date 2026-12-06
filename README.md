@@ -20,10 +20,13 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   `GET /info` sums up the chain; `GET /blocks?from=&limit=` pages through it (at most 100 blocks; the public API
   serves only pages).
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
+- **Binary encoding** (`src/encoding.ts`, protocol v2): blocks and transactions are hashed, measured, sent between
+  peers and stored in one canonical binary form (fixed-width fields, no hex). The HTTP API stays JSON with hex.
 - **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
 - New genesis block: this chain is incompatible with the original naivecoin.
 
-Costs: each input is ~10.9 KB of JSON instead of ~0.25 KB, so a 1 MiB block holds 94 txs instead of ~1,588.
+Costs: each input is 5,395 bytes instead of ~0.25 KB, so a 1 MiB block holds 191 payments instead of ~1,588
+(94 when blocks were hex JSON).
 See [docs/results.md](docs/results.md) for measurements and [docs/threat-model.md](docs/threat-model.md) for the threat model.
 
 > **Library status:** `@noble/curves` and `@noble/hashes` are independently audited. `@noble/post-quantum` 0.7.1
@@ -40,8 +43,8 @@ npm start                      # HTTP on 3001, P2P on 6001
 npm test                       # unit tests
 npm run test:integration       # local nodes: mine, send, sync, reject tampered/oversized input,
                                # mine a >4 MiB pool across blocks, resolve a fork from the
-                               # fork point, and sync a >16 MiB chain
-                               # in batches (slow: ~1-2 min)
+                               # fork point, and sync a >5 MiB chain
+                               # in batches (slow: a few minutes)
 npm run test:browser           # headless Chrome/Edge drives the browser wallet (CHROME_PATH)
 npm run check:docs             # tutorial: every internal link and anchor resolves
 ```
@@ -63,7 +66,7 @@ Settings (environment variables):
 | `P2P_URL` | unset | This node's address as others can dial it, e.g. `ws://node.example.org:6001`; sent in the handshake |
 | `PEERS` | unset | Bootstrap peers, comma-separated `ws://` URLs; learned peers are kept in `DATA_DIR/peers.json` |
 | `SEED_FILE` | `node/wallet/seed` | The wallet seed (created if missing); the only secret |
-| `DATA_DIR` | `node/data` | The chain (`blocks.jsonl`) and the peer list; each node needs its own |
+| `DATA_DIR` | `node/data` | The chain (`blocks.bin`) and the peer list; each node needs its own |
 | `MINE` | unset | `1`: mine continuously |
 | `MIN_RELAY_FEE` | `0` | Smallest fee the pool accepts; the node's own payments pay at least this |
 | `FAUCET_AMOUNT` | unset | Run a faucet paying this many coins |
@@ -105,7 +108,9 @@ the other two nodes).
 **Consensus changes** (new rules, a new genesis) are coordinated, not negotiated: the change bumps the handshake's
 protocol version or the genesis block, it is announced (an issue in this repository), and every operator updates and
 restarts. Nodes on the old version disconnect from new ones with a clear log line instead of forking quietly, and a node
-whose stored chain no longer validates sets it aside (`blocks.jsonl.invalid-*`) and starts again from genesis.
+whose stored chain no longer validates sets it aside (`blocks.bin.invalid-*`) and starts again from genesis. The
+binary encoding (#66) was such a change: protocol 2 and a new genesis. Addresses and seeds stay the same; only the chain
+starts over (an old `blocks.jsonl` is simply ignored).
 
 ## API
 
@@ -170,11 +175,11 @@ curl http://localhost:3001/peers
 
 | | Value | Where |
 |---|---|---|
-| Max tx size (JSON) | 64 KiB (up to 6 inputs) | `MAX_TX_BYTES`, `src/transaction.ts` |
-| Max block size (JSON) | 1 MiB | `MAX_BLOCK_BYTES`, `src/blockchain.ts` |
-| Max P2P message | 16 MiB | `MAX_P2P_MESSAGE_BYTES`, `src/p2p.ts` |
-| Max blocks / pool txs per P2P response | 4 MiB of JSON | `MAX_BATCH_BYTES`, `src/p2p.ts` |
-| Max pool size | 4 MiB of JSON (~4 blocks) | `MAX_POOL_BYTES`, `src/transactionPool.ts` |
+| Max tx size (binary) | 64 KiB (up to 12 hybrid inputs) | `MAX_TX_BYTES`, `src/transaction.ts` |
+| Max block size (binary) | 1 MiB (~191 payments) | `MAX_BLOCK_BYTES`, `src/blockchain.ts` |
+| Max P2P message | 5 MiB | `MAX_P2P_MESSAGE_BYTES`, `src/p2p.ts` |
+| Max blocks / pool txs per P2P response | 4 MiB (binary) | `MAX_BATCH_BYTES`, `src/p2p.ts` |
+| Max pool size | 4 MiB (binary, ~4 blocks) | `MAX_POOL_BYTES`, `src/transactionPool.ts` |
 
 Chains of any size sync in batches (`QUERY_BLOCKS` / `RESPONSE_BLOCKS`): see
 [P2P chain sync](docs/results.md#p2p-chain-sync-paginated).

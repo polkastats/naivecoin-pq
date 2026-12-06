@@ -61,6 +61,7 @@ chain, toy or not.
 <tr><td>5</td><td>Multi-node integration tests</td><td>Tests strong enough to catch regressions</td></tr>
 <tr><td>6</td><td>Measurements</td><td>Size, not CPU, is the bill</td></tr>
 <tr><td>+</td><td>Bug fixes, paginated sync</td><td>Seven consensus bugs; sync broke past 16&nbsp;MiB</td></tr>
+<tr><td>+</td><td>Binary encoding (protocol 2)</td><td>Half of every transaction was hex; the encoding was inside the block hash, so removing it was a hard fork</td></tr>
 </tbody>
 </table>
 </div>
@@ -140,19 +141,26 @@ the keys, and the genesis block. It also makes address reuse a security question
 <ul>
 <li><strong>Domain separation.</strong> Sign <code>"naivecoin-pq-v1|" ‖ txId</code>, not the bare id, so signatures can't be replayed in another context or version.</li>
 <li><strong>Exact lengths.</strong> Every key and signature has one valid size, checked before any parsing library sees it.</li>
+<li><strong>One canonical encoding.</strong> What gets hashed and measured has exactly one byte form, and the decoder accepts nothing else (<a href="08-costs.html#binary-encoding">Chapter 8</a>).</li>
 <li><strong>Return false, never throw</strong> on untrusted input. A verifier that throws is a remote crash button.</li>
 </ul>
 
 <h2 id="size-is-the-bill">8. Size is the bill: measure, then set limits</h2>
 <p>
-Hybrid inputs are 43× larger. Verification only doubles. Before setting any limit, measure real transactions;
-our 64&nbsp;KiB limit allows six inputs with 60 bytes to spare, a fact wallets need to know. Then enforce limits
-<em>in consensus</em> (transaction validation), not only at the pool, or miners can bypass them
+Hybrid inputs are 21× larger (43× when they were hex JSON). Verification only doubles. Before setting any limit,
+measure real transactions: our 64&nbsp;KiB limit allows twelve inputs with 706 bytes to spare, a fact wallets need to
+know. Then enforce limits <em>in consensus</em> (transaction validation), not only at the pool, or miners can bypass them
 (<a href="06-transaction-pool.html#size-limits">Chapter 6</a>).
+</p>
+<p>
+Look at the encoding before the cryptography. Half of every hex-JSON transaction was hex, not keys or signatures. A
+binary encoding won that half back without touching a single signature
+(<a href="08-costs.html#binary-encoding">Chapter 8</a>), but because the JSON text was inside the block hash and every
+limit, it took a hard fork. Choosing a canonical binary form at the start would have been cheaper.
 </p>
 
 <h2 id="bigger-data-breaks-assumptions">9. Bigger data breaks old assumptions</h2>
-<p>When every message gets 17–43× bigger, things that "always worked" stop working:</p>
+<p>When every message gets 8–43× bigger, things that "always worked" stop working:</p>
 <div class="table-wrap">
 <table>
 <thead><tr><th>Assumption</th><th>What happened</th><th>Fix</th></tr></thead>
@@ -161,7 +169,7 @@ our 64&nbsp;KiB limit allows six inputs with 60 bytes to spare, a fact wallets n
 <tr><td>The whole pool fits in one message</td><td>~1,500 transactions would exceed it</td><td>Pool responses capped at 4&nbsp;MiB</td></tr>
 <tr><td>The whole pool fits in one block</td><td>From ~95 waiting payments on, every mined block was too big: mining stopped</td><td>Fill blocks within <code>MAX_BLOCK_BYTES</code>; cap the pool at 4&nbsp;MiB (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>)</td></tr>
 <tr><td>Re-broadcasting the pool is cheap</td><td>Once per accepted transaction: ~1.5&nbsp;GB per peer for a full pool</td><td>Once per received batch</td></tr>
-<tr><td>Request bodies are small</td><td>Express's default 100&nbsp;KB limit would block a block</td><td>Limit raised to <code>MAX_BLOCK_BYTES</code></td></tr>
+<tr><td>Request bodies are small</td><td>Express's default 100&nbsp;KB limit would block a block</td><td>Limit raised to three times <code>MAX_BLOCK_BYTES</code> (JSON spells each byte as two hex characters)</td></tr>
 <tr><td>Logging a message is cheap</td><td>Nodes logged whole chains, transactions and pools: megabytes per sync, 22–34&nbsp;KB per node for one payment</td><td>Log ids, sizes and counts instead: under 1&nbsp;KB per payment, enforced by a test</td></tr>
 <tr><td>HTTP keep-alive is harmless</td><td>~1&nbsp;MiB uploads on reused sockets hit <code>ECONNRESET</code> in tests</td><td>Fresh connection per request in the test helper</td></tr>
 </tbody>
@@ -252,6 +260,7 @@ time.
 <li>Use hybrid signatures with an AND rule; test each half failing alone.</li>
 <li>Hide public keys behind hashed addresses; decide how wallets avoid reuse.</li>
 <li>Domain-separate signed messages; enforce exact lengths; never throw on untrusted input.</li>
+<li>Pick one canonical binary encoding for everything that is hashed or measured; keep hex and JSON at the edges.</li>
 <li>Measure real sizes and verify times, then set transaction, block and message limits and enforce them in consensus.</li>
 <li>Re-check every "fits in one message / request / log line" assumption in the network and APIs.</li>
 <li>Expect to find old bugs; write a failing test for each before fixing it.</li>

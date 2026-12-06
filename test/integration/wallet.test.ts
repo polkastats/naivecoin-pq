@@ -75,10 +75,11 @@ test('POST /transaction accepts a transaction signed elsewhere, and rejects tamp
         const res = await post(A, '/transaction', bad);
         assert.equal(res.status, 400, JSON.stringify(bad).slice(0, 80));
     }
-    const res = await post(A, '/transaction', tx);
+    // Fields the binary encoding doesn't have never reach the pool: it holds what every peer will see.
+    const res = await post(A, '/transaction', { ...tx, memo: 'x'.repeat(1000) });
     assert.equal(res.status, 200, String(res.body));
     assert.deepEqual(res.body, { id: tx.id });
-    assert.deepEqual((await get(A, '/transactionPool')).map((t: Transaction) => t.id), [tx.id]);
+    assert.deepEqual(await get(A, '/transactionPool'), [JSON.parse(JSON.stringify(tx))]);
 
     assert.equal((await post(A, '/mineBlock')).status, 200);
     const amounts = async (a: string) => ((await get(A, `/address/${a}`)).unspentTxOuts as UnspentTxOut[]).map((u) => u.amount);

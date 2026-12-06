@@ -1,46 +1,65 @@
-// The chain on disk: DATA_DIR/blocks.jsonl, one block per line (JSON). Accepted blocks are appended; a replaced chain
-// is written to a temporary file and renamed over the old one, so a crash never leaves half of two chains.
+// The chain on disk: DATA_DIR/blocks.bin, one record per block: its length (u32, big-endian), then the block's binary
+// encoding (encoding.ts). Accepted blocks are appended; a replaced chain is written to a temporary file and renamed
+// over the old one, so a crash never leaves half of two chains.
 import {appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'fs';
 import {join} from 'path';
+import {decodeBlock, encodeBlock} from './encoding.js';
 
 const dataDir: string = process.env.DATA_DIR || 'node/data';
-const blocksFile: string = join(dataDir, 'blocks.jsonl');
+const blocksFile: string = join(dataDir, 'blocks.bin');
 
-// The stored blocks, or null if there are none or the file can't be parsed. A torn last line (a crash while
-// appending) is dropped; damage anywhere else makes the whole file unusable.
+const record = (block: unknown): Buffer => {
+    const bytes = encodeBlock(block);
+    const out = Buffer.alloc(4 + bytes.length);
+    out.writeUInt32BE(bytes.length, 0);
+    out.set(bytes, 4);
+    return out;
+};
+
+// The stored blocks, or null if there is no file or it can't be read. Records are read up to the first one that is
+// incomplete or doesn't decode, and the rest is dropped: a crash while appending leaves exactly that, a torn last
+// record. (Damage further up drops more; the blocks read are validated like a peer's, and peers fill in the rest.)
 const loadBlocks = (): unknown[] | null => {
     if (!existsSync(blocksFile)) {
         return null;
     }
+    let file: Buffer;
     try {
-        const lines = readFileSync(blocksFile, 'utf8').split('\n').filter((line) => line.trim() !== '');
-        const blocks: unknown[] = [];
-        for (let i = 0; i < lines.length; i++) {
-            try {
-                blocks.push(JSON.parse(lines[i]));
-            } catch (e) {
-                if (i < lines.length - 1) {
-                    throw e;
-                }
-                console.log('dropping incomplete last line of %s', blocksFile);
-            }
-        }
-        return blocks;
+        file = readFileSync(blocksFile);
     } catch (e) {
         console.log('could not read %s: %s', blocksFile, e.message);
         return null;
     }
+    const blocks: unknown[] = [];
+    let at = 0;
+    while (at < file.length) {
+        try {
+            if (at + 4 > file.length) {
+                throw Error('incomplete length');
+            }
+            const end = at + 4 + file.readUInt32BE(at);
+            if (end > file.length) {
+                throw Error('incomplete record');
+            }
+            blocks.push(decodeBlock(file.subarray(at + 4, end)));
+            at = end;
+        } catch (e) {
+            console.log('dropping the last %d bytes of %s (%s)', file.length - at, blocksFile, e.message);
+            break;
+        }
+    }
+    return blocks;
 };
 
 const appendBlock = (block: unknown): void => {
     mkdirSync(dataDir, {recursive: true});
-    appendFileSync(blocksFile, JSON.stringify(block) + '\n');
+    appendFileSync(blocksFile, record(block));
 };
 
 const saveChain = (blocks: unknown[]): void => {
     mkdirSync(dataDir, {recursive: true});
     const tmp = blocksFile + '.tmp';
-    writeFileSync(tmp, blocks.map((b) => JSON.stringify(b)).join('\n') + '\n');
+    writeFileSync(tmp, Buffer.concat(blocks.map(record)));
     renameSync(tmp, blocksFile);
 };
 

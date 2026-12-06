@@ -276,10 +276,11 @@ ECDSA adds nothing. Hash-only is the point.
   "pqSig": "1e93a0d4…  (6,618 hex characters)"
 }</code></pre>
 <p>
-Binary, that's 33 + 1,952 + 64 + 3,309 = <strong>5,358 bytes</strong> per input. Hex in JSON doubles it, and with
-field names an input costs about <strong>10,866 bytes</strong> on the wire, against about 251 for an original
-Naivecoin input. A cold (<code>02</code>) witness has two fields, <code>slhPub</code> and <code>slhSig</code>: 7,888
-bytes binary, about 15,900 on the wire.
+That's 33 + 1,952 + 64 + 3,309 = <strong>5,358 bytes</strong> per input. Hex doubles it: in the JSON the HTTP API shows,
+with field names, an input is about 10,866 bytes. Between nodes and on disk it travels in the binary encoding
+(<a href="08-costs.html#binary-encoding">Chapter 8</a>): the 5,358 bytes plus 37 for the outpoint and a witness type
+byte, <strong>5,395 bytes</strong>, against about 251 for an original Naivecoin input. A cold (<code>02</code>) witness
+has two fields, <code>slhPub</code> and <code>slhSig</code>: 7,888 bytes, 7,925 per input.
 </p>
 
 <h2>What exactly is signed</h2>
@@ -379,6 +380,11 @@ invalid, never an exception</strong>. The tests try every way we could think of 
 </tbody>
 </table>
 </div>
+<p>
+The binary encoding adds a second line of defence. A key or signature of the wrong length can't even be sent between
+nodes, because the encoding has no room for one: field sizes follow from the witness type, and the decoder rejects
+truncated data and trailing bytes. The verifier's length checks still run, for transactions that arrive as JSON.
+</p>
 <p>
 The "one half invalid" tests use a <em>well-formed</em> signature by the same key over a different message, not random
 bytes. That way the rejection comes from the AND logic, not from a decoding failure that would hide a bug in it. We

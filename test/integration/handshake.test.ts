@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { get, makeNode, post, RawPeer, rawPeer, startNode, stopNode, waitFor } from './helpers.js';
+import { get, makeNode, post, RawPeer, rawPeer, RESPONSE_BLOCKCHAIN, sendBlocks, startNode, stopNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-hello-'));
 const A = makeNode('A', 3131, 6131, dir);
@@ -28,12 +28,12 @@ test('a valid HELLO is answered with HELLO, then the usual queries', async () =>
     assert.equal(types(ws)[0], 7);
     const hello = await new Promise<any>((resolve) => {
         const peer = new WebSocket(`ws://localhost:${A.p2p}`);
-        peer.on('message', (raw) => {
-            const m = JSON.parse(raw.toString());
+        peer.on('message', (raw, isBinary) => {
+            const m = isBinary ? {} : JSON.parse(raw.toString());
             if (m.type === 7) { resolve(JSON.parse(m.data)); peer.close(); }
         });
     });
-    assert.equal(hello.protocol, 1);
+    assert.equal(hello.protocol, 2);
     assert.equal(hello.genesis, (await get(A, '/blocks'))[0].hash);
     assert.match(hello.nodeId, /^[0-9a-f]{32}$/);
     ws.close();
@@ -46,7 +46,7 @@ test('a valid HELLO is answered with HELLO, then the usual queries', async () =>
 test('another genesis or protocol version, or a malformed HELLO, is disconnected', async () => {
     const cases: [Record<string, unknown>, RegExp][] = [
         [{ genesis: 'ab'.repeat(32) }, /different genesis block/],
-        [{ protocol: 2 }, /protocol version 2, we speak 1/],
+        [{ protocol: 1 }, /protocol version 1, we speak 2/],
         [{ nodeId: 'not hex' }, /malformed node id/],
         [{ url: 'http://example.com' }, /malformed url/],
     ];
@@ -62,7 +62,7 @@ test('another genesis or protocol version, or a malformed HELLO, is disconnected
 test('messages before HELLO are ignored, and a silent peer is dropped after 5 s', async () => {
     const ws = await rawPeer(A, null);
     // An announcement of a taller chain would normally start a sync (QUERY_BLOCKS, type 5).
-    ws.send(JSON.stringify({ type: 2, data: JSON.stringify([{ index: 99, hash: 'ab'.repeat(32), previousHash: 'cd'.repeat(32), timestamp: 1, data: [], difficulty: 0, nonce: 0 }]) }));
+    sendBlocks(ws, RESPONSE_BLOCKCHAIN, [{ index: 99, previousHash: 'cd'.repeat(32), timestamp: 1, data: [], difficulty: 0, nonce: 0 }]);
     await waitFor('ignored', async () => /message type 2 before HELLO ignored/.test(A.log));
     const t0 = Date.now();
     await closed(ws);

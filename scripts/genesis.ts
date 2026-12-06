@@ -6,4 +6,4 @@ import { calculateHash } from '../src/blockchain.js';
 
 const tx = getCoinbaseTransaction(getAddressFromSeed(newSeed()), 0);
 const timestamp = Math.round(Date.now() / 1000);
-console.log(JSON.stringify({ tx, timestamp, hash: calculateHash(0, '', timestamp, [tx], 0, 0) }, null, 2));
+console.log(JSON.stringify({ tx, timestamp, hash: calculateHash(0, '0'.repeat(64), timestamp, [tx], 0, 0) }, null, 2));

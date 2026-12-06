@@ -9,7 +9,10 @@ import _ from 'lodash';
 import { signHybrid } from '../../src/crypto.js';
 import { getTransactionId, signTxIn, Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
-import { alive, get, getRaw, makeNode, post, rawPeer, sleep, startNode, TestNode, waitFor } from './helpers.js';
+import {
+    alive, get, getRaw, makeNode, post, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, sendTransactions, sleep,
+    startNode, TestNode, waitFor,
+} from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-'));
 const nodes: TestNode[] = ['A', 'B', 'C'].map((name, i) => makeNode(name, 3201 + i, 6201 + i, dir));
@@ -59,7 +62,7 @@ test('the HTTP API answers bad requests with the right status and a plain messag
     const posts: [string, unknown, number, RegExp][] = [
         ['/mineRawBlock', {}, 400, /data must be an array/],
         ['/mineRawBlock', { data: 'x' }, 400, /data must be an array/],
-        ['/mineRawBlock', { data: [null] }, 400, /could not generate block/],
+        ['/mineRawBlock', { data: [null] }, 400, /transaction: expected an object/],
         ['/addPeer', {}, 400, /peer must be a ws/],
         ['/addPeer', { peer: 'nope' }, 400, /peer must be a ws/],
         ['/addPeer', { peer: 'ws://' }, 400, /invalid peer/],
@@ -116,12 +119,12 @@ test('tampered tx over P2P is rejected, the node survives, the honest tx is acce
         _.merge(_.cloneDeep(good), { txIns: [{ witness: { pqSig: other.pqSig } }] }),           // ECDSA ok, ML-DSA bad
         _.merge(_.cloneDeep(good), { txIns: [{ witness: { ecSig: other.ecSig } }] }),           // ML-DSA ok, ECDSA bad
         _.merge(_.cloneDeep(good), { txIns: [{ witness: signHybrid(B.seed, good.id) }] }),      // keys != address
-        _.merge(_.cloneDeep(good), { txIns: [{ witness: { pqPub: good.txIns[0].witness.pqPub + '00' } }] }),
         twice,
+        // (A key or signature of the wrong length can't even be sent: the binary encoding has no room for one.)
     ];
     const ws = await rawPeer(A);
     for (const t of tampered) {
-        ws.send(JSON.stringify({ type: 4, data: JSON.stringify([t]) }));
+        sendTransactions(ws, [t]);
     }
     await sleep(800);
     assert.equal(await alive(A), true);
@@ -129,15 +132,22 @@ test('tampered tx over P2P is rejected, the node survives, the honest tx is acce
     assert.match(A.log, /invalid txIn witness/);
     assert.match(A.log, /duplicate txIn/);
 
-    ws.send(JSON.stringify({ type: 4, data: JSON.stringify([good]) }));
+    sendTransactions(ws, [good]);
     await waitFor('honest tx in A pool', async () => (await get(A, '/transactionPool')).length === 1);
     await waitFor('honest tx gossiped to C', async () => (await get(C, '/transactionPool')).length === 1);
     ws.close();
 });
 
 test('malformed and oversized WebSocket messages do not crash the node', async () => {
-    const ws = await rawPeer(A);
+    // Frames that don't decode exactly: empty, truncated, trailing bytes, a bogus count, a type that isn't binary.
+    const binaryJunk = [
+        Buffer.of(), Buffer.of(2), Buffer.of(4), Buffer.of(2, 0, 0, 0, 1), Buffer.of(4, 0, 0, 0, 1, 1, 2, 3),
+        Buffer.of(6, 0, 0, 0, 0, 0), Buffer.of(2, 0, 0, 0, 0, 7), Buffer.of(4, 0xff, 0xff, 0xff, 0xff), Buffer.of(0),
+        Buffer.of(9, 0), Buffer.from([0xff, 0x00, 0xfe]),
+    ];
     const junk = [
+        // blocks and transactions must come as binary frames
+        '{"type":2,"data":"[]"}', '{"type":4,"data":"[]"}',
         'not json', '{', '42', 'null', '[]', '{"type":99,"data":null}', '{"type":"2","data":"[]"}',
         '{"type":2,"data":5}', '{"type":2,"data":"5"}', '{"type":2,"data":"[null]"}', '{"type":2,"data":"[{}]"}',
         '{"type":2,"data":"[{\\"index\\":99,\\"hash\\":\\"x\\",\\"previousHash\\":\\"y\\",\\"timestamp\\":1,\\"data\\":null}]"}',
@@ -148,17 +158,19 @@ test('malformed and oversized WebSocket messages do not crash the node', async (
         '{"type":6,"data":"[]"}', '{"type":6,"data":"[null]"}', '{"type":6,"data":"{}"}',
     ];
     // Each malformed message costs 10 points: the peer is cut off at 100, and the node keeps running.
-    const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
-    for (const m of junk) { ws.send(m); }
-    ws.send(Buffer.from([0xff, 0x00, 0xfe]));
-    await cutOff;
+    for (const batch of [binaryJunk, junk]) {
+        const ws = await rawPeer(A);
+        const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
+        for (const m of batch) { ws.send(m); }
+        await cutOff;
+    }
     assert.equal(await alive(A), true);
     await waitFor('disconnected for misbehaving', async () => /disconnecting misbehaving peer/.test(A.log));
 
-    // > 16 MiB: ws closes this connection with 1009 (message too big); the node keeps running.
+    // > 5 MiB: ws closes this connection with 1009 (message too big); the node keeps running.
     const big = await rawPeer(A);
     const closed = new Promise<number>((r) => big.once('close', (code) => r(code)));
-    big.send('x'.repeat(16 * 1024 * 1024 + 1));
+    big.send('x'.repeat(5 * 1024 * 1024 + 1));
     assert.equal(await closed, 1009);
     await sleep(300);
     assert.equal(await alive(A), true);
@@ -175,13 +187,14 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     const tip = chainBefore[chainBefore.length - 1];
     const ws = await rawPeer(A);
     const queries: any[] = [];
-    ws.on('message', (raw) => {
-        const m = JSON.parse(raw.toString());
+    ws.on('message', (raw, isBinary) => {
+        const m = isBinary ? {} : JSON.parse(raw.toString());
         if (m.type === 5) { queries.push(JSON.parse(m.data)); }
     });
-    const fake = { index: 1000, hash: 'ab'.repeat(32), previousHash: 'cd'.repeat(32), timestamp: Math.round(Date.now() / 1000), data: [], difficulty: 0, nonce: 0 };
-    const announce = () => ws.send(JSON.stringify({ type: 2, data: JSON.stringify([fake]) })); // "I'm at block 1000"
-    const serve = (blocks: unknown[]) => ws.send(JSON.stringify({ type: 6, data: JSON.stringify(blocks) }));
+    const now = Math.round(Date.now() / 1000);
+    const fake = { index: 1000, previousHash: 'cd'.repeat(32), timestamp: now, data: [], difficulty: 0, nonce: 0 };
+    const announce = () => sendBlocks(ws, RESPONSE_BLOCKCHAIN, [fake]); // "I'm at block 1000"
+    const serve = (blocks: unknown[]) => sendBlocks(ws, RESPONSE_BLOCKS, blocks);
 
     // 1. The first batch must start right after a block A holds...
     announce();
@@ -197,10 +210,11 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     serve([{ ...fake, index: tip.index }]); // claims the fork is at tip - 1, but previousHash is not that block's
     await waitFor('sync aborted', async () => new RegExp(`invalid block ${tip.index} during sync: sync aborted`).test(A.log));
 
-    // 2. A block that links to A's tip but whose hash doesn't match its contents.
+    // 2. A block that links to A's tip but is dated an hour ahead. (Its hash can't lie: blocks travel without one,
+    // and the receiver computes it.)
     announce();
     await waitFor('A asks a third time', async () => queries.length === 3);
-    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash };
+    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, timestamp: now + 3600 };
     const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
     serve([forged]);
     await waitFor('sync aborted', async () => new RegExp(`invalid block ${forged.index} during sync: sync aborted`).test(A.log));

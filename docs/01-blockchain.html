@@ -66,7 +66,7 @@ hashes ignore the most important part of each block.
 <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>index</code></td><td>Height of the block; the genesis block is 0.</td></tr>
-<tr><td><code>hash</code></td><td>SHA-256 of all the other fields (see below), as 64 hex characters.</td></tr>
+<tr><td><code>hash</code></td><td>SHA-256 of a binary header that covers all the other fields (see below), as 64 hex characters. Peers and the disk never carry it: every node computes it.</td></tr>
 <tr><td><code>previousHash</code></td><td>The <code>hash</code> of the block before it. This is the link that makes it a chain.</td></tr>
 <tr><td><code>timestamp</code></td><td>Unix time in seconds, set by the miner.</td></tr>
 <tr><td><code>data</code></td><td>The transactions. The first one is always the coinbase (<a href="03-transactions.html">Chapter 3</a>).</td></tr>
@@ -86,16 +86,16 @@ hashes ignore the most important part of each block.
   <g font-size="12">
     <rect x="10" y="20" width="220" height="150" rx="10" class="box"/>
     <text x="24" y="44" font-weight="700" font-size="14">Block 0 (genesis)</text>
-    <text x="24" y="68" class="muted">previousHash</text><text x="216" y="68" text-anchor="end" class="mono">""</text>
+    <text x="24" y="68" class="muted">previousHash</text><text x="216" y="68" text-anchor="end" class="mono">00…00</text>
     <text x="24" y="90" class="muted">data</text><text x="216" y="90" text-anchor="end">[coinbase]</text>
     <text x="24" y="112" class="muted">difficulty, nonce</text><text x="216" y="112" text-anchor="end" class="mono">0, 0</text>
     <rect x="18" y="128" width="204" height="30" rx="6" class="box-accent"/>
-    <text x="24" y="148" class="muted">hash</text><text x="216" y="148" text-anchor="end" class="mono">d766…cadd1</text>
+    <text x="24" y="148" class="muted">hash</text><text x="216" y="148" text-anchor="end" class="mono">0c81…ffa9</text>
 
     <rect x="270" y="20" width="220" height="150" rx="10" class="box"/>
     <text x="284" y="44" font-weight="700" font-size="14">Block 1</text>
     <rect x="278" y="52" width="204" height="24" rx="6" class="box-accent"/>
-    <text x="284" y="68" class="muted">previousHash</text><text x="476" y="68" text-anchor="end" class="mono">d766…cadd1</text>
+    <text x="284" y="68" class="muted">previousHash</text><text x="476" y="68" text-anchor="end" class="mono">0c81…ffa9</text>
     <text x="284" y="90" class="muted">data</text><text x="476" y="90" text-anchor="end">[coinbase, tx…]</text>
     <text x="284" y="112" class="muted">difficulty, nonce</text><text x="476" y="112" text-anchor="end" class="mono">0, 3</text>
     <rect x="278" y="128" width="204" height="30" rx="6" class="box-accent"/>
@@ -118,27 +118,35 @@ hashes ignore the most important part of each block.
 
 <h2>Hashing a block</h2>
 <p>
-The hash is computed in two steps. First the transactions are serialized to JSON and hashed into a
-<em>data hash</em>; then the header fields and that data hash are concatenated and hashed again:
+The hash is computed in two steps. First the transactions, in their binary encoding
+(<a href="08-costs.html#binary-encoding">Chapter 8</a>), are hashed into a <em>data hash</em>. Then an 88-byte binary
+header holding the other fields and that data hash is hashed again:
 </p>
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/blockchain.ts">src/blockchain.ts</a></p>
-<pre><code>const sha256Hex = (s: string): string =&gt; bytesToHex(sha256(utf8ToBytes(s)));
+<pre><code>// Commits to every transaction, witnesses included: the hash of their binary encoding (encoding.ts).
+const hashData = (data: Transaction[]): string =&gt; transactionsHash(data);
 
-// Commits to every transaction, witnesses included.
-const hashData = (data: Transaction[]): string =&gt; sha256Hex(JSON.stringify(data));
-
-const hashHeader = (index: number, previousHash: string, timestamp: number, dataHash: string,
-                    difficulty: number, nonce: number): string =&gt;
-    sha256Hex(index + previousHash + timestamp + dataHash + difficulty + nonce);
-
+// The block hash: SHA-256 over the 88-byte binary header (encoding.ts), which holds hashData instead of the txs.
 const calculateHash = (index: number, previousHash: string, timestamp: number, data: Transaction[],
                        difficulty: number, nonce: number): string =&gt;
-    hashHeader(index, previousHash, timestamp, hashData(data), difficulty, nonce);</code></pre>
+    blockHasher(index, previousHash, timestamp, hashData(data), difficulty)(nonce);</code></pre>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/encoding.ts">src/encoding.ts</a></p>
+<pre><code>//   index u32 | previousHash 32 | timestamp u64 | SHA-256(encoded transactions) 32 | difficulty u32 | nonce u64
+// Returns a function of the nonce, so mining builds the header once and only rewrites its last 8 bytes.
+export const blockHasher = (index, previousHash, timestamp, dataHash, difficulty) =&gt; {
+  // ... write the fields, nonce 0, into one 88-byte array: header
+  return (nonce: number): string =&gt; {
+    view.setBigUint64(80, BigInt(nonce));
+    return bytesToHex(sha256(header));
+  };
+};</code></pre>
 <p>
-The split matters for mining. A full block is about 1&nbsp;MiB of JSON, and the miner may try millions of
-nonces. Only the header changes between attempts, so the miner computes <code>hashData</code> once and then
-hashes a short string per nonce. Bitcoin does the same thing with a Merkle root; a flat hash of the JSON is the
-simplest version of the idea.
+The split matters for mining. A full block is about 1&nbsp;MiB, and the miner may try millions of nonces. Only the
+nonce (and now and then the timestamp) changes between attempts, so the miner computes <code>hashData</code> once and
+then hashes 88 bytes per nonce, rewriting just the last eight. Bitcoin does the same with an 80-byte header and a Merkle
+root; a flat hash of all the transactions is the simplest version of the idea. Every integer has a fixed width and every
+hash is 32 raw bytes, so no two different headers can produce the same bytes. (Gluing strings together, as upstream did,
+can: index 1 and timestamp 23 read the same as index 12 and timestamp 3.)
 </p>
 
 <div class="callout bug"><span class="callout-title">Upstream bug: the hash ignored the transactions</span>
@@ -160,8 +168,9 @@ paying a thief, and checks that the stolen block is rejected.
 Quantum computers don't break hash functions the way they break ECDSA. Grover's algorithm speeds up a brute-force
 preimage search quadratically, which leaves SHA-256 with about 128 bits of security. That's fine. So the
 migration kept SHA-256 for block hashes, transaction ids and proof of work, and only swapped the library
-(<code>crypto-js</code> → <code>@noble/hashes</code>). A test pins the output to the old library's value to prove
-the swap changed nothing.
+(<code>crypto-js</code> → <code>@noble/hashes</code>). A test pins a transaction id to the old library's value to prove
+the swap changed nothing. Block hashes changed later, on purpose: they now cover the binary encoding instead of a
+string.
 </div>
 
 <h2>The genesis block</h2>
@@ -169,26 +178,28 @@ the swap changed nothing.
 The first block is hard-coded. Every node starts from it, and a chain whose block 0 differs is rejected
 outright:
 </p>
-<pre><code>// New chain for the versioned hybrid-address format (no migration from earlier chains).
+<pre><code>// New chain for protocol v2: blocks and transactions hashed in their binary encoding (no migration from earlier chains).
 const genesisTransaction = {
-    'id': 'a32747f307652a0520625a9eb5711e010b8687337a3870af844aafcd98038967',
-    'txIns': [{'txOutId': '', 'txOutIndex': 0, 'witness': null}],
+    'id': '7c1e0ad18cefbdf0ed51afbad8e86342fc399ef9fa9cd3aef0491771e8e3a588',
+    'txIns': [{'txOutId': '0'.repeat(64), 'txOutIndex': 0, 'witness': null}],
     'txOuts': [{
-        'address': '01a091945aa2db984679d0fec9b4a8395d59befaf0cf3b8d0364b9017d608dfa45',
+        'address': '01a29353f868e6a60be8da1225047ba7fffd000e425567e5d0cbc3a649272c0d99',
         'amount': 50
     }]
 };
 
 const genesisBlock: Block = new Block(
-    0, '3cdd05e11afffdbf44a846fe01e70baa64d55341353385a07542b4651e4b9904', '', 1796479930, [genesisTransaction], 0, 0
+    0, '0c818e5fbfafda9879b8c673ff7196463b81b4f1f9ce7f13a59628171e79ffa9', '0'.repeat(64), 1796550429,
+    [genesisTransaction], 0, 0
 );</code></pre>
 <p>
 The address is 66 hex characters: a version byte and a hash of two public keys
 (<a href="04-hybrid-signatures.html#versioned-addresses">Chapter 4</a>).
 The original genesis paid a 130-character raw ECDSA public key, which the new address rules reject, so the
-migration started a new chain. <code>scripts/genesis.ts</code> generated this block from a random seed and then
-threw the seed away, so nobody can spend the genesis coins. The order of the keys in the literal matters: the block
-hash covers the transactions' JSON, so the literal keeps the order in which the script hashed them.
+migration started a new chain. Two later consensus changes each started another: versioned addresses, and the binary
+encoding, which changed every block hash. <code>scripts/genesis.ts</code> generated this block from a random seed and
+then threw the seed away, so nobody can spend the genesis coins. The binary encoding has no room for empty strings:
+genesis has no previous block and the coinbase spends no output, so both are 32 zero bytes.
 </p>
 <div class="callout bug"><span class="callout-title">Upstream curiosity: a genesis hash nobody computed</span>
 While pinning the hash function, the original genesis hash <code>91a73664…</code> turned out not to be the
@@ -211,14 +222,15 @@ then the link to the previous block, the timestamp and finally the hash:
         &amp;&amp; Array.isArray(block.data)
         // difficulty = required leading zero bits of a 256-bit hash; '0'.repeat() must get a sane integer
         &amp;&amp; Number.isInteger(block.difficulty) &amp;&amp; block.difficulty &gt;= 0 &amp;&amp; block.difficulty &lt;= 256
-        &amp;&amp; Number.isSafeInteger(block.nonce) &amp;&amp; block.nonce &gt;= 0;
+        &amp;&amp; Number.isSafeInteger(block.nonce) &amp;&amp; block.nonce &gt;= 0
+        &amp;&amp; hasEncoding(block);   // exact lengths, lowercase hex, integer ranges: see Chapter 8
 };
 
 const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean =&gt; {
     if (!isValidBlockStructure(newBlock)) {
         return false;
     }
-    if (getBlockSize(newBlock) &gt; MAX_BLOCK_BYTES) {   // 1 MiB of JSON
+    if (getBlockSize(newBlock) &gt; MAX_BLOCK_BYTES) {   // 1 MiB of binary encoding
         return false;
     }
     if (previousBlock.index + 1 !== newBlock.index) {
@@ -324,8 +336,8 @@ Undo data lives in memory and is rebuilt when the stored chain is validated on s
 
 <h2 id="keeping-the-chain-on-disk">Keeping the chain on disk</h2>
 <p>
-A node keeps its chain in <code>DATA_DIR/blocks.jsonl</code> (default <code>node/data</code>), one block per line of
-JSON. Every accepted block is appended. When the node switches to a heavier chain, the whole chain is written to a
+A node keeps its chain in <code>DATA_DIR/blocks.bin</code> (default <code>node/data</code>): per block, its length
+(4 bytes) and its binary encoding. Every accepted block is appended. When the node switches to a heavier chain, the whole chain is written to a
 temporary file and renamed over the old one, so a crash leaves either the old chain or the new one, never a mix.
 </p>
 <p>On start, the stored chain gets no special trust: it's validated exactly like a chain from a peer.</p>
@@ -343,12 +355,13 @@ temporary file and renamed over the old one, so a crash leaves either the old ch
     }
     blockchain = stored as Block[];
     setUnspentTxOuts(storedUnspentTxOuts);
-    saveChain(blockchain); // rewrite cleanly: a dropped torn line must not stay in front of the next append
+    saveChain(blockchain); // rewrite cleanly: a dropped torn record must not stay in front of the next append
 };</code></pre>
 <p>
-A crash in the middle of an append leaves a torn last line, which is dropped. The rewrite after loading matters: without
+Records are read up to the first one that is incomplete or doesn't decode, and the rest is dropped. A crash in the
+middle of an append leaves exactly that: a torn last record. The rewrite after loading matters: without
 it, the next block would be appended right after the torn fragment, and the restart after that would lose it. The
-storage test caught exactly that bug. Validating on load costs about a second per full hybrid block; skipping it would
+storage test caught exactly that bug (back when the file was one JSON block per line). Validating on load costs about a second per full hybrid block; skipping it would
 trust whatever is on disk, and a tampered file could hand the node coins that don't exist.
 </p>
 </article>

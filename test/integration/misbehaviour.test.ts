@@ -6,7 +6,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { get, makeNode, RawPeer, rawPeer, sleep, startNode, stopNode, waitFor } from './helpers.js';
+import {
+    get, makeNode, RawPeer, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, sleep, startNode, stopNode, waitFor,
+} from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-misbehaviour-'));
 const A = makeNode('A', 3171, 6171, dir);
@@ -59,13 +61,15 @@ test('a peer serving invalid blocks during sync is banned', async (t) => {
     const tip = (await get(A, '/blocks')).at(-1);
     const ws = await rawPeer(A, {}, lan);
     let queries = 0;
-    ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 5) { queries++; } });
-    const fake = { index: 1000, hash: 'ab'.repeat(32), previousHash: 'cd'.repeat(32), timestamp: Math.round(Date.now() / 1000), data: [], difficulty: 0, nonce: 0 };
-    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash }; // its hash doesn't match its contents
+    ws.on('message', (raw, isBinary) => { if (!isBinary && JSON.parse(raw.toString()).type === 5) { queries++; } });
+    const now = Math.round(Date.now() / 1000);
+    const fake = { index: 1000, previousHash: 'cd'.repeat(32), timestamp: now, data: [], difficulty: 0, nonce: 0 };
+    // (A hash in the message couldn't lie: blocks travel without one, the receiver computes it.)
+    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, timestamp: now + 3600 }; // an hour ahead
     for (let round = 1; round <= 2; round++) {
-        ws.send(JSON.stringify({ type: 2, data: JSON.stringify([fake]) }));     // "I'm at block 1000"
+        sendBlocks(ws, RESPONSE_BLOCKCHAIN, [fake]); // "I'm at block 1000"
         await waitFor(`query ${round}`, async () => queries === round);
-        ws.send(JSON.stringify({ type: 6, data: JSON.stringify([forged]) }));
+        sendBlocks(ws, RESPONSE_BLOCKS, [forged]);
     }
     await closed(ws); // 50 + 50 points
     await waitFor('ban logged', async () => /misbehaved \(invalid block during sync\): \+50, score 100/.test(A.log));
@@ -85,7 +89,7 @@ test('at most 4 inbound connections per IP', async (t) => {
 test('the public API limits each client; loopback clients are exempt', async (t) => {
     if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
     // The wallet's and explorer's files are free: one wallet page is over 20 module files.
-    for (const path of ['/wallet/', '/wallet/app.js', '/wallet/crypto.js', '/vendor/@noble/post-quantum/ml-dsa.js', '/explorer/', '/explorer/app.js']) {
+    for (const path of ['/wallet/', '/wallet/app.js', '/wallet/crypto.js', '/wallet/encoding.js', '/vendor/@noble/post-quantum/ml-dsa.js', '/explorer/', '/explorer/app.js']) {
         for (let i = 0; i < 20; i++) {
             assert.equal((await fetch(`http://${lan}:3172${path}`)).status, 200, `static ${path} never rate-limited`);
         }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>5. The wallet · Naivecoin-PQ</title>
-<meta name="description" content="One 32-byte seed for both key pairs, coin selection and change, signing every input, the six-input ceiling and address reuse.">
+<meta name="description" content="One 32-byte seed for both key pairs, coin selection and change, signing every input, the twelve-input ceiling and address reuse.">
 <link rel="stylesheet" href="assets/style.css">
 <script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
 <script defer src="assets/site.js"></script>
@@ -40,7 +40,7 @@ choose coins.
 <ul>
 <li>Deriving two key pairs from one seed</li>
 <li>Building a transaction: coin selection, change, signing</li>
-<li>The six-input ceiling, and why wallets must consolidate</li>
+<li>The twelve-input ceiling, and why wallets must consolidate</li>
 <li>Address reuse and what it gives away</li>
 </ul>
 <ul class="files">
@@ -173,18 +173,19 @@ Signing does throw on error, unlike validation. It runs on our own data, so a fa
 should surface, not hostile input to absorb quietly.
 </p>
 
-<h2>The six-input ceiling</h2>
+<h2>The twelve-input ceiling</h2>
 <div class="callout cost"><span class="callout-title">Cost: inputs are expensive now</span>
 <p>
-Each hybrid input is about 10.9&nbsp;KB of JSON, and a transaction may be at most 64&nbsp;KiB
-(<a href="06-transaction-pool.html#size-limits">Chapter 6</a>). So a transaction can spend at most <strong>six</strong>
-UTXOs; seven inputs make 76,342 bytes, and every node rejects it.
+Each hybrid input is 5,395 bytes in the binary encoding, and a transaction may be at most 64&nbsp;KiB
+(<a href="06-transaction-pool.html#size-limits">Chapter 6</a>). So a transaction can spend at most
+<strong>twelve</strong> UTXOs (64,830 bytes); thirteen make 70,225 bytes, and every node rejects it. Cold inputs are
+bigger: eight fit.
 </p>
 <p>
-That changes wallet behaviour. A miner holding a hundred 50-coin coinbase outputs can send at most 300 coins in one
-transaction. To send more, the wallet first has to <em>consolidate</em>: spend six small outputs into one big output to
-itself, repeat, then pay. Original Naivecoin inputs cost about 251 bytes, so the same limit would have allowed
-hundreds of inputs.
+That changes wallet behaviour. A miner holding a hundred 50-coin coinbase outputs can send at most 600 coins in one
+transaction. To send more, the wallet first has to <em>consolidate</em>: spend twelve small outputs into one big output
+to itself, repeat, then pay. Original Naivecoin inputs cost about 251 bytes, so the same limit would have allowed
+hundreds of inputs. (Before the binary encoding, when the limit counted hex JSON, the ceiling was six.)
 </p>
 </div>
 <p>
@@ -255,9 +256,12 @@ points <code>@noble/…</code> at <code>/vendor/@noble/…</code>, which the nod
 <li><strong>The node's own crypto.</strong> <code>/wallet/crypto.js</code> is the compiled <code>src/crypto.ts</code>, so
 the page derives addresses, computes transaction ids and signs with exactly the code that verifies them. That's why
 <code>getTransactionId</code> moved into <code>crypto.ts</code>
-(<a href="03-transactions.html#the-transaction-id">Chapter 3</a>).</li>
-<li><strong>A new endpoint.</strong> <code>POST /transaction</code> takes a transaction signed elsewhere, validates it like
-one from a peer, adds it to the pool and gossips it.</li>
+(<a href="03-transactions.html#the-transaction-id">Chapter 3</a>). <code>/wallet/encoding.js</code>, the compiled
+<code>src/encoding.ts</code>, measures a payment the way the node does, in bytes of its binary encoding, so the page
+can refuse one over 64&nbsp;KiB before sending it.</li>
+<li><strong>A new endpoint.</strong> <code>POST /transaction</code> takes a transaction signed elsewhere as JSON, puts it
+through the binary encoding and back (anything the encoding has no field for is dropped, and the id is recomputed),
+validates it like one from a peer, adds it to the pool and gossips it.</li>
 </ul>
 <p>Building the payment is the same four steps as on the node, with one shortcut:</p>
 <pre><code>tx.id = getTransactionId(tx);
@@ -292,7 +296,8 @@ curl -H "Content-Type: application/json" \
      http://localhost:3001/sendTransaction     # signed, added to the pool, gossiped
 curl http://localhost:3001/transactionPool</code></pre>
 <p>
-The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input. Add
+The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input (5.5&nbsp;KB
+in the binary form nodes exchange). Add
 <code>"fee": 1</code> to pay the miner a fee (<a href="03-transactions.html#fees">Chapter 3</a>); without it the node pays
 its own minimum (<code>MIN_RELAY_FEE</code>, 0 by default). The browser wallet has a fee field too.
 </p>

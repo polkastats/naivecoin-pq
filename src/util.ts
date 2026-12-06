@@ -16,13 +16,13 @@ const hexToBinary = (s: string): string => {
     return ret;
 };
 
-// The longest prefix of items whose JSON fits in maxBytes; always at least one item (each item is
+// The longest prefix of items whose sizes add up to at most maxBytes; always at least one item (each item is
 // already bounded: a block by MAX_BLOCK_BYTES, a tx by MAX_TX_BYTES).
-const takeWithinBudget = <T>(items: T[], maxBytes: number): T[] => {
-    let used = 2; // "[]"
+const takeWithinBudget = <T>(items: T[], maxBytes: number, sizeOf: (item: T) => number): T[] => {
+    let used = 0;
     let n = 0;
     while (n < items.length) {
-        const size = Buffer.byteLength(JSON.stringify(items[n]), 'utf8') + 1; // + ","
+        const size = sizeOf(items[n]);
         if (n > 0 && used + size > maxBytes) {
             break;
         }

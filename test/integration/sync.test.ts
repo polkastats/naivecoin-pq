@@ -1,5 +1,5 @@
-// Integration: a fresh node syncs a chain bigger than the 16 MiB P2P message limit (paginated sync).
-// Slow by design (~1-2 min): it signs ~1,700 hybrid transactions and fills ~17 full blocks.
+// Integration: a fresh node syncs a chain bigger than the 5 MiB P2P message limit (paginated sync).
+// Slow by design (~1 min): it signs ~1,200 hybrid transactions and fills ~6 full blocks.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { MAX_BLOCK_BYTES } from '../../src/blockchain.js';
 import { getCoinbaseTransaction, Transaction, TxOut, UnspentTxOut } from '../../src/transaction.js';
 import { bytes, get, makeNode, post, startNode, txFrom as signedTx, waitFor } from './helpers.js';
 
-const MAX_P2P_MESSAGE_BYTES = 16 * 1024 * 1024;
+const MAX_P2P_MESSAGE_BYTES = 5 * 1024 * 1024; // src/p2p.ts
 const TARGET_CHAIN_BYTES = MAX_P2P_MESSAGE_BYTES + 1024 * 1024; // comfortably above the message limit
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-sync-'));
@@ -54,7 +54,7 @@ const run = async () => {
         height = res.body.index;
         chainBytes += bytes(res.body);
     }
-    // 2. Fan each coinbase out into 50 one-coin outputs (one block): 1,700 spendable UTXOs.
+    // 2. Fan each coinbase out into 50 one-coin outputs (one block): 1,700 spendable UTXOs, more than needed.
     const coinbases: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs'))
         .filter((u: UnspentTxOut) => u.address === A.address);
     await mineRaw(coinbases.map((u) => txFrom(u, Array.from({ length: 50 }, () => new TxOut(A.address, 1)))));
@@ -65,12 +65,12 @@ const run = async () => {
     let paid = 0;
     while (chainBytes < TARGET_CHAIN_BYTES) {
         const txs: Transaction[] = [];
-        let size = 600; // coinbase + block header + JSON framing
+        let size = 60 + 86; // block header and count, coinbase
         while (utxos.length > 0) {
             const tx = txFrom(utxos[0], [new TxOut(B.address, 1)]);
-            if (size + bytes(tx) + 1 > MAX_BLOCK_BYTES) { break; }
+            if (size + bytes(tx) > MAX_BLOCK_BYTES) { break; }
             txs.push(tx);
-            size += bytes(tx) + 1;
+            size += bytes(tx);
             utxos = utxos.slice(1);
         }
         assert.ok(txs.length > 0, 'ran out of UTXOs before reaching the target chain size');
@@ -89,7 +89,7 @@ const run = async () => {
     assert.equal(chainB.length, height + 1);
     assert.equal(chainB[height].hash, chainA[height].hash);
     const batches = (B.log.match(/synced blocks up to/g) || []).length;
-    assert.ok(batches >= 5, `expected several batches, got ${batches}`);
+    assert.ok(batches >= 2, `expected several batches, got ${batches}`);
     assert.doesNotMatch(B.log, /connection failed/, 'no connection was dropped (e.g. 1009 message too big)');
     console.log(`chain: ${height + 1} blocks, ${bytes(chainA)} bytes, synced by B in ${batches} batches`);
 };
