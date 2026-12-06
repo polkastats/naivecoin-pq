@@ -1,0 +1,86 @@
+// The wallet's addresses: many from one seed, each paid once, found again from the seed alone.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { addressFromSeed, childSeed, newSeed } from '../src/crypto.js';
+import { Transaction, UnspentTxOut, validateTransaction } from '../src/transaction.js';
+import { createTransaction, freshAddress, getBalance, walletAddresses } from '../src/wallet.js';
+
+const seed = newSeed();
+const at = (index: number) => addressFromSeed(childSeed(seed, index));
+const payee = addressFromSeed(newSeed());
+
+// Unspent outputs of `amount` at the given addresses, one per address listed.
+const coinsAt = (addresses: string[], amount = 50): UnspentTxOut[] =>
+    addresses.map((address, i) => new UnspentTxOut((i + 1).toString(16).padStart(64, '0'), 0, address, amount));
+const paidSet = (addresses: string[]) => (address: string) => addresses.includes(address);
+
+test('child seeds: index 0 is the seed itself, every index its own deterministic address', () => {
+    assert.equal(childSeed(seed, 0), seed);
+    assert.equal(at(0), addressFromSeed(seed), 'a wallet from before fresh addresses keeps its address');
+    assert.equal(childSeed(seed, 7), childSeed(seed, 7));
+    assert.equal(new Set([0, 1, 2, 3, 0xffffffff].map((i) => childSeed(seed, i))).size, 5);
+    assert.notEqual(childSeed(newSeed(), 1), childSeed(seed, 1));
+    for (const bad of [-1, 1.5, 2 ** 32, NaN]) {
+        assert.throws(() => childSeed(seed, bad), /u32/, String(bad));
+    }
+});
+
+test('a fresh address is the first never paid, also skipping those to avoid', () => {
+    assert.equal(freshAddress(seed, 'hot', paidSet([])), at(0));
+    assert.equal(freshAddress(seed, 'hot', paidSet([at(0), at(1)])), at(2));
+    assert.equal(freshAddress(seed, 'hot', paidSet([at(0)]), [at(1)]), at(2));
+    assert.equal(freshAddress(seed, 'hot', paidSet([at(1)])), at(0), 'a gap is filled first');
+});
+
+test('restoring from the seed finds coins up to the gap limit (5 unpaid addresses in a row)', () => {
+    const utxos = coinsAt([at(0), at(5), at(10)]);
+    const used = paidSet([at(0), at(5), at(10)]);
+    assert.deepEqual(walletAddresses(seed, 'hot', used), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(at));
+    assert.equal(getBalance(seed, 'hot', utxos, used), 150);
+    const beyond = coinsAt([at(0), at(6)]);
+    assert.equal(getBalance(seed, 'hot', beyond, paidSet([at(0), at(6)])), 50, 'six unpaid in a row end the search');
+});
+
+test('a payment spends from several addresses, each input signed by its own keys; change goes to a fresh address', () => {
+    const utxos = coinsAt([at(0), at(1), at(2)]);
+    const tx = createTransaction(payee, 120, seed, utxos, []);
+    assert.equal(tx.txIns.length, 3);
+    assert.equal(new Set(tx.txIns.map((txIn) => (txIn.witness as any).pqPub)).size, 3);
+    assert.deepEqual(tx.txOuts.map((o) => [o.address, o.amount]), [[payee, 120], [at(3), 30]]);
+    assert.equal(validateTransaction(tx, utxos), true);
+});
+
+test('change never goes to an address paid before, even when its coins are all spent', () => {
+    const utxos = coinsAt([at(2)]);
+    const tx = createTransaction(payee, 10, seed, utxos, [], false, 0, paidSet([at(0), at(1), at(2)]));
+    assert.equal(tx.txOuts[1].address, at(3));
+    // A payment to the wallet's own next address: the change takes the one after.
+    const toSelf = createTransaction(at(3), 10, seed, utxos, [], false, 0, paidSet([at(0), at(1), at(2)]));
+    assert.deepEqual(toSelf.txOuts.map((o) => o.address), [at(3), at(4)]);
+});
+
+test("all of an address's coins are spent together, so none stays behind its revealed keys", () => {
+    const utxos = coinsAt([at(0), at(0), at(0), at(1)], 20);
+    const tx = createTransaction(payee, 10, seed, utxos, []);
+    assert.equal(tx.txIns.length, 3, 'one coin would do, but address 0 is emptied');
+    assert.equal(tx.txOuts[1].amount, 50);
+    assert.equal(validateTransaction(tx, utxos), true);
+});
+
+test('an address with more coins than one transaction holds gives only as many as needed', () => {
+    const utxos = coinsAt(Array(20).fill(at(0)), 10);
+    assert.equal(createTransaction(payee, 25, seed, utxos, []).txIns.length, 3);
+    assert.equal(createTransaction(payee, 120, seed, utxos, []).txIns.length, 12);
+    assert.throws(() => createTransaction(payee, 121, seed, utxos, []), /not enough coins in 12 inputs/);
+    assert.throws(() => createTransaction(payee, 201, seed, utxos, []), /not enough coins: required 201, available 200/);
+});
+
+test('coins a pool transaction already spends are left alone; its change address is taken', () => {
+    const utxos = coinsAt([at(0), at(1)]);
+    const first = createTransaction(payee, 10, seed, utxos, []);
+    assert.equal(first.txOuts[1].address, at(2));
+    const pool: Transaction[] = [first];
+    const second = createTransaction(payee, 10, seed, utxos, pool);
+    assert.equal(second.txIns[0].txOutId, utxos[1].txOutId);
+    assert.equal(second.txOuts[1].address, at(3), 'not the pool transaction\'s change address');
+});

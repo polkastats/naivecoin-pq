@@ -66,7 +66,7 @@
   </section>
 
   <section id="wallet" hidden>
-    <h2>Addresses</h2>
+    <h2>Receive</h2>
     <div class="addr">
       <span class="kind">Hot</span>
       <code id="hot-address"></code>
@@ -77,7 +77,8 @@
       <code id="cold-address">deriving…</code>
       <button type="button" data-copy="cold-address">Copy</button>
     </div>
-    <p class="muted">Hot (<code>01</code>): hybrid ECDSA + ML-DSA-65, fast to sign. Cold (<code>02</code>): SLH-DSA, hash-only security, a few seconds to sign.</p>
+    <p class="muted">Hot (<code>01</code>): hybrid ECDSA + ML-DSA-65, fast to sign. Cold (<code>02</code>): SLH-DSA, hash-only security, a few seconds to sign.
+    Each address is for one payment: once it is paid, the wallet shows a new one, and change goes to a new one too. All come from your one seed.</p>
     <div class="row" style="gap: 32px">
       <div><div class="muted">Hot balance</div><div class="balance" id="hot-balance">–</div></div>
       <div><div class="muted">Cold balance</div><div class="balance" id="cold-balance">–</div></div>
@@ -85,7 +86,7 @@
     </div>
     <div class="row" id="faucet-row" style="margin-top: 12px" hidden>
       <button id="faucet" type="button">Get test coins</button>
-      <span class="muted">from this node's faucet, to your hot address</span>
+      <span class="muted">from this node's faucet, to your hot receive address</span>
     </div>
   </section>
 
@@ -111,7 +112,7 @@
     </div>
     <p id="seed-value" class="mono" hidden></p>
     <p class="warn">Still a toy: the seed is stored unencrypted in this browser's local storage. Anyone who reads it can spend
-    both addresses. Write it down before you forget the wallet.</p>
+    every coin of this wallet. Write it down before you forget the wallet.</p>
   </section>
 </main>
 </body>

@@ -228,8 +228,25 @@ Served by the node at `/wallet/` (same origin as the API, so the API needs no CO
 The page imports the node's compiled `crypto.ts` and `encoding.ts` (to measure a payment in binary bytes) and the
 noble libraries through an import map, with no bundler. It
 keeps the seed in local storage, builds and signs transactions itself, and posts only the signed transaction
-(`POST /transaction`). `getTransactionId` moved into `crypto.ts` so both sides share one id rule. All inputs spend
-one address, so a single signature serves every input: one SLH-DSA signature for a multi-input cold payment.
+(`POST /transaction`). `getTransactionId` moved into `crypto.ts` so both sides share one id rule. Inputs at one
+address share one signature, which matters for cold payments (one SLH-DSA signature per address, not per input).
+
+## Fresh addresses
+
+Each address is paid once (#72): address *i* comes from child seed `SHA3-256(seed ‖ "naivecoin-pq-address" ‖ i)`
+(index 0 is the seed itself). Received payments, change and every mined block go to the first address never paid,
+by the chain's history or the pool.
+
+| | Cost |
+|---|---|
+| Derive a hot address (ML-DSA-65 keygen + secp256k1) | ~4 ms |
+| Derive a cold address (SLH-DSA-SHA2-128s keygen) | ~0.27 s |
+| On chain | Nothing: an output is 41 bytes whether its address is new or reused |
+| A miner after N own blocks | N hot addresses; deriving them all again would take ~4 ms × N, so the node caches them next to the seed |
+| Restore from the seed | Look addresses up until 5 in a row were never paid (gap limit) |
+
+ML-DSA and SLH-DSA have no public-key derivation, so unlike Bitcoin's BIP 32 there is no xpub: computing the
+wallet's addresses needs the seed.
 
 ## Library status
 

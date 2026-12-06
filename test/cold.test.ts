@@ -5,7 +5,7 @@ import { slh_dsa_sha2_128s } from '@noble/post-quantum/slh-dsa.js';
 import { sha3_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils.js';
 import {
-    addressFromSeed, coldAddressFromSeed, COLD_SIZES, ColdWitness, newSeed, signCold, signHybrid, verifyWitness,
+    addressFromSeed, childSeed, coldAddressFromSeed, COLD_SIZES, ColdWitness, newSeed, signCold, signHybrid, verifyWitness,
 } from '../src/crypto.js';
 import {
     getCoinbaseTransaction, processTransactions, signTxIn, UnspentTxOut, validateTransaction,
@@ -70,10 +70,10 @@ test('the cold key is SLH-DSA-SHA2-128s: the library verifies our signature dire
 const utxos: UnspentTxOut[] = processTransactions([getCoinbaseTransaction(cold, 1)], [], 1);
 const addrB = addressFromSeed(newSeed());
 
-test('spending from the cold address: SLH-DSA witness, change back to cold, valid', () => {
+test('spending from the cold address: SLH-DSA witness, change to a fresh cold address, valid', () => {
     const tx = createTransaction(addrB, 30, seed, utxos, [], true);
     assert.equal(typeof (tx.txIns[0].witness as ColdWitness).slhSig, 'string');
-    assert.deepEqual(tx.txOuts.map((o) => [o.address, o.amount]), [[addrB, 30], [cold, 20]]);
+    assert.deepEqual(tx.txOuts.map((o) => [o.address, o.amount]), [[addrB, 30], [coldAddressFromSeed(childSeed(seed, 1)), 20]]);
     assert.equal(validateTransaction(tx, utxos), true);
 });
 

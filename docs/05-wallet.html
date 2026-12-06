@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>5. The wallet · Naivecoin-PQ</title>
-<meta name="description" content="One 32-byte seed for both key pairs, coin selection and change, signing every input, the twelve-input ceiling and address reuse.">
+<meta name="description" content="One 32-byte seed for every key, a fresh address for every payment, coin selection and change, signing every input, and the twelve-input ceiling.">
 <link rel="stylesheet" href="assets/style.css">
 <script>try{var t=localStorage.getItem('theme');if(t){document.documentElement.setAttribute('data-theme',t);}}catch(e){}</script>
 <script defer src="assets/site.js"></script>
@@ -30,18 +30,18 @@
 <p class="eyebrow">Chapter 5</p>
 <h1>The wallet</h1>
 <p class="lede">
-The wallet holds one secret, a 32-byte seed. From it, it derives an ECDSA key pair and an ML-DSA key pair, picks
-which coins to spend, and signs each input with both keys. Bigger signatures turn out to change how a wallet should
-choose coins.
+The wallet holds one secret, a 32-byte seed. From it, it derives as many addresses as it needs, each with an ECDSA
+key pair and an ML-DSA key pair, and uses each address for one payment only. It picks which coins to spend and signs
+each input with both keys. Bigger signatures turn out to change how a wallet should choose coins.
 </p>
 
 <div class="learn">
 <h4>In this chapter</h4>
 <ul>
 <li>Deriving two key pairs from one seed</li>
+<li>A fresh address for every payment, and finding them all again from the seed</li>
 <li>Building a transaction: coin selection, change, signing</li>
 <li>The twelve-input ceiling, and why wallets must consolidate</li>
-<li>Address reuse and what it gives away</li>
 </ul>
 <ul class="files">
 <li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/wallet.ts">src/wallet.ts</a></li>
@@ -56,26 +56,25 @@ in <code>node/wallet/seed</code> (or the path in the <code>SEED_FILE</code> envi
 start with permissions <code>0600</code>:
 </p>
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/wallet.ts">src/wallet.ts</a></p>
-<pre><code>// The wallet is a single 32-byte seed (hex). Every key derives from it: ECDSA + ML-DSA for the hot (01) address,
-// SLH-DSA for the cold (02) address.
-const seedLocation = process.env.SEED_FILE || 'node/wallet/seed';
+<pre><code>const seedLocation = process.env.SEED_FILE || 'node/wallet/seed';
 
 const initWallet = () =&gt; {
     // let's not override an existing seed
-    if (existsSync(seedLocation)) {
-        return;
+    if (!existsSync(seedLocation)) {
+        writeFileSync(seedLocation, newSeed(), {mode: 0o600});
     }
-    writeFileSync(seedLocation, newSeed(), {mode: 0o600});
+    loadAddressCache(getSeedFromWallet()); // addresses derived earlier (see below)
 };
 
-const getSeedFromWallet = (): string =&gt; readFileSync(seedLocation, 'utf8').trim();
-
-const getAddressFromWallet = (): string =&gt; getAddressFromSeed(getSeedFromWallet());</code></pre>
-<p>Both key pairs come out of <code>keysFromSeed</code> in <code>crypto.ts</code>:</p>
+const getSeedFromWallet = (): string =&gt; readFileSync(seedLocation, 'utf8').trim();</code></pre>
+<p>
+Each address has its own seed, derived from the wallet's (<a href="#fresh-addresses">below</a>), and its key pairs come
+out of <code>keysFromSeed</code> in <code>crypto.ts</code>:
+</p>
 <ul>
 <li><strong>ML-DSA</strong>: FIPS 204 key generation is defined from a 32-byte seed, so <code>ml_dsa65.keygen(seed)</code> uses it directly.</li>
 <li><strong>ECDSA</strong>: the secret key is <code>SHA3-256(seed ‖ "ecdsa")</code>. The label keeps the two derivations independent, so the ECDSA key is never the raw seed that ML-DSA also consumes.</li>
-<li><strong>SLH-DSA</strong> (the cold address): <code>slh_dsa_sha2_128s.keygen(SHAKE-256(seed ‖ "slh-dsa"))</code>, using the 48 bytes of key material that FIPS 205 asks for. Again a separate label.</li>
+<li><strong>SLH-DSA</strong> (cold addresses): <code>slh_dsa_sha2_128s.keygen(SHAKE-256(seed ‖ "slh-dsa"))</code>, using the 48 bytes of key material that FIPS 205 asks for. Again a separate label.</li>
 </ul>
 <div class="callout pq"><span class="callout-title">Post-quantum change: why one seed</span>
 Two independent secrets would mean two backups, and losing either one would lock the coins forever, since spending
@@ -83,73 +82,172 @@ needs both signatures. A single seed keeps the backup story as simple as before:
 everything.
 </div>
 <div class="callout note"><span class="callout-title">Still a toy: the seed is a plain file</span>
-The seed sits unencrypted on disk, readable by anything running as your user. Real wallets encrypt it, derive many
-addresses from it (hierarchical deterministic wallets), and often keep it on dedicated hardware.
+The seed sits unencrypted on disk, readable by anything running as your user. Real wallets encrypt it, and often
+keep it on dedicated hardware.
 </div>
 
 <h2 id="hot-and-cold">Hot and cold</h2>
 <p>
-Every node has two addresses from the same seed: the hot hybrid one (<code>01…</code>), where mining rewards arrive,
-and a cold SLH-DSA one (<code>02…</code>, <a href="04-hybrid-signatures.html#cold-addresses">Chapter 4</a>). Moving coins
-to cold storage is an ordinary payment to your own cold address. Spending them again needs <code>"from": "cold"</code>,
-and the change goes back to the cold address, so cold coins never drift into the hot wallet by accident:
+A wallet has two kinds of address, both from the same seed: hot hybrid ones (<code>01…</code>), where mining rewards
+arrive, and cold SLH-DSA ones (<code>02…</code>, <a href="04-hybrid-signatures.html#cold-addresses">Chapter 4</a>).
+Moving coins to cold storage is an ordinary payment to your own cold address (<code>GET /address</code> gives a fresh
+one of each). Spending them again needs <code>"from": "cold"</code>, and the change goes to a fresh cold address, so
+cold coins never drift into the hot wallet by accident:
 </p>
-<pre><code>// Spends from the hot address, or from the cold one if fromCold; change goes back to the address spent from.
-const createTransaction = (receiverAddress: string, amount: number, seed: string,
-                           unspentTxOuts: UnspentTxOut[], txPool: Transaction[], fromCold = false): Transaction =&gt; {
+<pre><code>// Spends the wallet's hot coins, or its cold ones if fromCold, from its oldest addresses first; change goes to a fresh
+// address of the same kind.
+const createTransaction = (receiverAddress: string, amount: number, seed: string, unspentTxOuts: UnspentTxOut[],
+                           txPool: Transaction[], fromCold = false, fee = 0,
+                           used: UsedCheck = paidIn(unspentTxOuts, txPool)): Transaction =&gt; {
     // ...
-    const myAddress: string = fromCold ? coldAddressFromSeed(seed) : getAddressFromSeed(seed);</code></pre>
+    const kind: Kind = fromCold ? 'cold' : 'hot';</code></pre>
 <p>
-SLH-DSA key generation takes about 0.2&nbsp;s, so the node remembers its cold <em>address</em>; it never keeps a secret
-key in memory between calls. Signing a cold input takes a second or two, against a few milliseconds for a hot one.
-That's the trade: slow to spend, but resting on the hash alone.
+SLH-DSA key generation takes about 0.3&nbsp;s per address, so the wallet remembers its cold <em>addresses</em>; it never
+keeps a secret key in memory between calls. Signing a cold input takes a second or two, against a few milliseconds for
+a hot one. That's the trade: slow to spend, but resting on the hash alone.
 </p>
+
+<h2 id="fresh-addresses">A fresh address for every payment</h2>
+<p>
+A hashed address hides its public keys until the first spend (<a href="04-hybrid-signatures.html">Chapter 4</a>). If a
+wallet keeps one address, that protection lasts exactly one payment. The first spend publishes both public keys in its
+witness, and they stay public. If change goes back to the same address, and every later payment and mining reward
+arrives there too, all those coins sit behind keys an attacker already has. The address also ties every payment of
+the wallet together for anyone reading the chain.
+</p>
+<p>So the wallet pays each address once. One seed gives any number of addresses, numbered 0, 1, 2, …:</p>
+<p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/crypto.ts">src/crypto.ts</a></p>
+<pre><code>export const childSeed = (seedHex: string, index: number): string =&gt; {
+  if (!Number.isSafeInteger(index) || index &lt; 0 || index &gt; 0xffffffff) throw Error('address index must be a u32');
+  if (index === 0) return seedHex;
+  const i = new Uint8Array(4);
+  new DataView(i.buffer).setUint32(0, index);
+  return bytesToHex(sha3_256(concatBytes(hexToBytes(seedHex), utf8ToBytes('naivecoin-pq-address'), i)));
+};</code></pre>
+<p>
+Address <em>i</em> is the hot (or cold) address of child seed <em>i</em>, with keys derived exactly as before. Index 0
+is the wallet seed itself, so a wallet from before fresh addresses keeps its first address and its coins. The browser
+wallet imports the same function, so both find the same addresses.
+</p>
+<p>
+"Fresh" means <strong>never paid</strong>: the first address that no block and no pool transaction has ever paid.
+That's not the same as "holds no coins". An address whose coins were all spent holds nothing, but its keys are on
+chain, so it must never be used again. That's why the node keeps a set of every address the chain has ever paid,
+extended block by block and counted again after a reorganization (<code>addressUsed</code> in <code>blockchain.ts</code>):
+</p>
+<ul>
+<li><strong>Receiving.</strong> <code>GET /address</code> answers the first fresh hot and cold address. It gives the same
+address until a payment to it reaches the pool or a block, then the next one.</li>
+<li><strong>Change.</strong> Change goes to the first fresh address of the kind spent, never to the receiver's.</li>
+<li><strong>Mining.</strong> Each block pays its reward to a fresh address. A failed attempt costs nothing: the next one
+pays the same address, until a block of ours is in the chain.</li>
+</ul>
+<p>
+Spending reveals an address's keys, so the wallet also <strong>spends all of an address's coins together</strong> when
+they fit in one transaction. Usually an address holds one coin. It holds more only if a payer reused it, or for a wallet
+from before fresh addresses. An address with more coins than one transaction holds gives only as many as the payment
+needs.
+</p>
+<p>
+Restoring a wallet from its seed alone works like Bitcoin's BIP&nbsp;44: derive address 0, 1, 2, … and look each one up,
+until <strong>five in a row</strong> were never paid (the <em>gap limit</em>). Bitcoin wallets use 20, because they
+hand out new addresses before any are paid. This wallet never hands out an address beyond its first unpaid one, so a
+gap means only a payment that never confirmed. The node and the browser wallet both search this way every time; there
+is no list of addresses to back up besides the seed.
+</p>
+<div class="callout pq"><span class="callout-title">Post-quantum change: no watch-only wallets from a public key</span>
+Bitcoin's BIP&nbsp;32 can derive every <em>public</em> key of a wallet from one extended public key (an "xpub"), so a
+server can watch for payments, or hand out fresh addresses, without holding any secret. That trick relies on the
+algebra of elliptic curves: adding public keys. ML-DSA and SLH-DSA have no such structure, so here every address needs
+the seed. A shop that wants fresh addresses without a hot seed on its server has to export a list of addresses in
+advance.
+</div>
+<div class="callout cost"><span class="callout-title">Cost: deriving an address is slow</span>
+<p>
+An address takes about 4&nbsp;ms to derive (ML-DSA key generation), or 0.3&nbsp;s for a cold one. A miner takes a new
+address for every block, so after a few thousand blocks, deriving them all again at every start would take minutes.
+The node therefore keeps the addresses it derived in a file next to the seed
+(<code>node/wallet/seed.addresses</code>). It's only a cache: no secrets, written in index order, and rebuilt if it is
+missing, damaged, or was written for a different seed.
+</p>
+<p>
+Each extra address costs nothing on chain. An output is 41&nbsp;bytes whether its address is new or reused, and an
+input carries its keys either way.
+</p>
+</div>
+<div class="compare">
+<div><h4>One address</h4>
+<p>After the first spend, every coin at the address (change, new payments, rewards) is guarded only by the signatures
+with public keys. A quantum computer removes the ECDSA half, so a classical break of ML-DSA alone would be enough. All
+payments are linked.</p></div>
+<div><h4>A fresh address per payment</h4>
+<p>Unspent coins sit behind a hash of keys nobody has seen. Keys appear only while a spend waits to be mined, and
+afterwards they guard nothing. Payments to one wallet don't share an address.</p></div>
+</div>
 
 <h2>Building a transaction</h2>
 <p><code>createTransaction</code> turns "send 30 coins to this address" into a signed transaction in four steps.</p>
 
 <h3>1. Find coins that aren't already being spent</h3>
 <p>
-Start from the UTXOs paying our address, and drop any that a transaction in the pool already spends. Otherwise two
-quick sends in a row would pick the same coins and the second would be a double spend.
+Start from the UTXOs paying any of the wallet's addresses of the kind spent, oldest address first, and drop any that a
+transaction in the pool already spends. Otherwise two quick sends in a row would pick the same coins and the second
+would be a double spend.
 </p>
 
 <h3>2. Pick enough coins</h3>
-<p>Coin selection is the simplest possible: take UTXOs in order until they cover the amount.</p>
-<pre><code>const findTxOutsForAmount = (amount: number, myUnspentTxOuts: UnspentTxOut[]) =&gt; {
-    let currentAmount = 0;
-    const includedUnspentTxOuts = [];
-    for (const myUnspentTxOut of myUnspentTxOuts) {
-        includedUnspentTxOuts.push(myUnspentTxOut);
-        currentAmount = currentAmount + myUnspentTxOut.amount;
-        if (currentAmount &gt;= amount) {
-            const leftOverAmount = currentAmount - amount;
-            return {includedUnspentTxOuts, leftOverAmount};
+<p>
+Take coins in order until they cover the amount, one address at a time: all of an address's coins when they fit
+(<a href="#fresh-addresses">above</a>), and never more inputs than fit in one transaction (<code>limit</code>: 12 hot,
+8 cold, <a href="#the-twelve-input-ceiling">below</a>):
+</p>
+<pre><code>const pickCoins = (amount: number, coins: UnspentTxOut[], limit: number) =&gt; {
+    const byAddress = new Map&lt;string, UnspentTxOut[]&gt;();
+    for (const coin of coins) {
+        byAddress.has(coin.address) ? byAddress.get(coin.address).push(coin) : byAddress.set(coin.address, [coin]);
+    }
+    const picked: UnspentTxOut[] = [];
+    let total = 0;
+    for (const group of byAddress.values()) {
+        if (total &gt;= amount) {
+            break;
+        }
+        const whole = picked.length + group.length &lt;= limit;
+        for (const coin of group) {
+            if (picked.length === limit || (!whole &amp;&amp; total &gt;= amount)) {
+                break;
+            }
+            picked.push(coin);
+            total += coin.amount;
         }
     }
-    throw Error('not enough coins: required ' + amount + ', available ' + currentAmount +
-        ' in ' + myUnspentTxOuts.length + ' unspent outputs (excluding outputs already spent in the pool)');
+    if (total &lt; amount) {
+        throw Error(/* "not enough coins", or "not enough coins in 12 inputs": consolidate first */);
+    }
+    return {includedUnspentTxOuts: picked, leftOverAmount: total - amount};
 };</code></pre>
 
 <h3>3. Pay, and return the change</h3>
 <p>
 One output to the receiver, and, if the selected coins exceed the amount, a second output returning the difference
-to our own address.
+to a fresh address of our own.
 </p>
 
 <h3>4. Sign every input</h3>
-<pre><code>const tx: Transaction = new Transaction();
-tx.txIns = unsignedTxIns;
-tx.txOuts = createTxOuts(receiverAddress, myAddress, amount, leftOverAmount);
+<pre><code>tx.txOuts = [new TxOut(receiverAddress, amount)];
+if (leftOverAmount &gt; 0) {
+    tx.txOuts.push(new TxOut(freshAddress(seed, kind, used, [receiverAddress]), leftOverAmount));
+}
 tx.id = getTransactionId(tx);                 // the id never covers witnesses, so it's final now
 
-tx.txIns = tx.txIns.map((txIn: TxIn, index: number) =&gt; {
-    txIn.witness = signTxIn(tx, index, seed, unspentTxOuts);
-    return txIn;
+// Each input is signed with the keys of the address it spends.
+tx.txIns.forEach((txIn: TxIn, index: number) =&gt; {
+    const owner = childSeed(seed, indexOf.get(includedUnspentTxOuts[index].address));
+    txIn.witness = signTxIn(tx, index, owner, unspentTxOuts);
 });</code></pre>
 <p>
-<code>signTxIn</code> looks at the address of the output being spent and signs with whichever of the seed's keys
-owns it: <code>signHybrid</code> for the hot address, <code>signCold</code> for the cold one. Because the id excludes
+<code>signTxIn</code> gets the child seed of the address being spent. It checks that seed's keys own the output and
+signs with them: <code>signHybrid</code> for a hot address, <code>signCold</code> for a cold one. Because the id excludes
 witnesses, every input signs the same id, and the order in which inputs are signed doesn't matter.
 </p>
 <pre><code>const signTxIn = (transaction: Transaction, txInIndex: number,
@@ -173,7 +271,7 @@ Signing does throw on error, unlike validation. It runs on our own data, so a fa
 should surface, not hostile input to absorb quietly.
 </p>
 
-<h2>The twelve-input ceiling</h2>
+<h2 id="the-twelve-input-ceiling">The twelve-input ceiling</h2>
 <div class="callout cost"><span class="callout-title">Cost: inputs are expensive now</span>
 <p>
 Each hybrid input is 5,395 bytes in the binary encoding, and a transaction may be at most 64&nbsp;KiB
@@ -183,8 +281,8 @@ bigger: eight fit.
 </p>
 <p>
 That changes wallet behaviour. A miner holding a hundred 50-coin coinbase outputs can send at most 600 coins in one
-transaction. To send more, the wallet first has to <em>consolidate</em>: spend twelve small outputs into one big output
-to itself, repeat, then pay. Original Naivecoin inputs cost about 251 bytes, so the same limit would have allowed
+transaction. The wallet refuses a payment that would need more inputs ("not enough coins in 12 inputs"). To send more,
+it first has to <em>consolidate</em>: spend twelve small outputs into one big output to itself, repeat, then pay. Original Naivecoin inputs cost about 251 bytes, so the same limit would have allowed
 hundreds of inputs. (Before the binary encoding, when the limit counted hex JSON, the ceiling was six.)
 </p>
 </div>
@@ -193,17 +291,6 @@ Real post-quantum wallets will need smarter coin selection: prefer fewer, larger
 is quiet, and warn before a payment needs more inputs than fit.
 </p>
 
-<h2>Address reuse</h2>
-<p>
-The wallet has one address and sends change back to it. That's simple, but it weakens the hashed-address protection.
-The first time you spend, your witness publishes both public keys, and they stay public, so every coin that later
-arrives at the same address is guarded by keys a quantum attacker already has.
-</p>
-<div class="callout pq"><span class="callout-title">Post-quantum note: reuse is survivable, but avoid it</span>
-After reuse, the ECDSA half no longer protects anything against a quantum attacker; the ML-DSA half still does, so
-coins aren't immediately at risk. But you've lost the hedge: a classical break of ML-DSA would then be enough. A
-production wallet should derive a fresh address for every change output, so keys are exposed exactly once.
-</div>
 
 <h2 id="a-wallet-in-the-browser">A wallet in the browser</h2>
 <p>
@@ -231,7 +318,7 @@ The node then only ever sees the signed result. Every node serves such a wallet 
     <rect x="480" y="20" width="270" height="200" rx="10" class="box"/>
     <text x="615" y="46" text-anchor="middle" font-weight="700" font-size="14">Node (same origin)</text>
     <text x="500" y="80" class="mono" font-size="11">GET  /wallet/, /vendor/@noble/…</text>
-    <text x="500" y="106" class="mono" font-size="11">GET  /address/:address</text>
+    <text x="500" y="106" class="mono" font-size="11">POST /addresses</text>
     <text x="500" y="132" class="mono" font-size="11">GET  /transactionPool</text>
     <text x="500" y="158" class="mono" font-size="11">POST /transaction</text>
     <text x="500" y="196" class="muted" font-size="11">validate, pool, gossip</text>
@@ -259,24 +346,33 @@ the page derives addresses, computes transaction ids and signs with exactly the 
 (<a href="03-transactions.html#the-transaction-id">Chapter 3</a>). <code>/wallet/encoding.js</code>, the compiled
 <code>src/encoding.ts</code>, measures a payment the way the node does, in bytes of its binary encoding, so the page
 can refuse one over 64&nbsp;KiB before sending it.</li>
-<li><strong>A new endpoint.</strong> <code>POST /transaction</code> takes a transaction signed elsewhere as JSON, puts it
+<li><strong>Two new endpoints.</strong> <code>POST /transaction</code> takes a transaction signed elsewhere as JSON, puts it
 through the binary encoding and back (anything the encoding has no field for is dropped, and the id is recomputed),
-validates it like one from a peer, adds it to the pool and gossips it.</li>
+validates it like one from a peer, adds it to the pool and gossips it. <code>POST /addresses</code> answers, for up to
+100 addresses at once, whether the chain or the pool has ever paid each one, and its unspent outputs. That's what the
+page needs to search for its addresses five at a time and to tell which is fresh.</li>
 </ul>
 <p>Building the payment is the same four steps as on the node, with one shortcut:</p>
 <pre><code>tx.id = getTransactionId(tx);
-// Every input spends the same address and signs the same id, so one signature serves them all.
-const witness = fromCold ? signCold(seed, tx.id) : signHybrid(seed, tx.id);
-for (const txIn of tx.txIns) { txIn.witness = witness; }</code></pre>
+// Each address signs with its own keys. Its inputs all sign the same id, so one signature serves them all.
+const witnesses = new Map();
+for (const [i, u] of picked.entries()) {
+  if (!witnesses.has(u.index)) {
+    const child = childSeed(seed, u.index);
+    witnesses.set(u.index, fromCold ? signCold(child, tx.id) : signHybrid(child, tx.id));
+  }
+  tx.txIns[i].witness = witnesses.get(u.index);
+}</code></pre>
 <p>
 A node with a public API (<code>PUBLIC_HTTP_PORT</code>, <a href="10-running-and-testing.html#public-and-admin-apis">Chapter 10</a>)
 serves the wallet to everyone without exposing anything that spends its own coins. For a cold payment the shortcut above
-saves a second or two per extra input. The node's wallet signs every input separately; both are
-valid, because the signature covers the id, and the id is the same for every input.
+saves a second or two per extra input at the same address. The node's wallet signs every input separately; both are
+valid, because the signature covers the id, and the id is the same for every input. The page derives cold addresses as
+it searches, so opening a wallet takes a second or two longer than before.
 </p>
 <p>
 If the node runs a faucet (<a href="10-running-and-testing.html#a-faucet">Chapter 10</a>), the page offers a "Get test
-coins" button that asks it to pay the hot address.
+coins" button that asks it to pay the fresh hot address.
 </p>
 <div class="callout note"><span class="callout-title">Still a toy: the seed sits in local storage</span>
 The page keeps the seed unencrypted in the browser's local storage. Any script running on that origin could read it.
@@ -284,12 +380,14 @@ Real browser wallets encrypt the seed under a password, or keep keys in an exten
 </div>
 <p>
 <code>test/browser/wallet.test.ts</code> drives the real page in headless Chrome or Edge over the DevTools protocol. It
-creates a wallet, receives coins from the node, pays from the hot address, moves coins to the cold address and pays from
-there with an SLH-DSA signature made in the browser. It also checks that the seed never shows up in the node's log.
+creates a wallet, receives coins from the node, pays with hot coins, moves coins to a cold address and pays from
+there with an SLH-DSA signature made in the browser. Along the way it checks that each payment received moves the page
+to a fresh address, and that change goes to a fresh address of the kind spent. It also checks that the seed never shows
+up in the node's log.
 </p>
 
 <h2>Try it</h2>
-<pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"01…","coldAddress":"02…"}
+<pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"01…","coldAddress":"02…"}: fresh, a new one once paid
 curl -X POST http://localhost:3001/mineBlock  # earn 50 coins
 curl -H "Content-Type: application/json" \
      --data '{"address": "&lt;receiver address&gt;", "amount": 30}' \
@@ -301,7 +399,7 @@ in the binary form nodes exchange). Add
 <code>"fee": 1</code> to pay the miner a fee (<a href="03-transactions.html#fees">Chapter 3</a>); without it the node pays
 its own minimum (<code>MIN_RELAY_FEE</code>, 0 by default). The browser wallet has a fee field too.
 </p>
-<p>Or open <code>http://localhost:3001/wallet/</code> for a wallet whose keys live in your browser. Cold storage works the same way, with the cold address as receiver, and <code>"from": "cold"</code> to spend:</p>
+<p>Or open <code>http://localhost:3001/wallet/</code> for a wallet whose keys live in your browser. Cold storage works the same way, with your <code>coldAddress</code> as receiver, and <code>"from": "cold"</code> to spend:</p>
 <pre><code data-lang="bash">curl -H "Content-Type: application/json" --data '{"address": "&lt;your coldAddress&gt;", "amount": 20}'      http://localhost:3001/sendTransaction     # hot -&gt; cold
 curl -X POST http://localhost:3001/mineBlock
 curl http://localhost:3001/balance            # {"balance":80,"coldBalance":20}

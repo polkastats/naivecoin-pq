@@ -10,7 +10,7 @@ import {addToTransactionPool, getTransactionPool, minRelayFee, updateTransaction
 import {appendBlock, blocksFile, loadBlocks, saveChain, setAsideBlocks} from './storage.js';
 import {hexToBinary, takeWithinBudget} from './util.js';
 import {
-    createTransaction, findUnspentTxOuts, getAddressFromWallet, getBalance, getColdAddressFromWallet, getSeedFromWallet,
+    createTransaction, findUnspentTxOuts, freshAddress, getBalance, getSeedFromWallet, Kind, UsedCheck,
 } from './wallet.js';
 
 const log = logger('chain');
@@ -147,7 +147,7 @@ const generateRawNextBlock = async (blockData: Transaction[]): Promise<Block | n
 // MINE=1: mine continuously. Each attempt takes the current tip and pool; when a peer's block ends an attempt early,
 // the next one simply starts on the new tip.
 const startMining = async (): Promise<void> => {
-    minerLog.info('Mining started', {address: short(getAddressFromWallet())});
+    minerLog.info('Mining started', {payTo: short(receiveAddress())});
     while (true) {
         try {
             if (await generateNextBlock() === null) {
@@ -160,10 +160,34 @@ const startMining = async (): Promise<void> => {
     }
 };
 
-// gets the unspent transaction outputs owned by the wallet
+// Every address the chain has ever paid. The wallet never hands one out again, even once its coins are spent (its
+// public keys are then on chain). Extended block by block; counted again from genesis when a reorganization replaced
+// blocks it had counted.
+let paidAddresses = new Set<string>();
+let paidUpTo: Block | null = null; // the last block counted
+
+// Whether the chain, ever, or the pool has paid an address: what the wallet needs to pick fresh addresses.
+const addressUsed = (): UsedCheck => {
+    if (paidUpTo === null || blockchain[paidUpTo.index]?.hash !== paidUpTo.hash) {
+        paidAddresses = new Set();
+        paidUpTo = null;
+    }
+    for (let i = paidUpTo === null ? 0 : paidUpTo.index + 1; i < blockchain.length; i++) {
+        blockchain[i].data.forEach((tx) => tx.txOuts.forEach((txOut) => paidAddresses.add(txOut.address)));
+    }
+    paidUpTo = getLatestBlock();
+    const pending = new Set(getTransactionPool().flatMap((tx) => tx.txOuts.map((txOut) => txOut.address)));
+    return (address) => paidAddresses.has(address) || pending.has(address);
+};
+
+// The wallet's address for the next payment it receives (or block it mines): never paid before.
+const receiveAddress = (kind: Kind = 'hot', avoid: string[] = []): string =>
+    freshAddress(getSeedFromWallet(), kind, addressUsed(), avoid);
+
+// gets the unspent transaction outputs owned by the wallet, at all of its addresses
 const getMyUnspentTransactionOutputs = () => {
-    return findUnspentTxOuts(getAddressFromWallet(), getUnspentTxOuts())
-        .concat(findUnspentTxOuts(getColdAddressFromWallet(), getUnspentTxOuts()));
+    const seed = getSeedFromWallet(), used = addressUsed(), utxos = getUnspentTxOuts();
+    return findUnspentTxOuts(seed, 'hot', utxos, used).concat(findUnspentTxOuts(seed, 'cold', utxos, used));
 };
 
 // A block's encoding around its transactions: index 4, previousHash 32, timestamp 8, difficulty 4, nonce 8, count 4.
@@ -183,12 +207,14 @@ const generateNextBlock = (): Promise<Block | null> => {
         }
     }).filter((t) => t !== null);
     const byRate = withFee.sort((a, b) => b.rate - a.rate);
-    // Amounts have a fixed width (u64), so the coinbase is the same size once it claims the fees.
-    const placeholder = getCoinbaseTransaction(getAddressFromWallet(), index);
+    // Amounts have a fixed width (u64), so the coinbase is the same size once it claims the fees. Each block pays a
+    // fresh address; the next attempt pays the same one until a block of ours is in the chain.
+    const payTo = receiveAddress();
+    const placeholder = getCoinbaseTransaction(payTo, index);
     const chosen = takeWithinBudget([placeholder, ...byRate.map((t) => t.tx)], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES,
         getTxSize).slice(1);
     const fees = byRate.filter((t) => chosen.includes(t.tx)).reduce((sum, t) => sum + t.fee, 0);
-    return generateRawNextBlock([getCoinbaseTransaction(getAddressFromWallet(), index, fees), ...chosen]);
+    return generateRawNextBlock([getCoinbaseTransaction(payTo, index, fees), ...chosen]);
 };
 
 const generatenextBlockWithTransaction = (receiverAddress: string, amount: number): Promise<Block | null> => {
@@ -198,9 +224,11 @@ const generatenextBlockWithTransaction = (receiverAddress: string, amount: numbe
     if (typeof amount !== 'number') {
         throw Error('invalid amount');
     }
-    const tx: Transaction = createTransaction(receiverAddress, amount, getSeedFromWallet(), getUnspentTxOuts(), getTransactionPool());
-    const coinbaseTx: Transaction =
-        getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1, getTxFee(tx, getUnspentTxOuts()));
+    const tx: Transaction = createTransaction(receiverAddress, amount, getSeedFromWallet(), getUnspentTxOuts(),
+        getTransactionPool(), false, 0, addressUsed());
+    // Not to the payment's change address: that one is in no pool to tell the wallet it's taken.
+    const coinbaseTx: Transaction = getCoinbaseTransaction(receiveAddress('hot', tx.txOuts.map((txOut) => txOut.address)),
+        getLatestBlock().index + 1, getTxFee(tx, getUnspentTxOuts()));
     const blockData: Transaction[] = [coinbaseTx, tx];
     return generateRawNextBlock(blockData);
 };
@@ -233,13 +261,9 @@ const findBlock = async (index: number, previousHash: string, data: Transaction[
     }
 };
 
-const getAccountBalance = (): number => {
-    return getBalance(getAddressFromWallet(), getUnspentTxOuts());
-};
+const getAccountBalance = (): number => getBalance(getSeedFromWallet(), 'hot', getUnspentTxOuts(), addressUsed());
 
-const getColdBalance = (): number => {
-    return getBalance(getColdAddressFromWallet(), getUnspentTxOuts());
-};
+const getColdBalance = (): number => getBalance(getSeedFromWallet(), 'cold', getUnspentTxOuts(), addressUsed());
 
 // The node's own payments pay at least its own pool minimum, so it never refuses what it sends.
 const sendTransaction = (address: string, amount: number, fromCold = false, fee: number = minRelayFee): Transaction => {
@@ -247,7 +271,7 @@ const sendTransaction = (address: string, amount: number, fromCold = false, fee:
         throw Error('invalid address');
     }
     const tx: Transaction = createTransaction(address, amount, getSeedFromWallet(), getUnspentTxOuts(),
-        getTransactionPool(), fromCold, fee);
+        getTransactionPool(), fromCold, fee, addressUsed());
     addToTransactionPool(tx, getUnspentTxOuts());
     logger('txpool').info('Submitted transaction', {id: short(tx.id), to: short(address), amount, fee: getTxFee(tx, getUnspentTxOuts()),
         bytes: getTxSize(tx)});
@@ -542,7 +566,7 @@ const handleReceivedTransaction = (transaction: Transaction) => {
 export {
     Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
-    handleReceivedTransaction, getMyUnspentTransactionOutputs,
+    handleReceivedTransaction, getMyUnspentTransactionOutputs, addressUsed, receiveAddress,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,
     undoBlock, isValidNewBlock, hasRequiredDifficulty, followsChainRules, medianTimePast, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES

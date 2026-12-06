@@ -19,6 +19,7 @@ Goal: transaction authorization that survives **both** a quantum attacker (Shor 
 |---|---|---|---|
 | ECDSA signatures | **Broken** (Shor) | `elliptic` has had CVEs | **Hybrid ECDSA + ML-DSA-65**, both must verify; move to noble libraries |
 | Address = raw public key | Key is exposed as soon as coins are received, before any spend | — | **Address = version ‖ SHA3-256(version ‖ ecPub ‖ pqPub)**; keys revealed only when spending |
+| Address reuse | After the first spend, coins still at the address sit behind exposed keys | Links all payments of a wallet | **A fresh address for every payment** (received, change, mined), the first never paid; an address's coins spent together |
 | ML-DSA (lattices) | Believed secure, but young | A classical lattice break | Hybrid with ECDSA; for coins that rarely move, **cold addresses** (version `02`, SLH-DSA-SHA2-128s) rest on SHA-256 alone |
 | SHA-256 (tx id, block hash, PoW) | Grover leaves ~128-bit preimage security | Fine | Keep |
 | PoW | Grover speedup is theoretical (huge circuit depth) | 51% attacks | Keep (out of scope) |
@@ -38,7 +39,9 @@ Goal: transaction authorization that survives **both** a quantum attacker (Shor 
 With address = public key, every received output publishes the key that guards it — a quantum attacker
 has unlimited time to run Shor. With address = SHA3-256(keys), the keys appear only in the spending
 input; the attacker's window shrinks to "between broadcast and inclusion". Reusing an address after
-spending re-opens the window for the ECDSA half, but the ML-DSA half still holds.
+spending would re-open the window for the ECDSA half (the ML-DSA half would still hold), so the wallet pays each
+address only once: payments received, change and mining rewards each go to a fresh address derived from the seed,
+and when it spends from an address it spends all of that address's coins if they fit in one transaction.
 
 ## Decoding rules (classical robustness)
 
@@ -55,4 +58,6 @@ spending re-opens the window for the ECDSA half, but the ML-DSA half still holds
 - No P2P authentication or encryption; no HTTP API authentication. Operators who serve others use the separate
   public API (`PUBLIC_HTTP_PORT`), which has no route that spends, mines or reconfigures the node. The API listens on `127.0.0.1` by default
   (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins.
-- Address reuse exposes the ECDSA public key from the first spend onward.
+- A payer can still pay an address twice (the wallet then spends both coins together). Restoring a wallet from its
+  seed finds addresses only up to a gap of 5 never-paid ones in a row. There is no watch-only derivation from a
+  public key (no BIP 32 xpub for ML-DSA or SLH-DSA).

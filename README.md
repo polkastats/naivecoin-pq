@@ -13,7 +13,8 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   the scheme (hybrid ECDSA + ML-DSA-65), so others can be added later. Public keys stay hidden until you spend.
 - **Cold addresses** (version `02`): `hex(02 ‖ SHA3-256(02 ‖ slhPub))`, spent with one SLH-DSA-SHA2-128s (FIPS 205)
   signature: hash-only security for coins that rarely move (7,856-byte signatures, ~1–2 s to sign).
-  `GET /address` and `/balance` report `coldAddress` / `coldBalance`; spend with `"from": "cold"`.
+  `GET /address` and `/balance` report `coldAddress` / `coldBalance` (a fresh cold address, the sum over all of
+  them); spend with `"from": "cold"`.
 - **Browser wallet** at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
   node only receives signed transactions (`POST /transaction`). Plain HTML + one ES module, no build step.
 - **Block explorer** at `/explorer/` (latest blocks, blocks, transactions, addresses, search), on the public API too.
@@ -22,7 +23,10 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
 - **Binary encoding** (`src/encoding.ts`, protocol v2): blocks and transactions are hashed, measured, sent between
   peers and stored in one canonical binary form (fixed-width fields, no hex). The HTTP API stays JSON with hex.
-- **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); both key pairs derive from it.
+- **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); every key derives from it.
+  **A fresh address for every payment**: address *i* has child seed `SHA3-256(seed ‖ "naivecoin-pq-address" ‖ i)`
+  (index 0 = the seed itself), and payments received, change and mined blocks each go to the first address never
+  paid, so unspent coins never sit behind public keys a spend has revealed. `GET /address` gives the current one.
 - New genesis block: this chain is incompatible with the original naivecoin.
 
 Costs: each input is 5,395 bytes instead of ~0.25 KB, so a 1 MiB block holds 191 payments instead of ~1,588
@@ -132,8 +136,9 @@ node, chain, miner, tx, txpool, p2p, sync, http, storage, wallet, faucet). Detai
 ## API
 
 These are the **admin** API routes (loopback only). `PUBLIC_HTTP_PORT` (and `PUBLIC_HTTP_HOST`, default `0.0.0.0`)
-adds a **public** API for everyone: `/block/:hash`, `/transaction/:id`, `/address/:address`, `/transactionPool`,
-`POST /transaction`, the faucet and the browser wallet, nothing that spends, mines or reconfigures the node.
+adds a **public** API for everyone: `/block/:hash`, `/transaction/:id`, `/address/:address`, `POST /addresses`
+(up to 100 addresses: ever paid?, unspent outputs), `/transactionPool`, `POST /transaction`, the faucet and the browser
+wallet, nothing that spends, mines or reconfigures the node.
 `MIN_RELAY_FEE` (default 0) is the smallest fee the pool accepts; `/sendTransaction` takes an optional `"fee"`, and the
 pool evicts, and miners prefer, the highest fee per byte. `FAUCET_AMOUNT` turns on a testnet faucet (`POST /faucet {"address"}`, one payout per address and per client every
 `FAUCET_INTERVAL` seconds, default 3600); the browser wallet then shows a "Get test coins" button.
@@ -149,6 +154,7 @@ curl -X POST http://localhost:3001/mineBlock
 ```
 
 ##### Get this node's address
+A fresh one, never paid before; once a payment to it arrives, the next.
 ```
 curl http://localhost:3001/address
 ```

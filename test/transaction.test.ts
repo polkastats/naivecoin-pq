@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import _ from 'lodash';
-import { newSeed, signHybrid } from '../src/crypto.js';
+import { addressFromSeed, childSeed, newSeed, signHybrid } from '../src/crypto.js';
 import {
     getAddressFromSeed, getCoinbaseTransaction, getTransactionId, getTxFee, isValidAddress, processTransactions,
     signTxIn, Transaction, UnspentTxOut, validateTransaction,
@@ -28,12 +28,13 @@ test('valid hybrid-signed transaction is accepted', () => {
     assert.equal(validateTransaction(tx, utxos), true);
 });
 
-test('block with coinbase + spending tx is processed; balances move', () => {
+test('block with coinbase + spending tx is processed; balances move, change to a fresh address', () => {
     const coinbase2 = getCoinbaseTransaction(addrB, 2);
     const next = processTransactions([coinbase2, tx], utxos, 2);
     assert.ok(next);
     const sum = (a: string) => next.filter((u) => u.address === a).reduce((s, u) => s + u.amount, 0);
-    assert.equal(sum(addrA), 20);
+    assert.equal(sum(addrA), 0, 'nothing is left behind the keys this spend revealed');
+    assert.equal(sum(addressFromSeed(childSeed(seedA, 1))), 20, "the change is at A's next address");
     assert.equal(sum(addrB), 80);
 });
 

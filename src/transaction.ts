@@ -252,7 +252,8 @@ const signTxIn = (transaction: Transaction, txInIndex: number,
     }
     const referencedAddress = referencedUnspentTxOut.address;
 
-    // The seed owns two addresses: hot (hybrid) and cold (SLH-DSA). Sign with the key that owns this output.
+    // A seed owns two addresses: hot (hybrid) and cold (SLH-DSA). The wallet passes the child seed of the address
+    // this output was paid to (crypto.ts, childSeed). Sign with the key that owns it.
     if (referencedAddress === getAddressFromSeed(seed)) {
         return signHybrid(seed, transaction.id);
     }

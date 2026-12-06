@@ -25,7 +25,8 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
 
     // 800 one-coin UTXOs: 16 coinbases, each fanned out into 50 outputs. A 17th stays whole, to pay a fee later.
     for (let i = 0; i < 17; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
-    const coinbases: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs')).filter((u: UnspentTxOut) => u.address === A.address);
+    const coinbases: UnspentTxOut[] = await get(A, '/myUnspentTransactionOutputs'); // each at its own fresh address
+    assert.equal(new Set(coinbases.map((u) => u.address)).size, 17);
     const feeSource = coinbases[16];
     const fanOut = coinbases.slice(0, 16).map((u) => txFrom(A.seed, u, Array.from({ length: 50 }, () => new TxOut(A.address, 1))));
     const height = (await get(A, '/blocks')).length;

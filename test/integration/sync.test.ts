@@ -55,8 +55,7 @@ const run = async () => {
         chainBytes += bytes(res.body);
     }
     // 2. Fan each coinbase out into 50 one-coin outputs (one block): 1,700 spendable UTXOs, more than needed.
-    const coinbases: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs'))
-        .filter((u: UnspentTxOut) => u.address === A.address);
+    const coinbases: UnspentTxOut[] = await get(A, '/myUnspentTransactionOutputs');
     await mineRaw(coinbases.map((u) => txFrom(u, Array.from({ length: 50 }, () => new TxOut(A.address, 1)))));
     let utxos: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs'))
         .filter((u: UnspentTxOut) => u.address === A.address && u.amount === 1);

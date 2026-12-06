@@ -10,7 +10,7 @@ import { signHybrid } from '../../src/crypto.js';
 import { getTransactionId, signTxIn, Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
 import {
-    alive, get, getRaw, makeNode, post, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, sendTransactions, sleep,
+    addressAt, alive, get, getRaw, makeNode, ownerOf, post, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, sendTransactions, sleep,
     startNode, TestNode, waitFor,
 } from './helpers.js';
 
@@ -93,10 +93,14 @@ test('A mines, sends to B; after sync every node sees B\'s balance', async () =>
     assert.equal((await post(B, '/mineBlock')).status, 200);
     for (const n of nodes) {
         await waitFor(`block 2 on ${n.name}`, async () => (await height(n)) === 3);
-        assert.equal(await balanceOf(n, B.address), 80, `B balance seen by ${n.name}`); // 50 coinbase + 30
-        assert.equal(await balanceOf(n, A.address), 20, `A balance seen by ${n.name}`);
+        // A's payment took B's first address, so B's block paid its next; A's change went to A's next address.
+        assert.equal(await balanceOf(n, B.address), 30, `B balance seen by ${n.name}`);
+        assert.equal(await balanceOf(n, addressAt(B, 1)), 50, `B's coinbase seen by ${n.name}`);
+        assert.equal(await balanceOf(n, A.address), 0, `A's spent address seen by ${n.name}`);
+        assert.equal(await balanceOf(n, addressAt(A, 1)), 20, `A's change seen by ${n.name}`);
     }
     assert.equal((await get(B, '/balance')).balance, 80);
+    assert.equal((await get(A, '/address')).address, addressAt(A, 2), 'A has been paid at addresses 0 and 1');
 
     // One ~11 KB payment, gossiped and mined: logs should name it, not dump it (or the pool, or the UTXO set).
     const logged = nodes.map((n, i) => n.log.length - logBefore[i]);
@@ -113,7 +117,8 @@ test('tampered tx over P2P is rejected, the node survives, the honest tx is acce
     twice.txIns = [twice.txIns[0], _.cloneDeep(twice.txIns[0])];
     twice.txOuts = [{ address: A.address, amount: 2 * twice.txOuts.reduce((s, o) => s + o.amount, 0) }];
     twice.id = getTransactionId(twice);
-    twice.txIns.forEach((txIn, i) => { txIn.witness = signTxIn(twice, i, A.seed, utxos); });
+    const owner = ownerOf(A.seed, utxos.find((u) => u.txOutId === good.txIns[0].txOutId && u.txOutIndex === good.txIns[0].txOutIndex)!.address);
+    twice.txIns.forEach((txIn, i) => { txIn.witness = signTxIn(twice, i, owner, utxos); });
 
     const tampered: Transaction[] = [
         _.merge(_.cloneDeep(good), { txIns: [{ witness: { pqSig: other.pqSig } }] }),           // ECDSA ok, ML-DSA bad

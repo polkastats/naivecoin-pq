@@ -2,9 +2,9 @@ import express from 'express';
 import _ from 'lodash';
 import {fileURLToPath} from 'node:url';
 import {
-    Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance, getColdBalance,
-    getBlockchain, getDifficulty, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, loadStoredChain,
-    MAX_BLOCK_BYTES, sendTransaction, startMining
+    addressUsed, Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance,
+    getBlockchain, getColdBalance, getDifficulty, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction,
+    loadStoredChain, MAX_BLOCK_BYTES, receiveAddress, sendTransaction, startMining
 } from './blockchain.js';
 import {decodeTransaction, encodeTransaction} from './encoding.js';
 import {faucetInfo, payFromFaucet} from './faucet.js';
@@ -13,7 +13,7 @@ import {broadCastTransactionPool, connectToPeers, getSockets, handshakenPeers, i
 import {isValidAddress, MAX_TX_BYTES, Transaction, UnspentTxOut} from './transaction.js';
 import {getTransactionPool, minRelayFee} from './transactionPool.js';
 import {isLoopback, normalizeIp, tokenBucket} from './util.js';
-import {getAddressFromWallet, getColdAddressFromWallet, initWallet} from './wallet.js';
+import {initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
 // The admin API is unauthenticated and can spend this node's coins, so by default only this machine may call it.
@@ -98,6 +98,22 @@ const publicRoutes = (): express.Router => {
         const unspentTxOuts: UnspentTxOut[] =
             _.filter(getUnspentTxOuts(), (uTxO) => uTxO.address === req.params.address);
         res.send({'unspentTxOuts': unspentTxOuts});
+    });
+
+    // Many addresses at once, for a wallet looking for its coins (the browser wallet): for each, whether the chain
+    // (ever) or the pool has paid it, and its unspent outputs. A wallet uses each address once, so "used" is what
+    // tells it which of its addresses is fresh.
+    router.post('/addresses', (req, res) => {
+        const addresses: unknown = req.body?.addresses;
+        if (!Array.isArray(addresses) || addresses.length > 100
+            || !addresses.every((a) => typeof a === 'string' && isValidAddress(a))) {
+            res.status(400).send('addresses must be a list of at most 100 valid addresses');
+            return;
+        }
+        const used = addressUsed(), wanted = new Set(addresses);
+        const unspent = new Map(addresses.map((a) => [a, [] as UnspentTxOut[]]));
+        getUnspentTxOuts().filter((u) => wanted.has(u.address)).forEach((u) => unspent.get(u.address).push(u));
+        res.send({'addresses': addresses.map((a) => ({'address': a, 'used': used(a), 'unspentTxOuts': unspent.get(a)}))});
     });
 
     router.get('/transactionPool', (req, res) => {
@@ -187,8 +203,10 @@ const adminRoutes = (): express.Router => {
         res.send({'balance': getAccountBalance(), 'coldBalance': getColdBalance()});
     });
 
+    // Where to be paid next: a fresh hot and cold address, never paid before. The same until a payment to it arrives
+    // (in the pool or a block), then the next.
     router.get('/address', (req, res) => {
-        res.send({'address': getAddressFromWallet(), 'coldAddress': getColdAddressFromWallet()});
+        res.send({'address': receiveAddress('hot'), 'coldAddress': receiveAddress('cold')});
     });
 
     router.post('/mineTransaction', async (req, res) => {
@@ -311,7 +329,9 @@ if (publicHttpPort) {
 }
 initP2PServer(p2pPort);
 initWallet();
-logger('wallet').info('Wallet ready', {address: getAddressFromWallet(), cold: getColdAddressFromWallet()});
+// Finding the wallet's addresses derives their keys (0.3 s per cold address): now, rather than in the first request.
+logger('wallet').info('Wallet ready', {receive: receiveAddress('hot'), cold: receiveAddress('cold'),
+    balance: getAccountBalance(), coldBalance: getColdBalance()});
 if (process.env.MINE === '1') {
     startMining();
 }

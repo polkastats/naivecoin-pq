@@ -73,6 +73,9 @@ Key facts:
 3. **Wallet** stores a **single 32-byte seed** (hex).
    - ML-DSA keys: `ml_dsa65.keygen(seed)`
    - ECDSA key: `SHA3-256(seed ‖ "ecdsa")`
+   - **Fresh address per payment** (#72): address *i* uses child seed `SHA3-256(seed ‖ "naivecoin-pq-address" ‖ u32be(i))`,
+     index 0 = the seed itself. Received payments, change and coinbases go to the first address the chain (history,
+     not just UTXOs) and the pool never paid; an address's coins are spent together when they fit; gap limit 5.
 4. **Signed message** = `utf8("naivecoin-pq-v1|") ‖ bytes(txId)` (domain separation).
 5. **Strict decoding**: exact byte lengths for every public key and signature. Any decode error means invalid, never a throw.
 6. **Size limits**: `MAX_TX_BYTES` and `MAX_BLOCK_BYTES` (suggested 64 KB per tx and 1 MB per block;
