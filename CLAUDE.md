@@ -216,6 +216,8 @@ Integration:
 - KISS: no new abstractions beyond `crypto.ts`. No classes added unless the existing code already uses them.
 - Hex strings at API and JSON boundaries, `Uint8Array` inside `crypto.ts`.
 - Validation functions return `false` and log. They **never throw on untrusted input**.
+- Log through `src/log.ts` (`logger(module)`): `info` for what an operator follows, `debug` for why something was
+  rejected, `trace` for wire traffic. Plain-language message plus `key=value` fields; ids and sizes, never whole objects.
 - Don't change the tx id rules beyond the hash library swap (it must still exclude witnesses).
 - Don't commit wallet seed files. Add `node/wallet/` to `.gitignore`.
 - Small commits, one per phase. Commit messages explain *why*.

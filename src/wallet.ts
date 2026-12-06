@@ -2,6 +2,7 @@ import {existsSync, readFileSync, unlinkSync, writeFileSync} from 'fs';
 import _ from 'lodash';
 import {coldAddressFromSeed, newSeed} from './crypto.js';
 import {getAddressFromSeed, getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut} from './transaction.js';
+import {logger} from './log.js';
 
 // The wallet is a single 32-byte seed (hex). Every key derives from it: ECDSA + ML-DSA for the hot (01) address,
 // SLH-DSA for the cold (02) address.
@@ -25,7 +26,7 @@ const initWallet = () => {
         return;
     }
     writeFileSync(seedLocation, newSeed(), {mode: 0o600});
-    console.log('new wallet with seed created to : %s', seedLocation);
+    logger('wallet').info('Created a new wallet seed', {file: seedLocation});
 };
 
 const deleteWallet = () => {

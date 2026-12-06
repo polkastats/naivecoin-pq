@@ -1,6 +1,7 @@
 // Testnet faucet: free coins for newcomers, paid from this node's hot wallet. Enabled by FAUCET_AMOUNT. Each address,
 // and each client (IP address), gets at most one payout per FAUCET_INTERVAL seconds (default one hour).
 import {isValidAddress, Transaction} from './transaction.js';
+import {logger, short} from './log.js';
 
 const amount: number = parseInt(process.env.FAUCET_AMOUNT) || 0;
 const intervalMs: number = (parseInt(process.env.FAUCET_INTERVAL) || 3600) * 1000;
@@ -36,9 +37,10 @@ const payFromFaucet = (address: unknown, client: string, send: (address: string,
         tx = send(address, amount);
     } catch (e) {
         // Usually "not enough coins": every confirmed output is already spent by a payout waiting in the pool.
-        console.log('faucet payout failed: %s', e.message);
+        logger('faucet').debug('Faucet payout failed', {to: short(address), reason: e.message});
         return {status: 503, body: 'the faucet has no free coins right now: try again after the next block'};
     }
+    logger('faucet').info('Paid faucet coins', {to: short(address), amount, id: short(tx.id), client});
     lastByAddress.set(address, now);
     lastByClient.set(client, now);
     return {status: 200, body: {id: tx.id, amount}};

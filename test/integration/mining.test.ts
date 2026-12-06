@@ -45,7 +45,7 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
         sendTransactions(ws, payments.slice(i * 100, (i + 1) * 100));
         await waitFor(`batch ${i + 1} handled`, async () => poolBroadcasts > i, 60000);
     }
-    await waitFor('pool full', async () => (A.log.match(/transaction pool is full/g) || []).length > 0, 60000);
+    await waitFor('pool full', async () => (A.log.match(/Refused transaction: pool full/g) || []).length > 0, 60000);
     await sleep(500);
     assert.equal(poolBroadcasts, 8, 'the pool is re-broadcast once per batch, not once per transaction');
     const pool: Transaction[] = await get(A, '/transactionPool');
@@ -58,7 +58,7 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
     const feeTx = txFrom(A.seed, feeSource, [new TxOut(payee2, 45)]); // 50 in, 45 out: a fee of 5
     const accepted = await post(A, '/transaction', feeTx);
     assert.equal(accepted.status, 200, String(accepted.body));
-    assert.match(A.log, /pool full: evicted \d+ transactions paying less per byte/);
+    assert.match(A.log, /Pool full: evicted transactions paying less per byte +count=\d+/);
     const poolAfter: Transaction[] = await get(A, '/transactionPool');
     assert.ok(bytes(poolAfter) <= MAX_POOL_BYTES);
     assert.ok(poolAfter.some((t) => t.id === feeTx.id));

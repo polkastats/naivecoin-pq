@@ -4,6 +4,9 @@
 import {appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'fs';
 import {join} from 'path';
 import {decodeBlock, encodeBlock} from './encoding.js';
+import {logger} from './log.js';
+
+const log = logger('storage');
 
 const dataDir: string = process.env.DATA_DIR || 'node/data';
 const blocksFile: string = join(dataDir, 'blocks.bin');
@@ -27,7 +30,7 @@ const loadBlocks = (): unknown[] | null => {
     try {
         file = readFileSync(blocksFile);
     } catch (e) {
-        console.log('could not read %s: %s', blocksFile, e.message);
+        log.error('Could not read the chain file', {file: blocksFile, error: e.message});
         return null;
     }
     const blocks: unknown[] = [];
@@ -44,7 +47,7 @@ const loadBlocks = (): unknown[] | null => {
             blocks.push(decodeBlock(file.subarray(at + 4, end)));
             at = end;
         } catch (e) {
-            console.log('dropping the last %d bytes of %s (%s)', file.length - at, blocksFile, e.message);
+            log.warn('Dropped an unreadable end of the chain file', {file: blocksFile, bytes: file.length - at, reason: e.message});
             break;
         }
     }

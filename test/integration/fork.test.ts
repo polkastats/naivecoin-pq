@@ -71,8 +71,8 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     assert.equal(locator[locator.length - 1].index, 0, 'locator ends at genesis');
     assert.ok(locator.some((e: any) => e.index === fork), 'recent blocks are listed one by one');
     assert.equal(queries.length, 1, 'one batch: only the blocks after the fork point were requested');
-    assert.match(A.log, /fork point with peer at block 10/);
-    assert.match(A.log, /fork point at block 10, validated 4 new blocks/, 'only the blocks after the fork were validated');
+    assert.match(A.log, /Found the last block in common with the peer .*fork=10\b/);
+    assert.match(A.log, /Switched to a heavier chain .*fork=10 .*validated=4\b/, 'only the blocks after the fork were validated');
     ws.close();
 
     // Rewinding with undo data must end where a full validation ends: a restart re-validates the stored chain from
@@ -83,7 +83,7 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     // ... but not lost: it's back in the pool, and the next block confirms it on the new chain.
     const payment = chainA[11].data[1];
     assert.deepEqual((await get(A, '/transactionPool')).map((t: { id: string }) => t.id), [payment.id]);
-    assert.match(A.log, /returned 1 transactions from abandoned blocks to the pool/);
+    assert.match(A.log, /Returned transactions from abandoned blocks to the pool +count=1\b/);
     assert.equal((await post(A, '/mineBlock')).status, 200);
     assert.deepEqual((await get(A, `/address/${payee}`)).unspentTxOuts.map((u: { amount: number }) => u.amount), [7]);
 

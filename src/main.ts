@@ -8,7 +8,8 @@ import {
 } from './blockchain.js';
 import {decodeTransaction, encodeTransaction} from './encoding.js';
 import {faucetInfo, payFromFaucet} from './faucet.js';
-import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
+import {logConfigProblem, logger, short} from './log.js';
+import {broadCastTransactionPool, connectToPeers, getSockets, handshakenPeers, initP2PServer, isSyncing} from './p2p.js';
 import {isValidAddress, MAX_TX_BYTES, Transaction, UnspentTxOut} from './transaction.js';
 import {getTransactionPool, minRelayFee} from './transactionPool.js';
 import {isLoopback, normalizeIp, tokenBucket} from './util.js';
@@ -23,6 +24,7 @@ const httpHost: string = process.env.HTTP_HOST || '127.0.0.1';
 const publicHttpPort: number = parseInt(process.env.PUBLIC_HTTP_PORT) || 0;
 const publicHttpHost: string = process.env.PUBLIC_HTTP_HOST || '0.0.0.0';
 const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
+const log = logger('http');
 
 // A transaction from JSON, as every node will see it: encoded and decoded again (encoding.ts). Throws if it has no
 // binary encoding. Fields the encoding doesn't have are gone, and the id is recomputed, so the pool only ever holds
@@ -112,6 +114,7 @@ const publicRoutes = (): express.Router => {
         try {
             const tx = canonicalTransaction(req.body);
             handleReceivedTransaction(tx);
+            logger('txpool').info('Received transaction from a client', {id: short(tx.id), client: req.ip});
             broadCastTransactionPool();
             res.send({'id': tx.id});
         } catch (e) {
@@ -195,7 +198,7 @@ const adminRoutes = (): express.Router => {
             const resp = await generatenextBlockWithTransaction(address, amount);
             res.send(resp);
         } catch (e) {
-            console.log(e.message);
+            log.debug('Request refused', {path: req.path, reason: e.message});
             res.status(400).send(e.message);
         }
     });
@@ -216,7 +219,7 @@ const adminRoutes = (): express.Router => {
             const resp = sendTransaction(address, amount, from === 'cold', fee);
             res.send(resp);
         } catch (e) {
-            console.log(e.message);
+            log.debug('Request refused', {path: req.path, reason: e.message});
             res.status(400).send(e.message);
         }
     });
@@ -288,14 +291,16 @@ const startHttpServer = (name: string, port: number, host: string, bodyLimit: nu
     // too large) or 500, with a plain message instead of Express's HTML page and stack trace.
     app.use((err, req, res, next) => {
         const status: number = err.status || 500;
-        console.log('HTTP %d: %s', status, err.message);
+        (status < 500 ? log.debug : log.error)('Request failed', {status, method: req.method, path: req.path, error: err.message});
         res.status(status).send(status < 500 ? err.message : 'internal error');
     });
     app.listen(port, host, () => {
-        console.log('Listening http (%s) on: %s:%d', name, host, port);
+        log.info(`HTTP ${name} API listening`, {address: `${host}:${port}`});
     });
 };
 
+logConfigProblem();
+logger('node').info('Starting Naivecoin-PQ node', {nodejs: process.version});
 loadStoredChain();
 const publicRouter = publicRoutes();
 // /mineRawBlock carries a whole block; a public request carries at most one transaction. Limits count binary bytes,
@@ -306,6 +311,15 @@ if (publicHttpPort) {
 }
 initP2PServer(p2pPort);
 initWallet();
+logger('wallet').info('Wallet ready', {address: getAddressFromWallet(), cold: getColdAddressFromWallet()});
 if (process.env.MINE === '1') {
     startMining();
 }
+
+// A status line every minute, like Substrate's: enough to see that a quiet node is alive and in step.
+const STATUS_INTERVAL_MS = 60 * 1000;
+setInterval(() => {
+    const chain = getBlockchain();
+    logger('node').info(isSyncing() ? 'Syncing' : 'Status', {number: chain.length - 1, hash: short(chain[chain.length - 1].hash),
+        peers: handshakenPeers(), pool: getTransactionPool().length, difficulty: getDifficulty(chain)});
+}, STATUS_INTERVAL_MS).unref();

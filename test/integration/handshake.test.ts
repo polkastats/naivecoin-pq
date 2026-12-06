@@ -63,11 +63,11 @@ test('messages before HELLO are ignored, and a silent peer is dropped after 5 s'
     const ws = await rawPeer(A, null);
     // An announcement of a taller chain would normally start a sync (QUERY_BLOCKS, type 5).
     sendBlocks(ws, RESPONSE_BLOCKCHAIN, [{ index: 99, previousHash: 'cd'.repeat(32), timestamp: 1, data: [], difficulty: 0, nonce: 0 }]);
-    await waitFor('ignored', async () => /message type 2 before HELLO ignored/.test(A.log));
+    await waitFor('ignored', async () => /Ignored message before handshake .*type=RESPONSE_BLOCKCHAIN/.test(A.log));
     const t0 = Date.now();
     await closed(ws);
     assert.ok(Date.now() - t0 < 7000);
-    await waitFor('timeout logged', async () => /no HELLO within 5000 ms/.test(A.log));
+    await waitFor('timeout logged', async () => /Disconnected silent peer: no handshake in time .*after=5000ms/.test(A.log));
     assert.ok(!types(ws).includes(5), 'no sync was started for an unidentified peer');
 });
 

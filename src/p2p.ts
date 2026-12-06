@@ -5,10 +5,14 @@ import {
     isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
 import {decodeBlocks, decodeTransactions, encodeBlock, encodeBlocks, encodeTransactions} from './encoding.js';
+import {logger, short} from './log.js';
 import {getTxSize, Transaction} from './transaction.js';
 import {loadPeers, savePeers} from './storage.js';
 import {getTransactionPool} from './transactionPool.js';
 import {isLoopback, normalizeIp, takeWithinBudget, tokenBucket} from './util.js';
+
+const log = logger('p2p');
+const syncLog = logger('sync');
 
 const sockets: WebSocket[] = [];
 
@@ -116,7 +120,7 @@ const scheduleRedial = (url: string, wasReady: boolean): void => {
     const failures = wasReady ? 0 : (dialFailures.get(url) ?? 0) + 1;
     dialFailures.set(url, failures);
     if (failures >= MAX_DIAL_FAILURES && !bootstrapPeers.includes(url)) {
-        console.log('forgetting peer %s after %d failed attempts', url, failures);
+        log.debug('Forgetting peer after failed dials', {url, failures});
         forgetPeer(url);
         return;
     }
@@ -194,15 +198,15 @@ const penalize = (ws: WebSocket, points: number, why: string): void => {
         return;
     }
     peer.score += points;
-    console.log('peer %s misbehaved (%s): +%d, score %d', peer.ip, why, points, peer.score);
+    log.debug('Peer misbehaved', {peer: peer.ip, reason: why, points, score: peer.score});
     if (peer.score < MISBEHAVIOUR_LIMIT) {
         return;
     }
     if (isLoopback(peer.ip)) {
-        console.log('disconnecting misbehaving peer %s (loopback peers are never banned)', peer.ip);
+        log.warn('Disconnected misbehaving peer (loopback peers are never banned)', {peer: peer.ip, score: peer.score});
     } else {
         banned.set(peer.ip, Date.now() + banMs);
-        console.log('banning %s for %d s', peer.ip, banMs / 1000);
+        log.warn('Banned misbehaving peer', {peer: peer.ip, score: peer.score, for: `${banMs / 1000}s`});
         if (peerUrls.has(ws)) {
             forgetPeer(peerUrls.get(ws));
         }
@@ -216,17 +220,17 @@ const initP2PServer = (p2pPort: number) => {
     server.on('connection', (ws: WebSocket, req) => {
         const ip = normalizeIp(req.socket.remoteAddress ?? '');
         if (isBanned(ip)) {
-            console.log('refusing banned peer %s', ip);
+            log.debug('Refused connection from banned peer', {peer: ip});
             ws.close();
             return;
         }
         if (!isLoopback(ip) && [...inbound].filter((s) => remoteIp(s) === ip).length >= MAX_INBOUND_PER_IP) {
-            console.log('too many connections from %s (max %d): refusing', ip, MAX_INBOUND_PER_IP);
+            log.debug('Refused connection: too many from one address', {peer: ip, max: MAX_INBOUND_PER_IP});
             ws.close();
             return;
         }
         if (inbound.size >= MAX_INBOUND) {
-            console.log('inbound connection limit (%d) reached: refusing', MAX_INBOUND);
+            log.warn('Refused connection: inbound limit reached', {peer: ip, max: MAX_INBOUND});
             ws.close();
             return;
         }
@@ -234,12 +238,19 @@ const initP2PServer = (p2pPort: number) => {
         ws.on('close', () => inbound.delete(ws));
         initConnection(ws);
     });
-    console.log('listening websocket p2p port on: ' + p2pPort);
+    log.info('P2P listening', {port: p2pPort, node: nodeId.slice(0, 8), protocol: PROTOCOL_VERSION,
+        genesis: short(getBlockchain()[0].hash), url: publicUrl});
     loadPeers().forEach(rememberPeer);
     dialMore();
 };
 
 const getSockets = () => sockets;
+
+// A connection for log lines: its dialable address if we know one, else ip:port.
+const peerName = (ws: WebSocket): string =>
+    peerUrls.get(ws) ?? `${remoteIp(ws)}:${(ws as any)._socket?.remotePort ?? '?'}`;
+
+const handshakenPeers = (): number => ready.size;
 
 const initConnection = (ws: WebSocket) => {
     limits.set(ws, {ip: remoteIp(ws), messages: tokenBucket(100, 20), txs: tokenBucket(500, 50), score: 0});
@@ -249,7 +260,7 @@ const initConnection = (ws: WebSocket) => {
     write(ws, helloMsg());
     setTimeout(() => {
         if (!ready.has(ws) && ws.readyState === WebSocket.OPEN) {
-            console.log('no HELLO within %d ms: disconnecting', HELLO_TIMEOUT_MS);
+            log.debug('Disconnected silent peer: no handshake in time', {peer: peerName(ws), after: `${HELLO_TIMEOUT_MS}ms`});
             ws.close();
         }
     }, HELLO_TIMEOUT_MS);
@@ -290,7 +301,9 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
     }
     const problem = helloProblem(hello);
     if (problem !== null) {
-        console.log('handshake failed (%s): disconnecting', problem);
+        // Another version or another network is worth an operator's attention; the rest is noise.
+        const level = problem.startsWith('protocol version') || problem.startsWith('different genesis') ? 'warn' : 'debug';
+        log[level]('Handshake failed, disconnecting', {peer: peerName(ws), reason: problem});
         if (problem === 'connected to ourselves' && peerUrls.has(ws)) {
             selfUrls.add(peerUrls.get(ws));      // never dial that address again
             forgetPeer(peerUrls.get(ws));
@@ -302,7 +315,7 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
     // connection, attach this address to it so nobody redials it, and close the new one.
     const existing = [...peerNodeIds].find(([, id]) => id === hello.nodeId)?.[0];
     if (existing !== undefined) {
-        console.log('already connected to node %s: closing the duplicate connection', hello.nodeId.slice(0, 8));
+        log.debug('Closed duplicate connection to a known node', {peer: peerName(ws), node: hello.nodeId.slice(0, 8)});
         if (peerUrls.has(ws) && !peerUrls.has(existing)) {
             peerUrls.set(existing, peerUrls.get(ws));
         }
@@ -317,6 +330,8 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
         }
         rememberPeer(hello.url);
     }
+    log.info('Peer connected', {peer: peerName(ws), node: hello.nodeId.slice(0, 8), inbound: inbound.has(ws),
+        peers: ready.size});
     write(ws, queryChainLengthMsg());
     write(ws, queryTransactionPoolMsg());
     write(ws, {'type': MessageType.QUERY_PEERS, 'data': null});
@@ -326,7 +341,7 @@ const JSONToObject = <T>(data: string): T => {
     try {
         return JSON.parse(data);
     } catch (e) {
-        console.log(e);
+        log.trace('Unparsable JSON', {error: e.message});
         return null;
     }
 };
@@ -352,7 +367,7 @@ const parseBinaryMessage = (bytes: Buffer): Message | null => {
         const payload = bytes.subarray(1);
         return {type, data: type === MessageType.RESPONSE_TRANSACTION_POOL ? decodeTransactions(payload) : decodeBlocks(payload)};
     } catch (e) {
-        console.log('undecodable message type %d: %s', type, e.message);
+        log.debug('Undecodable message', {type: MessageType[type], reason: e.message});
         return null;
     }
 };
@@ -375,7 +390,8 @@ const initMessageHandler = (ws: WebSocket) => {
         try {
             const message: Message = isBinary ? parseBinaryMessage(bytes) : JSONToObject<Message>(bytes.toString());
             if (message === null || (!isBinary && !isValidMessage(message))) {
-                console.log('invalid message received: %s', isBinary ? `binary, type ${bytes[0]}` : bytes.toString().slice(0, 200));
+                log.debug('Invalid message from peer', {peer: peerName(ws), bytes: bytes.length,
+                    start: isBinary ? `binary type ${bytes[0]}` : bytes.toString().slice(0, 80)});
                 penalize(ws, 10, 'invalid message');
                 return;
             }
@@ -384,10 +400,10 @@ const initMessageHandler = (ws: WebSocket) => {
                 return;
             }
             if (!ready.has(ws)) {
-                console.log('message type %d before HELLO ignored', message.type);
+                log.debug('Ignored message before handshake', {peer: peerName(ws), type: MessageType[message.type]});
                 return;
             }
-            console.log('Received message type %d (%d bytes)', message.type, bytes.length);
+            log.trace('Received message', {peer: peerName(ws), type: MessageType[message.type], bytes: bytes.length});
             switch (message.type) {
                 case MessageType.QUERY_LATEST:
                     write(ws, responseLatestMsg());
@@ -398,7 +414,7 @@ const initMessageHandler = (ws: WebSocket) => {
                 case MessageType.QUERY_BLOCKS: {
                     const from = startOfBlocksQuery(JSONToObject(message.data));
                     if (from === null) {
-                        console.log('invalid QUERY_BLOCKS: %s', String(message.data).slice(0, 200));
+                        log.debug('Invalid block request', {peer: peerName(ws), data: String(message.data).slice(0, 80)});
                         penalize(ws, 10, 'invalid QUERY_BLOCKS');
                         break;
                     }
@@ -417,7 +433,7 @@ const initMessageHandler = (ws: WebSocket) => {
                 case MessageType.RESPONSE_PEERS: {
                     const urls = JSONToObject<string[]>(message.data);
                     if (!Array.isArray(urls) || urls.length > MAX_SHARED_PEERS) {
-                        console.log('invalid RESPONSE_PEERS ignored');
+                        log.debug('Invalid peer list', {peer: peerName(ws)});
                         penalize(ws, 10, 'invalid RESPONSE_PEERS');
                         break;
                     }
@@ -438,11 +454,11 @@ const initMessageHandler = (ws: WebSocket) => {
                             handleReceivedTransaction(transaction); // throws if not added to the pool
                             added = true;
                         } catch (e) {
-                            console.log(e.message);
+                            log.trace('Transaction from peer not added', {peer: peerName(ws), id: short(transaction.id), reason: e.message});
                         }
                     });
                     if (overBudget > 0) {
-                        console.log('%d transactions over this peer\'s verification budget: skipped', overBudget);
+                        log.debug('Skipped transactions over the peer\'s verification budget', {peer: peerName(ws), count: overBudget});
                     }
                     // Once per batch: re-broadcasting the (up to 4 MiB) pool after every tx was quadratic traffic.
                     if (added) {
@@ -452,7 +468,7 @@ const initMessageHandler = (ws: WebSocket) => {
                 }
             }
         } catch (e) {
-            console.log(e);
+            log.error('Error handling a peer message', {peer: peerName(ws), error: e.message});
         }
     });
 };
@@ -526,7 +542,12 @@ const responseTransactionPoolMsg = (): Uint8Array => binaryMessage(MessageType.R
 
 const initErrorHandler = (ws: WebSocket) => {
     const closeConnection = (myWs: WebSocket) => {
-        console.log('connection failed to peer: ' + myWs.url);
+        if (ready.has(myWs)) {
+            ready.delete(myWs);
+            log.info('Peer disconnected', {peer: peerName(myWs), peers: ready.size});
+        } else if (sockets.includes(myWs)) {
+            log.debug('Connection closed before the handshake', {peer: peerName(myWs)});
+        }
         syncs.delete(myWs);
         limits.delete(myWs);
         ready.delete(myWs);
@@ -546,28 +567,31 @@ const initErrorHandler = (ws: WebSocket) => {
 // A peer announced its latest block.
 const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
     if (receivedBlocks.length !== 1) {
-        console.log('announcements carry exactly one block, got %d', receivedBlocks.length);
+        log.debug('Invalid block announcement: expected exactly one block', {peer: peerName(ws), blocks: receivedBlocks.length});
         return;
     }
     const latestBlockReceived: Block = receivedBlocks[0];
     if (!isValidBlockStructure(latestBlockReceived)) {
-        console.log('block structuture not valid');
+        log.debug('Invalid block announcement', {peer: peerName(ws)});
         penalize(ws, 10, 'invalid announced block');
         return;
     }
     const latestBlockHeld: Block = getLatestBlock();
     if (latestBlockReceived.index > latestBlockHeld.index) {
-        console.log('blockchain possibly behind. We got: '
-            + latestBlockHeld.index + ' Peer got: ' + latestBlockReceived.index);
         if (latestBlockHeld.hash === latestBlockReceived.previousHash) {
             if (addBlockToChain(latestBlockReceived)) {
+                logger('chain').info('Imported new block', {number: latestBlockReceived.index, hash: short(latestBlockReceived.hash),
+                    txs: latestBlockReceived.data.length, peer: peerName(ws)});
                 broadcast(responseLatestMsg());
+            } else {
+                logger('chain').debug('Rejected new block from peer', {number: latestBlockReceived.index,
+                    hash: short(latestBlockReceived.hash), peer: peerName(ws)});
             }
         } else {
             requestChain(ws, latestBlockReceived.index);
         }
     } else {
-        console.log('received blockchain is not longer than received blockchain. Do nothing');
+        log.trace('Peer announced a block we already have or are past', {number: latestBlockReceived.index, peer: peerName(ws)});
     }
 };
 
@@ -579,7 +603,7 @@ const requestChain = (ws: WebSocket, peerLatestIndex: number) => {
     if (sync === undefined) {
         sync = {target: peerLatestIndex, blocks: null};
         syncs.set(ws, sync);
-        console.log('syncing chain from peer up to block %d', peerLatestIndex);
+        syncLog.info('Syncing chain from peer', {peer: peerName(ws), ours: getLatestBlock().index, target: peerLatestIndex});
     } else {
         sync.target = Math.max(sync.target, peerLatestIndex);
     }
@@ -598,11 +622,11 @@ const extendsSync = (sync: ChainSync, block: Block): boolean => {
 const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
     const sync = syncs.get(ws);
     if (sync === undefined) {
-        console.log('unsolicited RESPONSE_BLOCKS ignored');
+        syncLog.debug('Ignored blocks nobody asked for', {peer: peerName(ws)});
         return;
     }
     if (receivedBlocks.length === 0) {
-        console.log('peer has no blocks for us: sync aborted');
+        syncLog.debug('Sync aborted: the peer has no blocks for us', {peer: peerName(ws)});
         syncs.delete(ws);
         return;
     }
@@ -612,21 +636,21 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         // That the first block really links to the prefix is checked below, like every other block (extendsSync).
         const first = receivedBlocks[0], chain = getBlockchain();
         if (first == null || !Number.isSafeInteger(first.index) || first.index < 1 || first.index > chain.length) {
-            console.log('RESPONSE_BLOCKS does not start right after a block we hold: sync aborted');
+            syncLog.debug('Sync aborted: the answer does not start right after a block we hold', {peer: peerName(ws), first: first?.index});
             penalize(ws, 20, 'sync answer not after a block we hold');
             syncs.delete(ws);
             return;
         }
         sync.blocks = chain.slice(0, first.index);
-        console.log('fork point with peer at block %d: downloading from block %d', first.index - 1, first.index);
+        syncLog.debug('Found the last block in common with the peer', {peer: peerName(ws), fork: first.index - 1});
     }
     if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
-        console.log('stale or out-of-order RESPONSE_BLOCKS ignored');
+        syncLog.debug('Ignored stale or out-of-order blocks', {peer: peerName(ws)});
         return;
     }
     for (const block of receivedBlocks) {
         if (!extendsSync(sync, block)) {
-            console.log('invalid block %s during sync: sync aborted', String(block && block.index));
+            syncLog.debug('Sync aborted: invalid block', {peer: peerName(ws), number: block?.index});
             penalize(ws, 50, 'invalid block during sync');
             syncs.delete(ws);
             return;
@@ -634,7 +658,7 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         sync.blocks.push(block);
     }
     const downloadedTo = sync.blocks.length - 1;
-    console.log('synced blocks up to %d of %d', downloadedTo, sync.target);
+    syncLog.info('Downloaded blocks', {peer: peerName(ws), from: receivedBlocks[0].index, to: downloadedTo, target: sync.target});
     if (downloadedTo < sync.target) {
         write(ws, queryBlocksMsg(sync.blocks.length));
     } else {
@@ -642,6 +666,8 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         replaceChain(sync.blocks); // full validation (txs, UTXOs) + heaviest-chain rule
     }
 };
+
+const isSyncing = (): boolean => syncs.size > 0;
 
 const broadcastLatest = (): void => {
     broadcast(responseLatestMsg());
@@ -657,4 +683,4 @@ const broadCastTransactionPool = () => {
     broadcast(responseTransactionPoolMsg());
 };
 
-export {connectToPeers, broadcastLatest, broadCastTransactionPool, initP2PServer, getSockets};
+export {connectToPeers, broadcastLatest, broadCastTransactionPool, initP2PServer, getSockets, handshakenPeers, isSyncing};

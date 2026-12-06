@@ -38,7 +38,7 @@ test('junk from a loopback peer: disconnected at 100 points, but never banned', 
     const ws = await rawPeer(A);
     for (let i = 0; i < 10; i++) { ws.send('not json'); }
     await closed(ws);
-    await waitFor('disconnect logged', async () => /disconnecting misbehaving peer .* \(loopback peers are never banned\)/.test(A.log));
+    await waitFor('disconnect logged', async () => /Disconnected misbehaving peer \(loopback peers are never banned\)/.test(A.log));
     assert.equal(await handshakes('localhost'), true, 'the same address may connect again');
 });
 
@@ -47,10 +47,10 @@ test('a flooding peer is banned for BAN_SECONDS; loopback peers are unaffected',
     const ws = await rawPeer(A, {}, lan);
     for (let i = 0; i < 400; i++) { ws.send(JSON.stringify({ type: 0, data: null })); } // 100 at once, 20/s allowed
     await closed(ws);
-    await waitFor('ban logged', async () => new RegExp(`banning ${lan.replace(/\./g, '\\.')} for 3 s`).test(A.log));
+    await waitFor('ban logged', async () => new RegExp(`Banned misbehaving peer +peer=${lan.replace(/\./g, '\\.')} .*for=3s`).test(A.log));
 
     assert.equal(await handshakes(lan), false, 'refused while banned');
-    await waitFor('refusal logged', async () => /refusing banned peer/.test(A.log));
+    await waitFor('refusal logged', async () => /Refused connection from banned peer/.test(A.log));
     assert.equal(await handshakes('localhost'), true, 'loopback peers still welcome');
     await sleep(3200);
     assert.equal(await handshakes(lan), true, 'welcome again after the ban');
@@ -72,7 +72,7 @@ test('a peer serving invalid blocks during sync is banned', async (t) => {
         sendBlocks(ws, RESPONSE_BLOCKS, [forged]);
     }
     await closed(ws); // 50 + 50 points
-    await waitFor('ban logged', async () => /misbehaved \(invalid block during sync\): \+50, score 100/.test(A.log));
+    await waitFor('ban logged', async () => /Peer misbehaved .*reason="invalid block during sync" points=50 score=100/.test(A.log));
     assert.equal(await handshakes(lan), false);
     await sleep(3200);
 });
@@ -82,7 +82,7 @@ test('at most 4 inbound connections per IP', async (t) => {
     const peers = [];
     for (let i = 0; i < 4; i++) { peers.push(await rawPeer(A, {}, lan)); }
     assert.equal(await handshakes(lan), false, 'the fifth is refused');
-    await waitFor('refusal logged', async () => new RegExp(`too many connections from ${lan.replace(/\./g, '\\.')}`).test(A.log));
+    await waitFor('refusal logged', async () => new RegExp(`Refused connection: too many from one address +peer=${lan.replace(/\./g, '\\.')}`).test(A.log));
     peers.forEach((p) => p.close());
 });
 

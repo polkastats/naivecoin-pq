@@ -1,6 +1,7 @@
 import { bytesToHex } from '@noble/hashes/utils.js';
 import _ from 'lodash';
 import {blockHasher, encodeBlock, transactionsHash} from './encoding.js';
+import {logger, short} from './log.js';
 import {broadcastLatest, broadCastTransactionPool} from './p2p.js';
 import {
     getCoinbaseTransaction, getTxFee, getTxSize, isValidAddress, processTransactions, Transaction, UnspentTxOut
@@ -11,6 +12,9 @@ import {hexToBinary, takeWithinBudget} from './util.js';
 import {
     createTransaction, findUnspentTxOuts, getAddressFromWallet, getBalance, getColdAddressFromWallet, getSeedFromWallet,
 } from './wallet.js';
+
+const log = logger('chain');
+const minerLog = logger('miner');
 
 class Block {
 
@@ -66,7 +70,7 @@ const getUnspentTxOuts = (): UnspentTxOut[] => _.cloneDeep(unspentTxOuts);
 
 // and txPool should be only updated at the same time
 const setUnspentTxOuts = (newUnspentTxOut: UnspentTxOut[]) => {
-    console.log('UTXO set updated: %d unspent outputs', newUnspentTxOut.length);
+    log.trace('UTXO set updated', {unspent: newUnspentTxOut.length});
     unspentTxOuts = newUnspentTxOut;
 };
 
@@ -123,30 +127,34 @@ const getCurrentTimestamp = (): number => Math.round(new Date().getTime() / 1000
 const generateRawNextBlock = async (blockData: Transaction[]): Promise<Block | null> => {
     const previousBlock: Block = getLatestBlock();
     const difficulty: number = getDifficulty(getBlockchain());
+    const started = Date.now();
     const newBlock = await findBlock(previousBlock.index + 1, previousBlock.hash, blockData, difficulty,
         () => getLatestBlock().hash !== previousBlock.hash, medianTimePast(getBlockchain())); // a slow clock still mines valid blocks
     if (newBlock === null) {
-        console.log('tip changed while mining block %d: attempt abandoned', previousBlock.index + 1);
+        minerLog.debug('Mining attempt abandoned: the chain tip changed', {number: previousBlock.index + 1});
         return null;
     }
     if (addBlockToChain(newBlock)) {
+        minerLog.info('Mined new block', {number: newBlock.index, hash: short(newBlock.hash), txs: newBlock.data.length,
+            bytes: getBlockSize(newBlock), difficulty, elapsed: `${((Date.now() - started) / 1000).toFixed(1)}s`});
         broadcastLatest();
         return newBlock;
     }
+    minerLog.warn('Mined block was rejected', {number: newBlock.index, hash: short(newBlock.hash)});
     return null;
 };
 
 // MINE=1: mine continuously. Each attempt takes the current tip and pool; when a peer's block ends an attempt early,
 // the next one simply starts on the new tip.
 const startMining = async (): Promise<void> => {
-    console.log('mining continuously');
+    minerLog.info('Mining started', {address: short(getAddressFromWallet())});
     while (true) {
         try {
             if (await generateNextBlock() === null) {
                 await new Promise((resolve) => setTimeout(resolve, 200)); // don't spin on a block that keeps failing
             }
         } catch (e) {
-            console.log('mining error: %s', e.message);
+            minerLog.error('Mining failed', {error: e.message});
             await new Promise((resolve) => setTimeout(resolve, 1000));
         }
     }
@@ -241,6 +249,8 @@ const sendTransaction = (address: string, amount: number, fromCold = false, fee:
     const tx: Transaction = createTransaction(address, amount, getSeedFromWallet(), getUnspentTxOuts(),
         getTransactionPool(), fromCold, fee);
     addToTransactionPool(tx, getUnspentTxOuts());
+    logger('txpool').info('Submitted transaction', {id: short(tx.id), to: short(address), amount, fee: getTxFee(tx, getUnspentTxOuts()),
+        bytes: getTxSize(tx)});
     broadCastTransactionPool();
     return tx;
 };
@@ -270,7 +280,7 @@ const hasEncoding = (block: Block): boolean => {
         encodeBlock(block);
         return true;
     } catch (e) {
-        console.log('block has no binary encoding: %s', e.message);
+        log.debug('Invalid block: no binary encoding', {reason: e.message});
         return false;
     }
 };
@@ -290,21 +300,21 @@ const isValidBlockStructure = (block: Block): boolean => {
 
 const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
     if (!isValidBlockStructure(newBlock)) {
-        console.log('invalid block structure: %s', String(JSON.stringify(newBlock)).slice(0, 500));
+        log.debug('Invalid block: malformed', {number: newBlock?.index});
         return false;
     }
     if (getBlockSize(newBlock) > MAX_BLOCK_BYTES) {
-        console.log('block too large: %d bytes > %d', getBlockSize(newBlock), MAX_BLOCK_BYTES);
+        log.debug('Invalid block: too large', {number: newBlock.index, bytes: getBlockSize(newBlock), max: MAX_BLOCK_BYTES});
         return false;
     }
     if (previousBlock.index + 1 !== newBlock.index) {
-        console.log('invalid index');
+        log.debug('Invalid block: wrong number', {number: newBlock.index, expected: previousBlock.index + 1});
         return false;
     } else if (previousBlock.hash !== newBlock.previousHash) {
-        console.log('invalid previoushash');
+        log.debug('Invalid block: does not link to the previous block', {number: newBlock.index});
         return false;
     } else if (!isValidTimestamp(newBlock, previousBlock)) {
-        console.log('invalid timestamp');
+        log.debug('Invalid block: timestamp too far in the future', {number: newBlock.index, timestamp: newBlock.timestamp});
         return false;
     } else if (!hasValidHash(newBlock)) {
         return false;
@@ -317,7 +327,7 @@ const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
 const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean => {
     const required = getDifficulty(chainBefore);
     if (newBlock.difficulty !== required) {
-        console.log('wrong difficulty: block claims %d, chain requires %d', newBlock.difficulty, required);
+        log.debug('Invalid block: wrong difficulty', {number: newBlock.index, claims: newBlock.difficulty, required});
         return false;
     }
     return true;
@@ -345,7 +355,7 @@ const medianTimePast = (chainBefore: Block[]): number => {
 
 const isAfterMedianTimePast = (newBlock: Block, chainBefore: Block[]): boolean => {
     if (newBlock.timestamp < medianTimePast(chainBefore)) {
-        console.log('timestamp %d is older than the median of the last 11 blocks', newBlock.timestamp);
+        log.debug('Invalid block: timestamp older than the median of the last 11 blocks', {number: newBlock.index, timestamp: newBlock.timestamp});
         return false;
     }
     return true;
@@ -358,12 +368,12 @@ const followsChainRules = (newBlock: Block, chainBefore: Block[]): boolean =>
 const hasValidHash = (block: Block): boolean => {
 
     if (!hashMatchesBlockContent(block)) {
-        console.log('invalid hash, got:' + block.hash);
+        log.debug('Invalid block: hash does not match its contents', {number: block.index, hash: short(block.hash)});
         return false;
     }
 
     if (!hashMatchesDifficulty(block.hash, block.difficulty)) {
-        console.log('block difficulty not satisfied. Expected: ' + block.difficulty + ' got: ' + block.hash);
+        log.debug('Invalid block: not enough proof of work', {number: block.index, difficulty: block.difficulty, hash: short(block.hash)});
         return false; // without this, blocks needed no work at all
     }
     return true;
@@ -406,7 +416,7 @@ const validateBlocksFrom = (blocks: Block[], from: number, utxos: UnspentTxOut[]
         }
         const next = processTransactions(blocks[i].data, utxos, blocks[i].index);
         if (next === null) {
-            console.log('invalid transactions in block %d', i);
+            log.debug('Invalid block: bad transactions', {number: i});
             return null;
         }
         undo.push(spentOutputs(blocks[i], utxos)); // only now: unvalidated block data could be anything
@@ -434,7 +444,7 @@ const addBlockToChain = (newBlock: Block): boolean => {
     if (isValidNewBlock(newBlock, getLatestBlock()) && followsChainRules(newBlock, getBlockchain())) {
         const retVal: UnspentTxOut[] = processTransactions(newBlock.data, getUnspentTxOuts(), newBlock.index);
         if (retVal === null) {
-            console.log('block is not valid in terms of transactions');
+            log.debug('Invalid block: bad transactions', {number: newBlock.index});
             return false;
         } else {
             undoData.push(spentOutputs(newBlock, getUnspentTxOuts()));
@@ -452,7 +462,7 @@ const addBlockToChain = (newBlock: Block): boolean => {
 // validate only the blocks after it. Our own blocks are kept for the shared part, never the peer's copies.
 const replaceChain = (newBlocks: Block[]) => {
     if (!Array.isArray(newBlocks) || getAccumulatedDifficulty(newBlocks) <= getAccumulatedDifficulty(getBlockchain())) {
-        console.log('received chain is not heavier than ours');
+        log.debug('Ignored chain: not heavier than ours');
         return;
     }
     let fork = -1;
@@ -460,7 +470,7 @@ const replaceChain = (newBlocks: Block[]) => {
         fork++;
     }
     if (fork < 0) {
-        console.log('received chain has another genesis block');
+        log.debug('Ignored chain: another genesis block');
         return;
     }
     let utxos = getUnspentTxOuts();
@@ -470,10 +480,11 @@ const replaceChain = (newBlocks: Block[]) => {
     const candidate = blockchain.slice(0, fork + 1).concat(newBlocks.slice(fork + 1));
     const result = validateBlocksFrom(candidate, fork + 1, utxos);
     if (result === null) {
-        console.log('received chain invalid after block %d', fork);
+        log.debug('Rejected chain: invalid after the fork point', {fork});
         return;
     }
-    console.log('switching to a heavier chain: fork point at block %d, validated %d new blocks', fork, candidate.length - fork - 1);
+    log.info('Switched to a heavier chain', {fork, abandoned: blockchain.length - fork - 1, validated: candidate.length - fork - 1,
+        number: candidate.length - 1, hash: short(candidate[candidate.length - 1].hash)});
     const abandoned = blockchain.slice(fork + 1);
     blockchain = candidate;
     undoData = undoData.slice(0, fork + 1).concat(result.undo);
@@ -489,12 +500,13 @@ const replaceChain = (newBlocks: Block[]) => {
 const loadStoredChain = (): void => {
     const stored = loadBlocks();
     if (stored === null) {
+        logger('storage').info('No stored chain: starting from genesis', {file: blocksFile});
         saveChain(blockchain);
         return;
     }
     const validated = validateChain(stored as Block[]);
     if (validated === null) {
-        console.log('stored chain is invalid, moved to %s: starting from genesis', setAsideBlocks());
+        logger('storage').warn('Stored chain is invalid: set aside, starting from genesis', {movedTo: setAsideBlocks()});
         saveChain(blockchain);
         return;
     }
@@ -502,7 +514,7 @@ const loadStoredChain = (): void => {
     undoData = validated.undo;
     setUnspentTxOuts(validated.utxos);
     saveChain(blockchain); // rewrite cleanly: a dropped torn record must not stay in front of the next append
-    console.log('loaded %d blocks from %s', blockchain.length, blocksFile);
+    logger('storage').info('Loaded chain from disk', {number: blockchain.length - 1, hash: short(getLatestBlock().hash), file: blocksFile});
 };
 
 // Payments in blocks the node just abandoned would otherwise vanish: put back every one that is still valid on the new
@@ -518,7 +530,7 @@ const returnToPool = (abandoned: Block[]): void => {
         }
     }
     if (returned > 0) {
-        console.log('returned %d transactions from abandoned blocks to the pool', returned);
+        logger('txpool').info('Returned transactions from abandoned blocks to the pool', {count: returned});
         broadCastTransactionPool();
     }
 };

@@ -22,7 +22,7 @@ const height = async (n: typeof A) => (await get(n, '/blocks')).length - 1;
 test('a continuously mining node keeps answering, and a peer follows its chain', { timeout: 3 * 60 * 1000 }, async () => {
     await startNode(A);
     await waitFor('A mines on its own', async () => (await height(A)) >= 12, 60000, 300);
-    assert.match(A.log, /mining continuously/);
+    assert.match(A.log, /Mining started/);
 
     // The miner yields every ~20 ms, so requests are answered while it searches.
     let slowest = 0;

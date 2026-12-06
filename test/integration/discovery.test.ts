@@ -52,5 +52,5 @@ test('a restarted node without PEERS finds its peers from peers.json', { timeout
     C.env = { P2P_URL: url(C) }; // no bootstrap peers this time
     await startNode(C);
     await waitFor('C reconnected from its address book', async () => (await peers(C)) === 2, 20000);
-    assert.match(C.log, /listening websocket p2p port/);
+    assert.match(C.log, /P2P listening/);
 });
