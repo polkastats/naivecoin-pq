@@ -132,6 +132,12 @@ public key didn't need to travel with it because the address <em>was</em> the pu
 address is a hash, so the input must carry everything needed to check it: two public keys and two signatures,
 about 5.4&nbsp;KB. We call that bundle the <strong>witness</strong>, after Bitcoin's segregated witness.
 </div>
+<p>
+These objects, with their hex strings, are what the HTTP API shows and what the code works with. Between nodes,
+on disk and in every hash and size limit, a transaction exists in a compact <strong>binary encoding</strong>
+instead: fixed-width fields, raw bytes instead of hex, about half the size
+(<a href="08-costs.html#binary-encoding">Chapter 8</a>).
+</p>
 
 <h2>The transaction id</h2>
 <p>
@@ -166,14 +172,17 @@ say "same algorithm, same encoding" with confidence.
 <h2>The coinbase transaction</h2>
 <p>
 New coins come from the first transaction of each block, the <strong>coinbase</strong>. It has one input that
-spends nothing (its <code>txOutIndex</code> holds the block height, so every coinbase has a unique id) and one
-50-coin output to the miner:
+spends nothing (it points at the <em>null outpoint</em>, 32 zero bytes, and its <code>txOutIndex</code> holds the block
+height, so every coinbase has a unique id) and one 50-coin output to the miner:
 </p>
-<pre><code>const getCoinbaseTransaction = (address: string, blockIndex: number): Transaction =&gt; {
+<pre><code>// The coinbase input spends no output: it points at the null outpoint, 32 zero bytes (every txOutId is 32 bytes).
+const NULL_TX_ID: string = '0'.repeat(64);
+
+const getCoinbaseTransaction = (address: string, blockIndex: number): Transaction =&gt; {
     const t = new Transaction();
     const txIn: TxIn = new TxIn();
     txIn.witness = null;
-    txIn.txOutId = '';
+    txIn.txOutId = NULL_TX_ID;
     txIn.txOutIndex = blockIndex;
 
     t.txIns = [txIn];
@@ -182,10 +191,12 @@ spends nothing (its <code>txOutIndex</code> holds the block height, so every coi
     return t;
 };</code></pre>
 <p>
-Validators check it with special rules: correct id, exactly one input whose index equals the block height, exactly
-one output of exactly the reward (50 coins) plus the fees of the block's other transactions
-(<a href="#fees">below</a>), and <strong>no witness</strong>. The last rule is new: without it a miner could
-stuff a coinbase input with megabytes of junk that no signature check would ever look at.
+Validators check it with special rules: correct id, exactly one input whose index equals the block height and which
+spends the null outpoint, exactly one output of exactly the reward (50 coins) plus the fees of the block's other
+transactions (<a href="#fees">below</a>), and <strong>no witness</strong>. The witness rule is new: without it a miner
+could stuff a coinbase input with megabytes of junk that no signature check would ever look at. So is the null
+outpoint: upstream used an empty string, which a fixed-width binary encoding has no room for. Bitcoin's coinbase points
+at 32 zero bytes too.
 </p>
 
 <h2>Validating a transaction</h2>

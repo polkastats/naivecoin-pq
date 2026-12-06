@@ -3,14 +3,31 @@ import {
     ADDRESS_VERSIONS, addressFromSeed, coldAddressFromSeed, ColdWitness, getTransactionId, HybridWitness, signCold,
     signHybrid, verifyWitness,
 } from './crypto.js';
+import {encodeTransaction} from './encoding.js';
 
 const COINBASE_AMOUNT: number = 50;
 
-// Max serialized (JSON, UTF-8) size of one transaction. Each hybrid input is ~10.9 KB of JSON
-// (~5.4 KB of keys + signatures, doubled by hex), so 64 KiB allows up to 6 inputs. See docs/results.md.
+// Max size of one transaction in its binary encoding (encoding.ts). A hybrid input is 5,395 bytes (5,358 of keys and
+// signatures), so 64 KiB allows up to 12 inputs. See docs/results.md.
 const MAX_TX_BYTES: number = 64 * 1024;
 
-const getTxSize = (transaction: Transaction): number => Buffer.byteLength(JSON.stringify(transaction), 'utf8');
+// The coinbase input spends no output: it points at the null outpoint, 32 zero bytes (every txOutId is 32 bytes).
+const NULL_TX_ID: string = '0'.repeat(64);
+
+// Size in bytes of the binary encoding: what the limits and fee rates count. Throws if the transaction has none.
+const getTxSize = (transaction: Transaction): number => encodeTransaction(transaction).length;
+
+// A transaction must have a binary encoding: it is the form that is hashed into blocks, measured, sent and stored.
+// (This also enforces exact lengths and lowercase hex for every field.)
+const isEncodable = (transaction: Transaction): boolean => {
+    try {
+        encodeTransaction(transaction);
+        return true;
+    } catch (e) {
+        console.log('transaction has no binary encoding: %s', e.message);
+        return false;
+    }
+};
 
 class UnspentTxOut {
     public readonly txOutId: string;
@@ -163,6 +180,10 @@ const validateCoinbaseTx = (transaction: Transaction, blockIndex: number): boole
         console.log('the coinbase txIn must not carry a witness');
         return false;
     }
+    if (transaction.txIns[0].txOutId !== NULL_TX_ID) {
+        console.log('the coinbase txIn must spend the null outpoint (32 zero bytes)');
+        return false;
+    }
     if (transaction.txIns[0].txOutIndex !== blockIndex) {
         console.log('the txIn signature in coinbase tx must be the block height');
         return false;
@@ -173,6 +194,9 @@ const validateCoinbaseTx = (transaction: Transaction, blockIndex: number): boole
     }
     if (!Number.isSafeInteger(transaction.txOuts[0]?.amount)) {
         console.log('invalid coinbase amount in coinbase transaction');
+        return false;
+    }
+    if (!isEncodable(transaction)) {
         return false;
     }
     return true; // the amount itself (reward + fees) is checked in validateBlockTransactions
@@ -205,7 +229,7 @@ const getCoinbaseTransaction = (address: string, blockIndex: number, fees: numbe
     const t = new Transaction();
     const txIn: TxIn = new TxIn();
     txIn.witness = null;
-    txIn.txOutId = '';
+    txIn.txOutId = NULL_TX_ID;
     txIn.txOutIndex = blockIndex;
 
     t.txIns = [txIn];
@@ -354,7 +378,7 @@ const isValidTransactionStructure = (transaction: Transaction) => {
             .reduce((a, b) => (a && b), true)) {
         return false;
     }
-    return true;
+    return isEncodable(transaction);
 };
 
 // valid address = known version byte + SHA3-256 hash: exactly 66 lowercase hex characters. Outputs to an unknown
@@ -370,5 +394,5 @@ const isValidAddress = (address: string): boolean => {
 export {
     processTransactions, signTxIn, getTransactionId, isValidAddress, validateTransaction,
     UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, getAddressFromSeed, hasDuplicates,
-    Transaction, MAX_TX_BYTES, getTxSize, getTxFee, COINBASE_AMOUNT
+    Transaction, MAX_TX_BYTES, getTxSize, getTxFee, COINBASE_AMOUNT, NULL_TX_ID
 };

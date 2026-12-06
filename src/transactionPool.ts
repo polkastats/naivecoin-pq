@@ -5,7 +5,7 @@ import {getTxFee, getTxSize, Transaction, TxIn, UnspentTxOut, validateTransactio
 // public testnet node sets it so that filling the pool costs something.
 const minRelayFee: number = parseInt(process.env.MIN_RELAY_FEE) || 0;
 
-// Max total JSON size of the pool: four full blocks. Equal to p2p's MAX_BATCH_BYTES, so the whole pool
+// Max total size of the pool (binary encoding): four full blocks. Equal to p2p's MAX_BATCH_BYTES, so the whole pool
 // always fits in one gossip message. Without a cap any peer could grow it until the node ran out of memory.
 const MAX_POOL_BYTES: number = 4 * 1024 * 1024;
 
@@ -33,16 +33,19 @@ const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =>
         throw Error(`fee ${fee} is below this node's minimum of ${minRelayFee}`);
     }
     // A full pool makes room by evicting what pays less per byte than the newcomer; if that isn't enough, it refuses.
+    // Each size and fee is computed once (sorting must not recompute them per comparison: that was quadratic).
     const size = getTxSize(tx);
-    const rate = (t: Transaction): number => getTxFee(t, unspentTxOuts) / getTxSize(t);
-    let poolBytes = transactionPool.reduce((sum, t) => sum + getTxSize(t), 0);
+    const entries = transactionPool.map((t) => ({t, size: getTxSize(t), fee: getTxFee(t, unspentTxOuts)}));
+    let poolBytes = entries.reduce((sum, e) => sum + e.size, 0);
     const evicted: Transaction[] = [];
-    for (const cheapest of [...transactionPool].sort((a, b) => rate(a) - rate(b))) {
-        if (poolBytes + size <= MAX_POOL_BYTES || rate(cheapest) >= fee / size) {
-            break;
+    if (poolBytes + size > MAX_POOL_BYTES) {
+        for (const cheapest of entries.sort((a, b) => a.fee / a.size - b.fee / b.size)) {
+            if (poolBytes + size <= MAX_POOL_BYTES || cheapest.fee / cheapest.size >= fee / size) {
+                break;
+            }
+            evicted.push(cheapest.t);
+            poolBytes -= cheapest.size;
         }
-        evicted.push(cheapest);
-        poolBytes -= getTxSize(cheapest);
     }
     if (poolBytes + size > MAX_POOL_BYTES) {
         throw Error('transaction pool is full (' + poolBytes + ' bytes); pay a higher fee or try again after the next block');
@@ -51,7 +54,7 @@ const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =>
         console.log('pool full: evicted %d transactions paying less per byte', evicted.length);
         transactionPool = _.without(transactionPool, ...evicted);
     }
-    console.log('adding to txPool: %s (%d bytes)', tx.id, getTxSize(tx));
+    console.log('adding to txPool: %s (%d bytes)', tx.id, size);
     transactionPool.push(tx);
 };
 

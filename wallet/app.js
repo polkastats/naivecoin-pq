@@ -1,10 +1,12 @@
 // Naivecoin-PQ browser wallet. The seed, the keys and the signing stay in this page: it reads public data from the
 // node's API and sends the node nothing but signed transactions. crypto.js is the node's own compiled src/crypto.ts,
-// so addresses, transaction ids and signatures are computed by exactly the code the node verifies with.
+// so addresses, transaction ids and signatures are computed by exactly the code the node verifies with. encoding.js
+// (src/encoding.ts) measures a transaction the way the node does: in bytes of its binary encoding.
 import { addressFromSeed, coldAddressFromSeed, getTransactionId, newSeed, signCold, signHybrid } from './crypto.js';
+import { encodeTransaction } from './encoding.js';
 
 const STORAGE_KEY = 'naivecoin-pq-seed';
-const MAX_TX_BYTES = 64 * 1024; // the node's limit (src/transaction.ts)
+const MAX_TX_BYTES = 64 * 1024; // the node's limit in binary bytes (src/transaction.ts)
 const $ = (id) => document.getElementById(id);
 
 let seed = localStorage.getItem(STORAGE_KEY);
@@ -50,7 +52,7 @@ const buildPayment = async (receiver, amount, fromCold, fee) => {
   const witness = fromCold ? signCold(seed, tx.id) : signHybrid(seed, tx.id);
   for (const txIn of tx.txIns) { txIn.witness = witness; }
 
-  const bytes = new TextEncoder().encode(JSON.stringify(tx)).length;
+  const bytes = encodeTransaction(tx).length;
   if (bytes > MAX_TX_BYTES) {
     throw Error(`this payment needs ${picked.length} inputs (${bytes} bytes), over the node's 64 KiB limit: ` +
       'send yourself smaller amounts first to consolidate');

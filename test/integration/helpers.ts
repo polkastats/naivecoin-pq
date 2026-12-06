@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
 import { join } from 'node:path';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
+import { encodeBlock, encodeBlocks, encodeTransaction, encodeTransactions } from '../../src/encoding.js';
 import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } from '../../src/transaction.js';
 
 export interface TestNode {
@@ -34,7 +35,16 @@ export const txFrom = (seed: string, utxo: UnspentTxOut, outs: TxOut[]): Transac
     return tx;
 };
 
-export const bytes = (x: unknown) => Buffer.byteLength(JSON.stringify(x), 'utf8');
+// Size in the binary encoding, what the node's limits count: of a block, a transaction, or the sum over a list of them.
+export const bytes = (x: any): number =>
+    Array.isArray(x) ? x.reduce((n, item) => n + bytes(item), 0) : ('data' in x ? encodeBlock(x) : encodeTransaction(x)).length;
+
+// Blocks and transactions travel between peers as binary frames: the message type, then the encoded list.
+export const RESPONSE_BLOCKCHAIN = 2, RESPONSE_TRANSACTION_POOL = 4, RESPONSE_BLOCKS = 6;
+export const sendBlocks = (ws: WebSocket, type: number, blocks: unknown[]): void =>
+    ws.send(Buffer.concat([Buffer.of(type), encodeBlocks(blocks)]));
+export const sendTransactions = (ws: WebSocket, txs: unknown[]): void =>
+    ws.send(Buffer.concat([Buffer.of(RESPONSE_TRANSACTION_POOL), encodeTransactions(txs)]));
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -109,18 +119,22 @@ export const stopNode = async (n: TestNode) => {
 // A raw P2P peer the test controls (often playing an attacker). It sends a valid HELLO first, as every peer must;
 // pass hello fields to override them, or hello: null to send none.
 // `messages` records every message received, from the very first: the node's HELLO can arrive in the same read as the
-// WebSocket upgrade, before a listener attached after rawPeer() returns would exist.
+// WebSocket upgrade, before a listener attached after rawPeer() returns would exist. A binary frame is recorded with its
+// type and data null.
 export type RawPeer = WebSocket & { messages: { type: number, data: string | null }[] };
 
 export const rawPeer = async (n: TestNode, hello: Record<string, unknown> | null = {}, host = 'localhost'): Promise<RawPeer> => {
     const genesis = (await get(n, '/blocks'))[0].hash;
     const ws = new WebSocket(`ws://${host}:${n.p2p}`) as RawPeer;
     ws.messages = [];
-    ws.on('message', (raw) => { try { ws.messages.push(JSON.parse(raw.toString())); } catch { /* not JSON */ } });
+    ws.on('message', (raw: Buffer, isBinary) => {
+        if (isBinary) { ws.messages.push({ type: raw[0], data: null }); return; }
+        try { ws.messages.push(JSON.parse(raw.toString())); } catch { /* not JSON */ }
+    });
     ws.on('error', () => { /* expected when the node closes us */ });
     await new Promise((resolve) => ws.once('open', resolve));
     if (hello !== null) {
-        const data = { protocol: 1, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
+        const data = { protocol: 2, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
         ws.send(JSON.stringify({ type: 7, data: JSON.stringify(data) }));
     }
     return ws;

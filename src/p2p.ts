@@ -4,29 +4,33 @@ import {
     addBlockToChain, Block, followsChainRules, getBlockchain, getLatestBlock, handleReceivedTransaction,
     isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
-import {Transaction} from './transaction.js';
+import {decodeBlocks, decodeTransactions, encodeBlock, encodeBlocks, encodeTransactions} from './encoding.js';
+import {getTxSize, Transaction} from './transaction.js';
 import {loadPeers, savePeers} from './storage.js';
 import {getTransactionPool} from './transactionPool.js';
 import {isLoopback, normalizeIp, takeWithinBudget, tokenBucket} from './util.js';
 
 const sockets: WebSocket[] = [];
 
-// Largest WebSocket message we accept (ws closes the connection with code 1009 above this).
-const MAX_P2P_MESSAGE_BYTES: number = 16 * 1024 * 1024;
-
-// Byte budget for the payload of one RESPONSE_BLOCKS or RESPONSE_TRANSACTION_POOL message. Well under
-// MAX_P2P_MESSAGE_BYTES (leaves room for JSON escaping) and above MAX_BLOCK_BYTES, so a batch always
-// carries at least one whole block. The chain itself can grow without limit: it syncs in batches.
+// Byte budget for the blocks or transactions of one RESPONSE_BLOCKS or RESPONSE_TRANSACTION_POOL message, in their
+// binary encoding. Above MAX_BLOCK_BYTES, so a batch always carries at least one whole block. The chain itself can
+// grow without limit: it syncs in batches.
 const MAX_BATCH_BYTES: number = 4 * 1024 * 1024;
 
+// Largest WebSocket message we accept (ws closes the connection with code 1009 above this): the biggest batch plus
+// headroom. Binary frames have no escaping to allow for (JSON needed 16 MiB).
+const MAX_P2P_MESSAGE_BYTES: number = MAX_BATCH_BYTES + 1024 * 1024;
+
+// Messages that carry blocks or transactions (2, 4, 6) are binary WebSocket frames: the type byte, then the list in
+// its binary encoding (encoding.ts). The others are small and stay JSON text frames: {"type": n, "data": "<json>"}.
 enum MessageType {
     QUERY_LATEST = 0,               // -> RESPONSE_BLOCKCHAIN
     // 1 was QUERY_ALL (whole chain in one message): removed, use QUERY_BLOCKS
-    RESPONSE_BLOCKCHAIN = 2,        // data: [latestBlock] (an announcement)
+    RESPONSE_BLOCKCHAIN = 2,        // binary: [latestBlock] (an announcement)
     QUERY_TRANSACTION_POOL = 3,     // -> RESPONSE_TRANSACTION_POOL
-    RESPONSE_TRANSACTION_POOL = 4,  // data: Transaction[] (up to MAX_BATCH_BYTES)
+    RESPONSE_TRANSACTION_POOL = 4,  // binary: Transaction[] (up to MAX_BATCH_BYTES)
     QUERY_BLOCKS = 5,               // data: {"from": blockIndex} or {"locator": LocatorEntry[]} -> RESPONSE_BLOCKS
-    RESPONSE_BLOCKS = 6,            // data: Block[] from "from", or from just after the fork point (up to MAX_BATCH_BYTES)
+    RESPONSE_BLOCKS = 6,            // binary: Block[] from "from", or from just after the fork point (up to MAX_BATCH_BYTES)
     HELLO = 7,                      // data: Hello. First message on every connection, in both directions
     QUERY_PEERS = 8,                // -> RESPONSE_PEERS
     RESPONSE_PEERS = 9,             // data: string[], up to MAX_SHARED_PEERS dialable ws:// URLs
@@ -34,7 +38,7 @@ enum MessageType {
 
 // The handshake. Both sides send HELLO first and process nothing else until the other's arrives: peers on another
 // protocol version or another chain (genesis) are disconnected instead of misunderstanding each other quietly.
-const PROTOCOL_VERSION = 1;
+const PROTOCOL_VERSION = 2; // 2: blocks and transactions in their binary encoding
 const HELLO_TIMEOUT_MS = 5000;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 const publicUrl: string | undefined = process.env.P2P_URL; // where other nodes can dial us, if anywhere
@@ -327,24 +331,51 @@ const JSONToObject = <T>(data: string): T => {
     }
 };
 
-// Untrusted input: only {type: <known MessageType>, data: string | null} is accepted.
+const BINARY_MESSAGES = new Set<number>([
+    MessageType.RESPONSE_BLOCKCHAIN, MessageType.RESPONSE_TRANSACTION_POOL, MessageType.RESPONSE_BLOCKS,
+]);
+
+// Untrusted input: only {type: <known MessageType that isn't binary>, data: string | null} is accepted.
 const isValidMessage = (m: any): m is Message =>
     m != null && typeof m === 'object'
-    && Number.isInteger(m.type) && MessageType[m.type] !== undefined
+    && Number.isInteger(m.type) && MessageType[m.type] !== undefined && !BINARY_MESSAGES.has(m.type)
     && (m.data === null || typeof m.data === 'string');
 
+// A binary frame: the type byte, then the encoded blocks or transactions. Null unless it decodes exactly; decoding
+// recomputes every tx id and block hash, so what comes out is canonical.
+const parseBinaryMessage = (bytes: Buffer): Message | null => {
+    const type = bytes[0];
+    if (!BINARY_MESSAGES.has(type)) {
+        return null;
+    }
+    try {
+        const payload = bytes.subarray(1);
+        return {type, data: type === MessageType.RESPONSE_TRANSACTION_POOL ? decodeTransactions(payload) : decodeBlocks(payload)};
+    } catch (e) {
+        console.log('undecodable message type %d: %s', type, e.message);
+        return null;
+    }
+};
+
+const binaryMessage = (type: MessageType, payload: Uint8Array): Uint8Array => {
+    const frame = new Uint8Array(1 + payload.length);
+    frame[0] = type;
+    frame.set(payload, 1);
+    return frame;
+};
+
 const initMessageHandler = (ws: WebSocket) => {
-    ws.on('message', (raw: WebSocket.RawData) => {
-        const data: string = raw.toString();
+    ws.on('message', (raw: WebSocket.RawData, isBinary: boolean) => {
+        const bytes: Buffer = Buffer.isBuffer(raw) ? raw : Buffer.concat(Array.isArray(raw) ? raw : [Buffer.from(raw)]);
 
         if (limits.has(ws) && !limits.get(ws).messages()) {
             penalize(ws, 1, 'message rate exceeded');
             return;
         }
         try {
-            const message: Message = JSONToObject<Message>(data);
-            if (!isValidMessage(message)) {
-                console.log('invalid message received: %s', data.slice(0, 200));
+            const message: Message = isBinary ? parseBinaryMessage(bytes) : JSONToObject<Message>(bytes.toString());
+            if (message === null || (!isBinary && !isValidMessage(message))) {
+                console.log('invalid message received: %s', isBinary ? `binary, type ${bytes[0]}` : bytes.toString().slice(0, 200));
                 penalize(ws, 10, 'invalid message');
                 return;
             }
@@ -356,21 +387,14 @@ const initMessageHandler = (ws: WebSocket) => {
                 console.log('message type %d before HELLO ignored', message.type);
                 return;
             }
-            console.log('Received message type %d (%d bytes)', message.type, data.length);
+            console.log('Received message type %d (%d bytes)', message.type, bytes.length);
             switch (message.type) {
                 case MessageType.QUERY_LATEST:
                     write(ws, responseLatestMsg());
                     break;
-                case MessageType.RESPONSE_BLOCKCHAIN: {
-                    const receivedBlocks: Block[] = JSONToObject<Block[]>(message.data);
-                    if (!Array.isArray(receivedBlocks)) {
-                        console.log('invalid blocks received: %s', String(message.data).slice(0, 200));
-                        penalize(ws, 10, 'invalid RESPONSE_BLOCKCHAIN');
-                        break;
-                    }
-                    handleBlockchainResponse(ws, receivedBlocks);
+                case MessageType.RESPONSE_BLOCKCHAIN:
+                    handleBlockchainResponse(ws, message.data);
                     break;
-                }
                 case MessageType.QUERY_BLOCKS: {
                     const from = startOfBlocksQuery(JSONToObject(message.data));
                     if (from === null) {
@@ -381,16 +405,9 @@ const initMessageHandler = (ws: WebSocket) => {
                     write(ws, responseBlocksMsg(from));
                     break;
                 }
-                case MessageType.RESPONSE_BLOCKS: {
-                    const receivedBlocks: Block[] = JSONToObject<Block[]>(message.data);
-                    if (!Array.isArray(receivedBlocks)) {
-                        console.log('invalid RESPONSE_BLOCKS: %s', String(message.data).slice(0, 200));
-                        penalize(ws, 10, 'invalid RESPONSE_BLOCKS');
-                        break;
-                    }
-                    handleBlocksResponse(ws, receivedBlocks);
+                case MessageType.RESPONSE_BLOCKS:
+                    handleBlocksResponse(ws, message.data);
                     break;
-                }
                 case MessageType.QUERY_TRANSACTION_POOL:
                     write(ws, responseTransactionPoolMsg());
                     break;
@@ -409,12 +426,7 @@ const initMessageHandler = (ws: WebSocket) => {
                     break;
                 }
                 case MessageType.RESPONSE_TRANSACTION_POOL: {
-                    const receivedTransactions: Transaction[] = JSONToObject<Transaction[]>(message.data);
-                    if (!Array.isArray(receivedTransactions)) {
-                        console.log('invalid transaction received: %s', String(message.data).slice(0, 200));
-                        penalize(ws, 10, 'invalid RESPONSE_TRANSACTION_POOL');
-                        break;
-                    }
+                    const receivedTransactions: Transaction[] = message.data;
                     let added = false;
                     let overBudget = 0;
                     receivedTransactions.forEach((transaction: Transaction) => {
@@ -445,15 +457,14 @@ const initMessageHandler = (ws: WebSocket) => {
     });
 };
 
-const write = (ws: WebSocket, message: Message): void => ws.send(JSON.stringify(message));
-const broadcast = (message: Message): void => sockets.filter((s) => ready.has(s)).forEach((s) => write(s, message));
+// A Message goes out as JSON text; a Uint8Array is an already built binary frame.
+const write = (ws: WebSocket, message: Message | Uint8Array): void =>
+    ws.send(message instanceof Uint8Array ? message : JSON.stringify(message));
+const broadcast = (message: Message | Uint8Array): void => sockets.filter((s) => ready.has(s)).forEach((s) => write(s, message));
 
 const queryChainLengthMsg = (): Message => ({'type': MessageType.QUERY_LATEST, 'data': null});
 
-const responseLatestMsg = (): Message => ({
-    'type': MessageType.RESPONSE_BLOCKCHAIN,
-    'data': JSON.stringify([getLatestBlock()])
-});
+const responseLatestMsg = (): Uint8Array => binaryMessage(MessageType.RESPONSE_BLOCKCHAIN, encodeBlocks([getLatestBlock()]));
 
 const queryBlocksMsg = (from: number): Message => ({
     'type': MessageType.QUERY_BLOCKS,
@@ -502,20 +513,16 @@ const startOfBlocksQuery = (query: any): number | null => {
     return chain.length;
 };
 
-const responseBlocksMsg = (from: number): Message => ({
-    'type': MessageType.RESPONSE_BLOCKS,
-    'data': JSON.stringify(takeWithinBudget(getBlockchain().slice(from), MAX_BATCH_BYTES))
-});
+const responseBlocksMsg = (from: number): Uint8Array => binaryMessage(MessageType.RESPONSE_BLOCKS,
+    encodeBlocks(takeWithinBudget(getBlockchain().slice(from), MAX_BATCH_BYTES, (block) => encodeBlock(block).length)));
 
 const queryTransactionPoolMsg = (): Message => ({
     'type': MessageType.QUERY_TRANSACTION_POOL,
     'data': null
 });
 
-const responseTransactionPoolMsg = (): Message => ({
-    'type': MessageType.RESPONSE_TRANSACTION_POOL,
-    'data': JSON.stringify(takeWithinBudget(getTransactionPool(), MAX_BATCH_BYTES))
-});
+const responseTransactionPoolMsg = (): Uint8Array => binaryMessage(MessageType.RESPONSE_TRANSACTION_POOL,
+    encodeTransactions(takeWithinBudget(getTransactionPool(), MAX_BATCH_BYTES, getTxSize)));
 
 const initErrorHandler = (ws: WebSocket) => {
     const closeConnection = (myWs: WebSocket) => {

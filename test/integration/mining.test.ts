@@ -1,5 +1,5 @@
 // Integration: a pool bigger than a block, and bigger than MAX_POOL_BYTES, is capped and mined empty
-// across several blocks. ~30 s: it signs 400 hybrid transactions.
+// across several blocks. ~1 min: it signs 800 hybrid transactions.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { MAX_BLOCK_BYTES } from '../../src/blockchain.js';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction, Transaction, TxOut, UnspentTxOut } from '../../src/transaction.js';
 import { MAX_POOL_BYTES } from '../../src/transactionPool.js';
-import { bytes, get, makeNode, post, rawPeer, sleep, startNode, txFrom, waitFor } from './helpers.js';
+import { bytes, get, makeNode, post, rawPeer, sendTransactions, sleep, startNode, txFrom, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-mining-'));
 const A = makeNode('A', 3401, 6401, dir);
@@ -23,32 +23,34 @@ after(() => {
 test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most MAX_BLOCK_BYTES', { timeout: 5 * 60 * 1000 }, async () => {
     await startNode(A);
 
-    // 400 one-coin UTXOs: 8 coinbases, each fanned out into 50 outputs. A 9th stays whole, to pay a fee later.
-    for (let i = 0; i < 9; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
+    // 800 one-coin UTXOs: 16 coinbases, each fanned out into 50 outputs. A 17th stays whole, to pay a fee later.
+    for (let i = 0; i < 17; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
     const coinbases: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs')).filter((u: UnspentTxOut) => u.address === A.address);
-    const feeSource = coinbases[8];
-    const fanOut = coinbases.slice(0, 8).map((u) => txFrom(A.seed, u, Array.from({ length: 50 }, () => new TxOut(A.address, 1))));
+    const feeSource = coinbases[16];
+    const fanOut = coinbases.slice(0, 16).map((u) => txFrom(A.seed, u, Array.from({ length: 50 }, () => new TxOut(A.address, 1))));
     const height = (await get(A, '/blocks')).length;
     assert.equal((await post(A, '/mineRawBlock', { data: [getCoinbaseTransaction(A.address, height), ...fanOut] })).status, 200);
     const ones: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs')).filter((u: UnspentTxOut) => u.address === A.address && u.amount === 1);
-    assert.equal(ones.length, 400);
+    assert.equal(ones.length, 800);
 
-    // 400 payments (~4.3 MB) sent by a raw peer in 4 batches: more than the pool may hold.
+    // 800 payments (5,444 bytes each, ~4.4 MB) sent by a raw peer in 8 batches: more than the pool may hold. One batch
+    // at a time, so the peer stays within its budget of transactions to verify (500 at once, then 50 per second).
     const payments: Transaction[] = ones.map((u) => txFrom(A.seed, u, [new TxOut(payee, 1)]));
+    assert.equal(bytes(payments[0]), 8 + 5395 + 41);
     assert.ok(bytes(payments) > MAX_POOL_BYTES);
     const ws = await rawPeer(A);
     let poolBroadcasts = 0;
-    ws.on('message', (raw) => { if (JSON.parse(raw.toString()).type === 4) { poolBroadcasts++; } });
-    for (let i = 0; i < 4; i++) {
-        ws.send(JSON.stringify({ type: 4, data: JSON.stringify(payments.slice(i * 100, (i + 1) * 100)) }));
+    ws.on('message', (raw: Buffer, isBinary) => { if (isBinary && raw[0] === 4) { poolBroadcasts++; } });
+    for (let i = 0; i < 8; i++) {
+        sendTransactions(ws, payments.slice(i * 100, (i + 1) * 100));
+        await waitFor(`batch ${i + 1} handled`, async () => poolBroadcasts > i, 60000);
     }
     await waitFor('pool full', async () => (A.log.match(/transaction pool is full/g) || []).length > 0, 60000);
-    await waitFor('all batches handled', async () => poolBroadcasts >= 4, 60000);
     await sleep(500);
-    assert.equal(poolBroadcasts, 4, 'the pool is re-broadcast once per batch, not once per transaction');
+    assert.equal(poolBroadcasts, 8, 'the pool is re-broadcast once per batch, not once per transaction');
     const pool: Transaction[] = await get(A, '/transactionPool');
     assert.ok(bytes(pool) <= MAX_POOL_BYTES, `pool holds ${bytes(pool)} bytes`);
-    assert.ok(pool.length > 300 && pool.length < 400, `pool holds ${pool.length} txs`);
+    assert.ok(pool.length > 700 && pool.length < 800, `pool holds ${pool.length} txs`);
     ws.close();
 
     // The full pool still takes a payment that pays more per byte than its cheapest: it evicts as many as needed.
@@ -79,9 +81,9 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
 
     // A full pool only refuses for now: the refused payments are accepted once there's room.
     const ws2 = await rawPeer(A);
-    ws2.send(JSON.stringify({ type: 4, data: JSON.stringify(refused) }));
+    sendTransactions(ws2, refused);
     await waitFor('refused payments accepted', async () => (await get(A, '/transactionPool')).length === refused.length, 30000);
     ws2.close();
     assert.equal((await post(A, '/mineBlock')).status, 200);
-    assert.equal((await get(A, `/address/${payee}`)).unspentTxOuts.length, 400);
+    assert.equal((await get(A, `/address/${payee}`)).unspentTxOuts.length, 800);
 });

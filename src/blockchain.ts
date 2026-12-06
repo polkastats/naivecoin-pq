@@ -1,6 +1,6 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import _ from 'lodash';
+import {blockHasher, encodeBlock, transactionsHash} from './encoding.js';
 import {broadcastLatest, broadCastTransactionPool} from './p2p.js';
 import {
     getCoinbaseTransaction, getTxFee, getTxSize, isValidAddress, processTransactions, Transaction, UnspentTxOut
@@ -34,20 +34,21 @@ class Block {
     }
 }
 
-// New chain for the versioned hybrid-address format (no migration from earlier chains).
-// Generated with scripts/genesis.ts; the seed owning this output was discarded.
-// Key order matters: the block hash covers JSON.stringify(data), so this literal keeps scripts/genesis.ts's order.
+// New chain for protocol v2: blocks and transactions hashed in their binary encoding (no migration from earlier chains).
+// Generated with scripts/genesis.ts; the seed owning this output was discarded. The coinbase input spends the null
+// outpoint, and genesis has no previous block: both are 32 zero bytes.
 const genesisTransaction = {
-    'id': 'a32747f307652a0520625a9eb5711e010b8687337a3870af844aafcd98038967',
-    'txIns': [{'txOutId': '', 'txOutIndex': 0, 'witness': null}],
+    'id': '7c1e0ad18cefbdf0ed51afbad8e86342fc399ef9fa9cd3aef0491771e8e3a588',
+    'txIns': [{'txOutId': '0'.repeat(64), 'txOutIndex': 0, 'witness': null}],
     'txOuts': [{
-        'address': '01a091945aa2db984679d0fec9b4a8395d59befaf0cf3b8d0364b9017d608dfa45',
+        'address': '01a29353f868e6a60be8da1225047ba7fffd000e425567e5d0cbc3a649272c0d99',
         'amount': 50
     }]
 };
 
 const genesisBlock: Block = new Block(
-    0, '3cdd05e11afffdbf44a846fe01e70baa64d55341353385a07542b4651e4b9904', '', 1796479930, [genesisTransaction], 0, 0
+    0, '0c818e5fbfafda9879b8c673ff7196463b81b4f1f9ce7f13a59628171e79ffa9', '0'.repeat(64), 1796550429,
+    [genesisTransaction], 0, 0
 );
 
 let blockchain: Block[] = [genesisBlock];
@@ -142,8 +143,8 @@ const getMyUnspentTransactionOutputs = () => {
         .concat(findUnspentTxOuts(getColdAddressFromWallet(), getUnspentTxOuts()));
 };
 
-// Generous upper bound for the JSON around "data" in a block (index, hashes, timestamp, difficulty, nonce).
-const BLOCK_HEADER_BYTES: number = 1024;
+// A block's encoding around its transactions: index 4, previousHash 32, timestamp 8, difficulty 4, nonce 8, count 4.
+const BLOCK_HEADER_BYTES: number = 60;
 
 // Pool txs paying the most per byte first (arrival order among equals) while the block fits MAX_BLOCK_BYTES; the rest
 // wait for the next block. The coinbase comes first and claims the reward plus the chosen txs' fees. (Taking the whole
@@ -153,15 +154,16 @@ const generateNextBlock = (): Promise<Block | null> => {
     const utxos = getUnspentTxOuts();
     const withFee = getTransactionPool().map((tx) => {
         try {
-            return {tx, fee: getTxFee(tx, utxos)};
+            return {tx, rate: getTxFee(tx, utxos) / getTxSize(tx), fee: getTxFee(tx, utxos)};
         } catch (e) {
             return null; // spends something no longer unspent: the pool will drop it
         }
     }).filter((t) => t !== null);
-    const byRate = withFee.sort((a, b) => b.fee / getTxSize(b.tx) - a.fee / getTxSize(a.tx));
-    // The coinbase's amount grows by a few digits at most once fees are added: well within BLOCK_HEADER_BYTES.
+    const byRate = withFee.sort((a, b) => b.rate - a.rate);
+    // Amounts have a fixed width (u64), so the coinbase is the same size once it claims the fees.
     const placeholder = getCoinbaseTransaction(getAddressFromWallet(), index);
-    const chosen = takeWithinBudget([placeholder, ...byRate.map((t) => t.tx)], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES).slice(1);
+    const chosen = takeWithinBudget([placeholder, ...byRate.map((t) => t.tx)], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES,
+        getTxSize).slice(1);
     const fees = byRate.filter((t) => chosen.includes(t.tx)).reduce((sum, t) => sum + t.fee, 0);
     return generateRawNextBlock([getCoinbaseTransaction(getAddressFromWallet(), index, fees), ...chosen]);
 };
@@ -194,10 +196,11 @@ const findBlock = async (index: number, previousHash: string, data: Transaction[
             return null;
         }
         const timestamp: number = Math.max(getCurrentTimestamp(), minTimestamp);
+        const hashWithNonce = blockHasher(index, previousHash, timestamp, dataHash, difficulty);
         const sliceEnd = Date.now() + MINING_SLICE_MS;
         do {
             for (let i = 0; i < 256; i++, nonce++) {
-                const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
+                const hash: string = hashWithNonce(nonce);
                 if (hashMatchesDifficulty(hash, difficulty)) {
                     return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
                 }
@@ -230,24 +233,32 @@ const sendTransaction = (address: string, amount: number, fromCold = false, fee:
 const calculateHashForBlock = (block: Block): string =>
     calculateHash(block.index, block.previousHash, block.timestamp, block.data, block.difficulty, block.nonce);
 
-const sha256Hex = (s: string): string => bytesToHex(sha256(utf8ToBytes(s)));
+// Commits to every transaction, witnesses included: the hash of their binary encoding (encoding.ts). (Upstream
+// concatenated the array itself, which stringifies to "[object Object]": a relayer could change the txs without
+// changing hash or PoW.)
+const hashData = (data: Transaction[]): string => transactionsHash(data);
 
-// Commits to every transaction, witnesses included. (Upstream concatenated the array itself, which
-// stringifies to "[object Object]": a relayer could change the txs without changing hash or PoW.)
-const hashData = (data: Transaction[]): string => sha256Hex(JSON.stringify(data));
-
-const hashHeader = (index: number, previousHash: string, timestamp: number, dataHash: string,
-                    difficulty: number, nonce: number): string =>
-    sha256Hex(index + previousHash + timestamp + dataHash + difficulty + nonce);
-
+// The block hash: SHA-256 over the 88-byte binary header (encoding.ts), which holds hashData instead of the txs.
 const calculateHash = (index: number, previousHash: string, timestamp: number, data: Transaction[],
                        difficulty: number, nonce: number): string =>
-    hashHeader(index, previousHash, timestamp, hashData(data), difficulty, nonce);
+    blockHasher(index, previousHash, timestamp, hashData(data), difficulty)(nonce);
 
-// Max serialized (JSON, UTF-8) size of one block: ~94 single-input hybrid txs. See docs/results.md.
+// Max size of one block in its binary encoding: ~191 single-input hybrid txs. See docs/results.md.
 const MAX_BLOCK_BYTES: number = 1024 * 1024;
 
-const getBlockSize = (block: Block): number => Buffer.byteLength(JSON.stringify(block), 'utf8');
+const getBlockSize = (block: Block): number => encodeBlock(block).length;
+
+// A block must have a binary encoding: it is what its hash and size are computed from. The encoder checks every field
+// of every transaction (exact lengths, lowercase hex, integer ranges); only validity is left for later.
+const hasEncoding = (block: Block): boolean => {
+    try {
+        encodeBlock(block);
+        return true;
+    } catch (e) {
+        console.log('block has no binary encoding: %s', e.message);
+        return false;
+    }
+};
 
 const isValidBlockStructure = (block: Block): boolean => {
     return block != null
@@ -258,7 +269,8 @@ const isValidBlockStructure = (block: Block): boolean => {
         && Array.isArray(block.data)
         // difficulty = required leading zero bits of a 256-bit hash; '0'.repeat() must get a sane integer
         && Number.isInteger(block.difficulty) && block.difficulty >= 0 && block.difficulty <= 256
-        && Number.isSafeInteger(block.nonce) && block.nonce >= 0;
+        && Number.isSafeInteger(block.nonce) && block.nonce >= 0
+        && hasEncoding(block);
 };
 
 const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
@@ -388,9 +400,14 @@ const validateBlocksFrom = (blocks: Block[], from: number, utxos: UnspentTxOut[]
     return {utxos, undo};
 };
 
+// Our genesis block, byte for byte (and with the right hash).
+const isGenesisBlock = (block: Block): boolean =>
+    isValidBlockStructure(block) && block.hash === genesisBlock.hash
+    && bytesToHex(encodeBlock(block)) === bytesToHex(encodeBlock(genesisBlock));
+
 // A whole chain from genesis: the final UTXO set and every block's undo data, or null.
 const validateChain = (blocks: Block[]): {utxos: UnspentTxOut[], undo: UnspentTxOut[][]} | null => {
-    if (!Array.isArray(blocks) || blocks.length === 0 || JSON.stringify(blocks[0]) !== JSON.stringify(genesisBlock)) {
+    if (!Array.isArray(blocks) || blocks.length === 0 || !isGenesisBlock(blocks[0])) {
         return null;
     }
     return validateBlocksFrom(blocks, 0, []);
@@ -469,7 +486,7 @@ const loadStoredChain = (): void => {
     blockchain = stored as Block[];
     undoData = validated.undo;
     setUnspentTxOuts(validated.utxos);
-    saveChain(blockchain); // rewrite cleanly: a dropped torn line must not stay in front of the next append
+    saveChain(blockchain); // rewrite cleanly: a dropped torn record must not stay in front of the next append
     console.log('loaded %d blocks from %s', blockchain.length, blocksFile);
 };
 

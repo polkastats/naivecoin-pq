@@ -13,7 +13,13 @@ const api = async (path) => {
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const short = (h) => (h.length > 20 ? `${h.slice(0, 10)}…${h.slice(-6)}` : h);
 const link = (type, value, label) => `<a href="#${type}/${esc(value)}"><code>${esc(label ?? short(value))}</code></a>`;
-const bytes = (x) => new TextEncoder().encode(JSON.stringify(x)).length.toLocaleString();
+// Sizes in bytes of the binary encoding (src/encoding.ts), the ones the node's limits count. Every field has a fixed
+// width, so the size follows from the JSON without encoding anything: a transaction is two counts (8), 37 per input
+// (txOutId, txOutIndex, witness type) plus its keys and signatures (half their hex length), and 41 per output
+// (address, amount); a block is 60 around its transactions.
+const txBytes = (tx) => 8 + 41 * tx.txOuts.length
+  + tx.txIns.reduce((n, i) => n + 37 + (i.witness === null ? 0 : Object.values(i.witness).join('').length / 2), 0);
+const bytes = (x) => (x.data ? 60 + x.data.reduce((n, tx) => n + txBytes(tx), 0) : txBytes(x)).toLocaleString();
 const time = (ts) => new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 const kindOfAddress = (a) => (a.startsWith('02') ? '<span class="tag cold">cold</span>' : '<span class="tag hot">hot</span>');
 const kindOfWitness = (w) => (w === null ? 'coinbase'

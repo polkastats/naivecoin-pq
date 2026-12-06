@@ -6,9 +6,10 @@ import {
     getBlockchain, getDifficulty, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction, loadStoredChain,
     MAX_BLOCK_BYTES, sendTransaction, startMining
 } from './blockchain.js';
+import {decodeTransaction, encodeTransaction} from './encoding.js';
 import {faucetInfo, payFromFaucet} from './faucet.js';
 import {broadCastTransactionPool, connectToPeers, getSockets, initP2PServer} from './p2p.js';
-import {isValidAddress, UnspentTxOut} from './transaction.js';
+import {isValidAddress, MAX_TX_BYTES, Transaction, UnspentTxOut} from './transaction.js';
 import {getTransactionPool, minRelayFee} from './transactionPool.js';
 import {isLoopback, normalizeIp, tokenBucket} from './util.js';
 import {getAddressFromWallet, getColdAddressFromWallet, initWallet} from './wallet.js';
@@ -23,6 +24,11 @@ const publicHttpPort: number = parseInt(process.env.PUBLIC_HTTP_PORT) || 0;
 const publicHttpHost: string = process.env.PUBLIC_HTTP_HOST || '0.0.0.0';
 const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
 
+// A transaction from JSON, as every node will see it: encoded and decoded again (encoding.ts). Throws if it has no
+// binary encoding. Fields the encoding doesn't have are gone, and the id is recomputed, so the pool only ever holds
+// what its byte count says (no padding riding along in memory).
+const canonicalTransaction = (json: unknown): Transaction => decodeTransaction(encodeTransaction(json));
+
 // Routes safe for anyone: they read public chain data, or accept a transaction signed elsewhere.
 const publicRoutes = (): express.Router => {
     const router = express.Router();
@@ -31,6 +37,7 @@ const publicRoutes = (): express.Router => {
     // Same origin as the API, so the API needs no CORS, and no other website can use it through a visitor's browser.
     const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
     router.get('/wallet/crypto.js', (req, res) => res.sendFile(here('./crypto.js')));
+    router.get('/wallet/encoding.js', (req, res) => res.sendFile(here('./encoding.js')));
     router.use('/wallet', express.static(here('../wallet')));
     router.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
     router.use('/explorer', express.static(here('../explorer'))); // the block explorer
@@ -103,9 +110,10 @@ const publicRoutes = (): express.Router => {
     // A transaction built and signed elsewhere, such as in the browser wallet: validate, add to the pool, gossip.
     router.post('/transaction', (req, res) => {
         try {
-            handleReceivedTransaction(req.body);
+            const tx = canonicalTransaction(req.body);
+            handleReceivedTransaction(tx);
             broadCastTransactionPool();
-            res.send({'id': req.body.id});
+            res.send({'id': tx.id});
         } catch (e) {
             res.status(400).send(e.message);
         }
@@ -158,7 +166,14 @@ const adminRoutes = (): express.Router => {
             res.status(400).send('data must be an array of transactions');
             return;
         }
-        sendMined(res, generateRawNextBlock(req.body.data));
+        let data: Transaction[];
+        try {
+            data = req.body.data.map(canonicalTransaction);
+        } catch (e) {
+            res.status(400).send(e.message);
+            return;
+        }
+        sendMined(res, generateRawNextBlock(data));
     });
 
     router.post('/mineBlock', (req, res) => {
@@ -283,10 +298,11 @@ const startHttpServer = (name: string, port: number, host: string, bodyLimit: nu
 
 loadStoredChain();
 const publicRouter = publicRoutes();
-// /mineRawBlock carries a whole block; a public request carries at most one transaction (MAX_TX_BYTES = 64 KiB).
-startHttpServer('admin', httpPort, httpHost, MAX_BLOCK_BYTES, [publicRouter, adminRoutes()]);
+// /mineRawBlock carries a whole block; a public request carries at most one transaction. Limits count binary bytes,
+// and JSON spells each byte as two hex characters plus field names: allow three times as much.
+startHttpServer('admin', httpPort, httpHost, 3 * MAX_BLOCK_BYTES, [publicRouter, adminRoutes()]);
 if (publicHttpPort) {
-    startHttpServer('public', publicHttpPort, publicHttpHost, 128 * 1024, [publicRouter], {capacity: 60, perSecond: 2});
+    startHttpServer('public', publicHttpPort, publicHttpHost, 3 * MAX_TX_BYTES, [publicRouter], {capacity: 60, perSecond: 2});
 }
 initP2PServer(p2pPort);
 initWallet();

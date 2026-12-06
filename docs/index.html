@@ -34,13 +34,13 @@
 <a href="https://lhartikk.github.io/">Naivecoin</a> showed that a complete cryptocurrency fits in about
 1,200 lines of TypeScript. <strong>Naivecoin-PQ</strong> takes that code and migrates every signature to a
 <em>hybrid</em> of classical ECDSA and the post-quantum ML-DSA (FIPS 204). This tutorial follows the life of a
-coin from the first block to a node syncing an 18&nbsp;MB chain, and records what the migration taught us.
+coin from the first block to a node syncing a chain too big for one message, and records what the migration taught us.
 </p>
 </div>
 
 <div class="stats">
-  <div class="stat"><span class="v">17×</span><span class="k">larger transaction (1 input, 2 outputs)</span></div>
-  <div class="stat"><span class="v">94</span><span class="k">payments per 1&nbsp;MiB block, down from ~1,588</span></div>
+  <div class="stat"><span class="v">8.3×</span><span class="k">larger transaction (1 input, 2 outputs)</span></div>
+  <div class="stat"><span class="v">191</span><span class="k">payments per 1&nbsp;MiB block, down from ~1,588</span></div>
   <div class="stat"><span class="v">2×</span><span class="k">verification time per input</span></div>
   <div class="stat"><span class="v">7</span><span class="k">inherited consensus bugs found and fixed</span></div>
 </div>
@@ -124,10 +124,10 @@ block, updates its set of unspent outputs, and gossips the result to its peers.
   <li><a href="02-proof-of-work.html"><span class="n">Chapter 2</span><span class="t">Proof of work</span><span class="d">Mining, difficulty adjustment, and three upstream bugs that made the work optional.</span></a></li>
   <li><a href="03-transactions.html"><span class="n">Chapter 3</span><span class="t">Transactions and UTXOs</span><span class="d">Inputs, outputs, transaction ids without witnesses, coinbase, and how negative amounts minted coins.</span></a></li>
   <li><a href="04-hybrid-signatures.html"><span class="n">Chapter 4</span><span class="t">Hybrid post-quantum signatures</span><span class="d">Why ECDSA must go, ML-DSA, why we require both, hashed addresses, strict decoding.</span></a></li>
-  <li><a href="05-wallet.html"><span class="n">Chapter 5</span><span class="t">The wallet</span><span class="d">One seed, two key pairs, coin selection, and the six-input ceiling.</span></a></li>
+  <li><a href="05-wallet.html"><span class="n">Chapter 5</span><span class="t">The wallet</span><span class="d">One seed, two key pairs, coin selection, and the twelve-input ceiling.</span></a></li>
   <li><a href="06-transaction-pool.html"><span class="n">Chapter 6</span><span class="t">Transaction pool</span><span class="d">The mempool, double spends, and where size limits must be enforced.</span></a></li>
-  <li><a href="07-p2p-network.html"><span class="n">Chapter 7</span><span class="t">P2P network and sync</span><span class="d">Hostile peers, message limits, and paginated chain sync for chains beyond 16&nbsp;MiB.</span></a></li>
-  <li><a href="08-costs.html"><span class="n">Chapter 8</span><span class="t">Measuring the cost</span><span class="d">Bytes, milliseconds and throughput: why size, not CPU, is the real bill.</span></a></li>
+  <li><a href="07-p2p-network.html"><span class="n">Chapter 7</span><span class="t">P2P network and sync</span><span class="d">Hostile peers, binary frames, message limits, and paginated chain sync for chains of any size.</span></a></li>
+  <li><a href="08-costs.html"><span class="n">Chapter 8</span><span class="t">Measuring the cost</span><span class="d">Bytes, milliseconds and throughput: why size, not CPU, is the real bill, and the binary encoding that halved it.</span></a></li>
   <li><a href="09-migration-lessons.html"><span class="n">Chapter 9</span><span class="t">Migration lessons</span><span class="d">Twelve lessons for moving any blockchain to hybrid post-quantum cryptography, plus a checklist.</span></a></li>
   <li><a href="10-running-and-testing.html"><span class="n">Chapter 10</span><span class="t">Running and testing</span><span class="d">Run a network of nodes, the HTTP API, unit and integration tests, mutation checks.</span></a></li>
   <li><a href="glossary.html"><span class="n">Appendix</span><span class="t">Glossary</span><span class="d">Every term in one place, from coinbase to witness.</span></a></li>
@@ -140,13 +140,14 @@ block, updates its set of unspent outputs, and gossips the result to its peers.
 <tbody>
 <tr><td>Signature</td><td>ECDSA secp256k1 (<code>elliptic</code>)</td><td>ECDSA secp256k1 <strong>and</strong> ML-DSA-65, both must verify (<code>@noble/*</code>)</td></tr>
 <tr><td>Address</td><td>Raw public key, 130 hex characters</td><td>Version byte + <code>SHA3-256(ecPub ‖ pqPub)</code>, 66 hex characters</td></tr>
-<tr><td>Transaction input</td><td>DER signature, ~250&nbsp;B of JSON</td><td>Both public keys + both signatures, ~10.9&nbsp;KB of JSON</td></tr>
+<tr><td>Transaction input</td><td>DER signature, ~250&nbsp;B of JSON</td><td>Both public keys + both signatures, 5,395&nbsp;B in a binary encoding</td></tr>
 <tr><td>Wallet</td><td>EC private key file</td><td>One 32-byte seed; every key derives from it. In the node, or in a browser wallet that never shows the node its keys</td></tr>
 <tr><td>Cold storage</td><td>—</td><td>SLH-DSA addresses (version <code>02</code>): hash-only security</td></tr>
-<tr><td>Block hash</td><td>Ignored the transactions (bug)</td><td>Commits to every transaction, witnesses included</td></tr>
-<tr><td>Limits</td><td>None</td><td>64&nbsp;KiB per tx, 1&nbsp;MiB per block, 4&nbsp;MiB pool, 16&nbsp;MiB per P2P message</td></tr>
+<tr><td>Block hash</td><td>Ignored the transactions (bug)</td><td>A binary header that commits to every transaction, witnesses included</td></tr>
+<tr><td>Wire and disk format</td><td>JSON</td><td>Canonical binary encoding for blocks and transactions; JSON for the API and small messages</td></tr>
+<tr><td>Limits</td><td>None</td><td>64&nbsp;KiB per tx, 1&nbsp;MiB per block, 4&nbsp;MiB pool, 5&nbsp;MiB per P2P message</td></tr>
 <tr><td>Chain sync</td><td>Whole chain in one message</td><td>Paginated batches of up to 4&nbsp;MiB</td></tr>
-<tr><td>Toolchain</td><td>TypeScript 2, CommonJS, no tests</td><td>TypeScript 5, ESM, Node 22+, 59 unit, 13 integration and 1 browser test</td></tr>
+<tr><td>Toolchain</td><td>TypeScript 2, CommonJS, no tests</td><td>TypeScript 5, ESM, Node 22+, 73 unit, 40 integration and 1 browser test</td></tr>
 </tbody>
 </table>
 </div>

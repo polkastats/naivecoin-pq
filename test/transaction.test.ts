@@ -43,6 +43,26 @@ test('coinbase transaction (no witness) is still valid via its special-case path
     assert.equal(processTransactions([coinbase1], [], 2), null); // wrong height
 });
 
+test('the coinbase input must spend the null outpoint (32 zero bytes)', () => {
+    assert.equal(coinbase1.txIns[0].txOutId, '0'.repeat(64));
+    for (const txOutId of ['', 'ab'.repeat(32)]) {
+        const c = _.cloneDeep(coinbase1);
+        c.txIns[0].txOutId = txOutId;
+        c.id = getTransactionId(c);
+        assert.equal(processTransactions([c], [], 1), null, `txOutId '${txOutId}'`);
+    }
+});
+
+test('a transaction without an exact binary encoding is rejected, even if its signatures verify', () => {
+    // The same bytes in uppercase hex: noble would verify them, but they are not the canonical spelling.
+    assert.equal(validateTransaction(withWitness(tx, { pqSig: tx.txIns[0].witness.pqSig.toUpperCase() }), utxos), false);
+    const t = _.cloneDeep(tx);
+    t.txIns[0].txOutIndex = 2 ** 32; // no u32
+    t.id = getTransactionId(t);
+    assert.doesNotThrow(() => validateTransaction(t, utxos));
+    assert.equal(validateTransaction(t, utxos), false);
+});
+
 test('ECDSA valid + ML-DSA invalid -> tx rejected', () => {
     const wrong = signHybrid(seedA, 'cd'.repeat(32));
     assert.equal(validateTransaction(withWitness(tx, { pqSig: wrong.pqSig }), utxos), false);

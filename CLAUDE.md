@@ -81,6 +81,10 @@ Key facts:
    `@noble/curves` is audited. **Check the current audit status of `@noble/post-quantum`** and note it in the README;
    that's acceptable for a learning project.
 8. **New genesis block** (new chain). No migration from the old format.
+9. **Binary encoding** (#66, protocol v2): `src/encoding.ts` is the one canonical form consensus sees. Block hashes,
+   size limits and fee rates count it, peers send blocks and transactions in it, and the chain is stored in it
+   (`blocks.bin`). Fixed-width fields, a witness type byte, no trailing bytes. The tx id and block hash are
+   recomputed, not sent, and the coinbase spends the null outpoint (32 zero bytes). JSON with hex stays at the HTTP API.
 
 Sizes (ML-DSA-65): public key 1,952 B, signature 3,309 B. ECDSA: compressed public key 33 B, compact signature 64 B.
 Each input grows from about 200 B to **about 5.4 KB**.

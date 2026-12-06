@@ -2,21 +2,23 @@
 
 Measured with `npx tsx scripts/measure.ts` on an Intel Core i7-1365U laptop (12 threads, used single-threaded),
 Node 22.14, `@noble/post-quantum` 0.7.1, `@noble/curves` 2.4.0. Times are means; medians of three runs are shown
-(run-to-run spread was under 15%). Sizes are exact: they are the JSON bytes that go over the wire and into blocks.
+(run-to-run spread was under 15%). Sizes are exact: they are the bytes of the binary encoding (protocol v2, #66) that go
+over the wire, into blocks and onto disk. Until then they were JSON with hex strings; the tables show both where it
+helps.
 
 ## Headline
 
 | | Original naivecoin | naivecoin-pq (hybrid) | Change |
 |---|---|---|---|
-| 1-input, 2-output tx | 659 B | 11,145 B | **16.9×** |
-| Each extra input | 251 B | 10,866 B | **43×** |
-| Txs per 1 MiB block (1-in/2-out) | ~1,588 | **94** | **17× fewer** |
-| Throughput at 10 s blocks | ~159 tx/s | **~9.4 tx/s** | 17× lower |
+| 1-input, 2-output tx | 659 B | 5,485 B (hex JSON: 11,145) | **8.3×** |
+| Each extra input | 251 B | 5,395 B (hex JSON: 10,866) | **21×** |
+| Txs per 1 MiB block (1-in/2-out) | ~1,588 | **191** (hex JSON: 94) | **8.3× fewer** |
+| Throughput at 10 s blocks | ~159 tx/s | **~19 tx/s** | 8.3× lower |
 | Verify one input | 5.9 ms (ECDSA) | 11.5 ms (ECDSA + ML-DSA) | ~2× |
-| Validate a full block | ~9.4 s (est., 1,588 × ECDSA) | **1.1 s** (measured) | faster per block |
+| Validate a full block | ~9.4 s (est., 1,588 × ECDSA) | **~2.2 s** (191 × 11.5 ms) | faster per block |
 
 **The lesson: size, not CPU, is the binding constraint.** Verification per input only doubles, but each input
-gets ~43× bigger, so far fewer fit in a block. Verification cost *per byte* actually drops by ~9× (ML-DSA is
+gets ~21× bigger, so far fewer fit in a block. Verification cost *per byte* actually drops by ~11× (ML-DSA is
 fast to verify; its keys and signatures are just large).
 
 ## Primitives
@@ -36,33 +38,71 @@ does not affect consensus.
 
 ## Transaction size
 
-Byte budget of one input (binary): ML-DSA public key 1,952 + signature 3,309 + ECDSA compressed key 33 +
-compact signature 64 = **5,358 B**. Hex in JSON doubles that, plus field names: **10,866 B per input**.
-Outputs shrink slightly: the address is 66 hex characters (version byte + hash) instead of a 130-hex public key.
+Byte budget of one input: ML-DSA public key 1,952 + signature 3,309 + ECDSA compressed key 33 + compact signature
+64 = **5,358 B** of witness, plus txOutId 32 + txOutIndex 4 + witness type 1 = **5,395 B per input**. Hex in JSON
+(protocol v1) doubled the witness, plus field names: 10,866 B per input. An output is 41 bytes (33-byte address,
+8-byte amount); a coinbase transaction 86 bytes (296 as hex JSON).
 
-| inputs | old JSON bytes | new JSON bytes | growth | fits `MAX_TX_BYTES` | validate ms |
-|---|---|---|---|---|---|
-| 1 | 659 | 11,145 | 16.9× | yes | 11.3 |
-| 2 | 910 | 22,011 | 24.2× | yes | 22.6 |
-| 4 | 1,412 | 43,744 | 31.0× | yes | 45.9 |
-| 6 | 1,914 | 65,476 | 34.2× | yes | 67.0 |
-| 7 | 2,165 | 76,342 | 35.3× | **no** | 90.3 |
-| 10 | 2,918 | 108,940 | 37.3× | **no** | 115.1 |
+| inputs | old JSON bytes | binary bytes | growth | fits `MAX_TX_BYTES` | hex JSON bytes (v1) | validate ms |
+|---|---|---|---|---|---|---|
+| 1 | 659 | 5,485 | 8.3× | yes | 11,145 | 11.3 |
+| 2 | 910 | 10,880 | 12.0× | yes | 22,011 | 22.6 |
+| 4 | 1,412 | 21,670 | 15.3× | yes | 43,744 | 45.9 |
+| 6 | 1,914 | 32,460 | 17.0× | yes | 65,476 | 67.0 |
+| 10 | 2,918 | 54,040 | 18.5× | yes | 108,940 | 115.1 |
+| 12 | 3,422 | 64,830 | 18.9× | yes | 130,672 | ~140 |
+| 13 | 3,674 | 70,225 | 19.1× | **no** | 141,538 | ~150 |
 
-"Old" sizes are the same tx shape in the original format, using a typical 71-byte DER signature.
+"Old" sizes are the same tx shape in the original format, using a typical 71-byte DER signature. Validation time
+doesn't depend on the encoding: it's signature checks, about 11 ms per input (12 and 13 inputs extrapolated).
+
+## Binary encoding (#66)
+
+`src/encoding.ts` is the one canonical form of transactions and blocks: block hashes commit to it, size limits and
+fee rates count it, P2P messages 2, 4 and 6 carry it (binary WebSocket frames; small control messages stay JSON), and
+the chain file `blocks.bin` stores it. The HTTP API stays JSON with hex; a JSON transaction is encoded and decoded
+before it enters the pool, so fields the encoding lacks are dropped.
+
+```
+transaction = u32 nIn | nIn x input | u32 nOut | nOut x output
+input       = txOutId 32 | txOutIndex u32 | witness type u8 | witness
+witness     = 0: nothing (coinbase) | 1: ecPub 33, pqPub 1952, ecSig 64, pqSig 3309 | 2: slhPub 32, slhSig 7856
+output      = address 33 | amount u64
+block       = index u32 | previousHash 32 | timestamp u64 | difficulty u32 | nonce u64 | u32 nTx | nTx x transaction
+header      = index u32 | previousHash 32 | timestamp u64 | SHA-256(encoded txs) 32 | difficulty u32 | nonce u64
+block hash  = SHA-256(header)
+```
+
+- **Canonical:** fixed-width big-endian integers (no varints, so no non-minimal spellings), field sizes implied by the
+  witness type (no length prefixes), no trailing bytes, lowercase hex at the JSON boundary. A property test corrupts
+  encodings at random: every result fails to decode or re-encodes to the same bytes.
+- **Derived values aren't encoded:** the tx id (same rule as before) and the block hash are recomputed on decode, so a
+  peer can't send a hash that lies about a block's contents.
+- **The coinbase spends the null outpoint** (32 zero bytes, as in Bitcoin) and genesis has a zero `previousHash`:
+  fixed-width fields have no empty string.
+- **A hard fork:** new genesis, `PROTOCOL_VERSION` 2. Addresses and seeds are unchanged; the chain restarted.
+- **Cost:** encoding a 1-in/2-out transaction takes ~45 µs, about 3× `JSON.stringify` (same run; ~150 µs vs ~45 µs in
+  a slower run), small next to 6–16 ms of signature checks per input. The pool used to re-measure transactions on
+  every sort comparison (quadratic); it now measures each once.
+- **Not done:** a Merkle tree, segregated witness storage, compression.
 
 ## Chosen limits (and why)
 
 | Limit | Value | Reasoning |
 |---|---|---|
-| `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **6 inputs** (65,476 B). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
-| `MAX_BLOCK_BYTES` (`blockchain.ts`) | 1 MiB | 94 typical txs, ~1.1 s to validate on a laptop: safely under the 10 s block interval. |
-| `MAX_POOL_BYTES` (`transactionPool.ts`) | 4 MiB | About 4 blocks of waiting payments; equal to `MAX_BATCH_BYTES`, so the whole pool fits in one gossip message. A full pool refuses new txs (no fees, so nothing to rank for eviction). `/mineBlock` fills each block within `MAX_BLOCK_BYTES`, oldest first. |
-| `MAX_P2P_MESSAGE_BYTES` (`p2p.ts`, ws `maxPayload`) | 16 MiB | Hard cap on any incoming message; bigger ones close the connection (code 1009). |
-| `MAX_BATCH_BYTES` (`p2p.ts`) | 4 MiB | Payload budget of one `RESPONSE_BLOCKS` or `RESPONSE_TRANSACTION_POOL`: above `MAX_BLOCK_BYTES` (a batch always carries a whole block), well under the message cap (room for JSON escaping). The chain syncs in batches, so its size is unbounded. |
+All sizes are binary bytes.
 
-Larger values make DoS cheaper; smaller values make the 6-input ceiling hurt. A binary encoding instead of hex
-JSON would halve every size here. It's an obvious next step, but out of scope.
+| Limit | Value | Reasoning |
+|---|---|---|
+| `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **12 inputs** (64,830 B; 6 when it counted hex JSON). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
+| `MAX_BLOCK_BYTES` (`blockchain.ts`) | 1 MiB | 191 typical txs (1,047,781 B), ~2.2 s to validate on a laptop (191 × 11.5 ms; measured 1.1–3.1 s depending on the laptop's power state): safely under the 10 s block interval. |
+| `MAX_POOL_BYTES` (`transactionPool.ts`) | 4 MiB | About 4 blocks (~770 payments) waiting; equal to `MAX_BATCH_BYTES`, so the whole pool fits in one gossip message. A full pool evicts what pays the least per byte, or refuses. `/mineBlock` fills each block within `MAX_BLOCK_BYTES`, highest fee per byte first. |
+| `MAX_P2P_MESSAGE_BYTES` (`p2p.ts`, ws `maxPayload`) | 5 MiB | Hard cap on any incoming message: the biggest batch plus headroom (16 MiB with JSON, for escaping). Bigger ones close the connection (code 1009). |
+| `MAX_BATCH_BYTES` (`p2p.ts`) | 4 MiB | Budget of one `RESPONSE_BLOCKS` or `RESPONSE_TRANSACTION_POOL`: above `MAX_BLOCK_BYTES` (a batch always carries a whole block). The chain syncs in batches, so its size is unbounded. |
+
+Larger values make DoS cheaper; smaller values make the input ceiling hurt. The binary encoding halved every size, and
+the limits were kept: capacity doubled and so did full-block validation time, still a fifth of the block interval.
+Halving the limits would have kept capacity and halved bandwidth and disk instead.
 
 ## Design rationale
 
@@ -84,7 +124,8 @@ JSON would halve every size here. It's an obvious next step, but out of scope.
   throws on peer input. Tested for ±1 byte, non-hex, odd length and wrong JS types on every field.
 - **Tx id unchanged:** same SHA-256 rule as before, witnesses excluded, so signature malleability can't change an
   id. A test pins the old genesis id to prove the crypto-js → noble swap is byte-identical.
-- **Coinbase:** keeps its special path. It must have `witness = null`.
+- **Coinbase:** keeps its special path. It must have `witness = null` and spend the null outpoint.
+- **Binary encoding:** one canonical byte form for everything hashed or measured; see above.
 
 ## Upstream naivecoin bugs found and fixed
 
@@ -96,7 +137,7 @@ These came from the original naivecoin, not from the post-quantum change. Each f
 | Output amounts only had to be `typeof 'number'` | A validly signed tx with 50 in and `[+1000 to self, −950 to anyone]` out minted 950 coins | Amounts must be positive |
 | Amounts were floats | `50 + 3e-15 === 50`: a 50-coin input could pay 50 plus any number of 3e-15 outputs, minting coins and spamming the UTXO set | Amounts must be safe integers in the smallest unit (`Number.isSafeInteger`); the wallet refuses anything else |
 | `hasValidHash` logged "difficulty not satisfied" but returned `true` | Blocks needed no proof of work | Return `false`; difficulty must be an integer in [0, 256] and nonce a non-negative integer |
-| Block hash concatenated the tx array (`"[object Object]"`) | A relaying peer could swap the coinbase to itself, or replace txs, without changing hash or PoW | Header includes SHA-256 of the JSON tx list (witnesses included), computed once per mining attempt |
+| Block hash concatenated the tx array (`"[object Object]"`) | A relaying peer could swap the coinbase to itself, or replace txs, without changing hash or PoW | Header includes SHA-256 of the tx list (witnesses included), computed once per mining attempt; since #66 a binary header over the binary encoding |
 | Blocks chose their own difficulty | Claim difficulty 0 and collect a 50-coin coinbase per hash | Difficulty must equal `getDifficulty()` of the chain before the block |
 | Difficulty adjustment could return −1 | After slow blocks at difficulty 0, `'0'.repeat(-1)` threw and the node could no longer mine | Clamp at 0 |
 | `getDifficulty` indexed its argument with the global chain length | Wrong difficulty for any chain but the node's own (needed by the fix above) | Use the argument's length |
@@ -122,12 +163,13 @@ sync (issue #1), described next.
 | `HELLO` (7) | `{protocol, genesis, nodeId, url?}` | Handshake, first in both directions; nothing else is processed before it. Wrong protocol or genesis, or our own node id: disconnect (#35) |
 | `QUERY_PEERS` (8) / `RESPONSE_PEERS` (9) | — / `string[]` | Peer exchange: up to 32 dialable `ws://` URLs (#36) |
 | `QUERY_LATEST` (0) | — | Ask for the peer's tip |
-| `RESPONSE_BLOCKCHAIN` (2) | `[latestBlock]` | Announce a tip (exactly one block) |
+| `RESPONSE_BLOCKCHAIN` (2) | binary: `[latestBlock]` | Announce a tip (exactly one block) |
 | `QUERY_BLOCKS` (5) | `{"from": n}` or `{"locator": [{index, hash}, …]}` | Ask for blocks from index `n`, or from just after the last block in common (#27) |
-| `RESPONSE_BLOCKS` (6) | `[block n, n+1, …]` | As many blocks as fit in `MAX_BATCH_BYTES`, at least one; empty if nothing to send |
-| `QUERY_TRANSACTION_POOL` (3) / `RESPONSE_TRANSACTION_POOL` (4) | — / `Transaction[]` | Pool gossip, capped at `MAX_BATCH_BYTES` |
+| `RESPONSE_BLOCKS` (6) | binary: `[block n, n+1, …]` | As many blocks as fit in `MAX_BATCH_BYTES`, at least one; empty if nothing to send |
+| `QUERY_TRANSACTION_POOL` (3) / `RESPONSE_TRANSACTION_POOL` (4) | — / binary: `Transaction[]` | Pool gossip, capped at `MAX_BATCH_BYTES` |
 
-Type 1 (`QUERY_ALL`, whole chain) is gone, and receivers drop it as unknown.
+Type 1 (`QUERY_ALL`, whole chain) is gone, and receivers drop it as unknown. "Binary" messages are binary WebSocket
+frames: the type byte, then a u32 count and the encoded blocks or transactions. The others are JSON text frames.
 
 When a peer announces a tip that doesn't extend ours, the node downloads that peer's chain batch by batch,
 starting at the fork point:
@@ -147,9 +189,9 @@ starting at the fork point:
 3. An invalid block aborts the sync with that peer. Unsolicited, stale or out-of-order batches are ignored. A new
    announcement from the peer resumes a stalled download by re-requesting the next batch.
 
-Measured (`test/integration/sync.test.ts`): a fresh node syncs a 53-block, 18.2 MB chain (over the 16 MiB message
-cap) in 5 batches. With batches large enough to hold the whole chain (the old behavior), the same test fails
-with the connection closed.
+Measured (`test/integration/sync.test.ts`): a fresh node syncs a 42-block, 6.5 MB chain (over the 5 MiB message
+cap) in 2 batches. (With hex JSON: 53 blocks, 18.2 MB, over the then 16 MiB cap, in 5 batches.) With batches large
+enough to hold the whole chain (the old behavior), the same test fails with the connection closed.
 
 Measured (`test/integration/fork.test.ts`): a peer serving a fork 2 blocks below the node's tip is answered with
 one batch holding only the blocks after the fork point.
@@ -163,10 +205,10 @@ Measured in one run of `scripts/measure.ts` (times vary between runs; compare wi
 
 | | hot (hybrid, `01`) | cold (SLH-DSA, `02`) |
 |---|---|---|
-| 1-in/2-out tx | 11,145 B | 16,185 B |
-| each extra input | ~10,870 B | ~15,900 B |
-| inputs within `MAX_TX_BYTES` | 6 | 4 (63,904 B; 5 = 79,810 B) |
-| payments per 1 MiB block | 94 | 64 |
+| 1-in/2-out tx | 5,485 B | 8,015 B |
+| each extra input | 5,395 B | 7,925 B |
+| inputs within `MAX_TX_BYTES` | 12 | 8 (63,490 B; 9 = 71,415 B) |
+| payments per 1 MiB block | 191 | 130 |
 | sign one input | 7.8 ms | 1,760 ms (keygen ~205 ms of it) |
 | verify one input | 3.6 ms | 2.2 ms |
 
@@ -179,7 +221,8 @@ would sink the whole chain anyway.
 ## Browser wallet
 
 Served by the node at `/wallet/` (same origin as the API, so the API needs no CORS and no other site can drive it).
-The page imports the node's compiled `crypto.ts` and the noble libraries through an import map, with no bundler. It
+The page imports the node's compiled `crypto.ts` and `encoding.ts` (to measure a payment in binary bytes) and the
+noble libraries through an import map, with no bundler. It
 keeps the seed in local storage, builds and signs transactions itself, and posts only the signed transaction
 (`POST /transaction`). `getTransactionId` moved into `crypto.ts` so both sides share one id rule. All inputs spend
 one address, so a single signature serves every input: one SLH-DSA signature for a multi-input cold payment.

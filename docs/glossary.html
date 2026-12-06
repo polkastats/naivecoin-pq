@@ -41,6 +41,8 @@
 <dd>Receiving coins at an address after spending from it. The public keys are then already on chain. <a href="05-wallet.html#address-reuse">Ch. 5</a></dd>
 <dt>Address version</dt>
 <dd>The first byte of an address. It names the signature scheme that protects the coins (<code>01</code> = hybrid ECDSA + ML-DSA-65) and picks the verifier when they're spent. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a></dd>
+<dt>Binary encoding</dt>
+<dd>The compact byte form of transactions and blocks (protocol v2): fixed-width fields, raw bytes instead of hex. Block hashes, size limits, fee rates, P2P frames and the chain file all use it; the HTTP API stays JSON. <a href="08-costs.html#binary-encoding">Ch. 8</a></dd>
 <dt>Block locator</dt>
 <dd>A list of a node's own blocks, dense near the tip and exponentially sparser towards genesis. A peer uses it to find the fork point and sends only the blocks after it. <a href="07-p2p-network.html#starting-at-the-fork-point">Ch. 7</a></dd>
 <dt>Bootstrap peer</dt>
@@ -48,11 +50,13 @@
 <dt>Browser wallet</dt>
 <dd>The wallet page every node serves at <code>/wallet/</code>. The seed, keys and signing stay in the browser; the node receives only signed transactions (<code>POST /transaction</code>). <a href="05-wallet.html#a-wallet-in-the-browser">Ch. 5</a></dd>
 <dt>Coinbase</dt>
-<dd>The first transaction of every block. It creates 50 new coins for the miner, and has one input that spends nothing and carries no witness. <a href="03-transactions.html#the-coinbase-transaction">Ch. 3</a></dd>
+<dd>The first transaction of every block. It creates 50 new coins (plus fees) for the miner, and has one input that spends nothing (the null outpoint, 32 zero bytes) and carries no witness. <a href="03-transactions.html#the-coinbase-transaction">Ch. 3</a></dd>
 <dt>Cold address</dt>
 <dd>Address version <code>02</code>: <code>02 ‖ SHA3-256(02 ‖ slhPub)</code>, spent with a single SLH-DSA-SHA2-128s signature. Hash-only security, big slow signatures; meant for coins that rarely move. <a href="04-hybrid-signatures.html#cold-addresses">Ch. 4</a>, <a href="05-wallet.html#hot-and-cold">Ch. 5</a></dd>
+<dt>Canonical encoding</dt>
+<dd>An encoding in which every value has exactly one byte form, and the decoder accepts nothing else. Needed for anything that is hashed: no two nodes may disagree about the bytes. <a href="08-costs.html#binary-encoding">Ch. 8</a></dd>
 <dt>Consolidation</dt>
-<dd>Spending many small outputs into one large output to yourself, so later payments need fewer (expensive) inputs. <a href="05-wallet.html#the-six-input-ceiling">Ch. 5</a></dd>
+<dd>Spending many small outputs into one large output to yourself, so later payments need fewer (expensive) inputs. <a href="05-wallet.html#the-twelve-input-ceiling">Ch. 5</a></dd>
 <dt>Crypto-agility</dt>
 <dd>Being able to add or replace cryptographic schemes without a flag-day migration, for example with an address version byte. <a href="04-hybrid-signatures.html#versioned-addresses">Ch. 4</a>, <a href="09-migration-lessons.html#plan-the-next-migration">Ch. 9</a></dd>
 <dt>Difficulty</dt>
@@ -70,7 +74,7 @@
 <dt>Fee</dt>
 <dd>What a transaction's inputs hold beyond what its outputs pay. The miner claims it in the coinbase; a pool may require a minimum (<code>MIN_RELAY_FEE</code>) and prefers higher fees per byte. <a href="03-transactions.html#fees">Ch. 3</a>, <a href="06-transaction-pool.html#fees-and-a-full-pool">Ch. 6</a></dd>
 <dt>Genesis block</dt>
-<dd>Block 0, hard-coded in every node. Naivecoin-PQ has a new one, because the address format changed. <a href="01-blockchain.html#the-genesis-block">Ch. 1</a></dd>
+<dd>Block 0, hard-coded in every node. Naivecoin-PQ has a new one, because the address format changed, and another since the binary encoding changed every block hash. <a href="01-blockchain.html#the-genesis-block">Ch. 1</a></dd>
 <dt>Grover's algorithm</dt>
 <dd>A quantum search algorithm with a quadratic speedup. It weakens hash functions (SHA-256 keeps ~128-bit preimage security) and proof of work, but doesn't break them. <a href="02-proof-of-work.html#proof-of-work-and-quantum-computers">Ch. 2</a></dd>
 <dt>Handshake</dt>
@@ -122,7 +126,7 @@
 <dt>UTXO</dt>
 <dd>Unspent transaction output: coins that belong to an address and haven't been spent yet. A balance is the sum of an address's UTXOs. <a href="03-transactions.html#the-utxo-model">Ch. 3</a></dd>
 <dt>Witness</dt>
-<dd>The data that authorizes an input: <code>{ecPub, pqPub, ecSig, pqSig}</code>, 5,358 bytes binary, ~10.9&nbsp;KB in JSON. <a href="04-hybrid-signatures.html#the-witness">Ch. 4</a></dd>
+<dd>The data that authorizes an input: <code>{ecPub, pqPub, ecSig, pqSig}</code>, 5,358 bytes in the binary encoding, ~10.7&nbsp;KB as hex in JSON. <a href="04-hybrid-signatures.html#the-witness">Ch. 4</a></dd>
 </dl>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>

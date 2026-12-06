@@ -145,27 +145,33 @@ send a "transaction" with a thousand inputs and make every node verify 2,000 sig
 Naivecoin-PQ sets a hard limit on the serialized size:
 </p>
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transaction.ts">src/transaction.ts</a></p>
-<pre><code>// Max serialized (JSON, UTF-8) size of one transaction. Each hybrid input is ~10.9 KB of JSON
-// (~5.4 KB of keys + signatures, doubled by hex), so 64 KiB allows up to 6 inputs.
+<pre><code>// Max size of one transaction in its binary encoding (encoding.ts). A hybrid input is 5,395 bytes (5,358 of keys and
+// signatures), so 64 KiB allows up to 12 inputs. See docs/results.md.
 const MAX_TX_BYTES: number = 64 * 1024;
 
-const getTxSize = (transaction: Transaction): number =&gt; Buffer.byteLength(JSON.stringify(transaction), 'utf8');</code></pre>
-<p>The project plan suggested 64&nbsp;KB. We measured before accepting it:</p>
+// Size in bytes of the binary encoding: what the limits and fee rates count. Throws if the transaction has none.
+const getTxSize = (transaction: Transaction): number =&gt; encodeTransaction(transaction).length;</code></pre>
+<p>
+The size is that of the transaction's binary encoding (<a href="08-costs.html#binary-encoding">Chapter 8</a>), the form
+nodes exchange and hash. Every field has a fixed width, so the size follows from the shape alone: 8 bytes of counts,
+5,395 per hybrid input, 41 per output. The project plan suggested 64&nbsp;KB. We measured before accepting it:
+</p>
 <div class="table-wrap">
 <table>
-<thead><tr><th class="num">Inputs (2 outputs)</th><th class="num">JSON bytes</th><th>Fits 64&nbsp;KiB?</th></tr></thead>
+<thead><tr><th class="num">Inputs (2 outputs)</th><th class="num">Bytes</th><th>Fits 64&nbsp;KiB?</th><th class="num">As hex JSON (v1)</th></tr></thead>
 <tbody>
-<tr><td class="num">1</td><td class="num">11,145</td><td>yes</td></tr>
-<tr><td class="num">4</td><td class="num">43,744</td><td>yes</td></tr>
-<tr><td class="num">6</td><td class="num">65,476</td><td>yes, 60 bytes to spare</td></tr>
-<tr><td class="num">7</td><td class="num">76,342</td><td>no</td></tr>
+<tr><td class="num">1</td><td class="num">5,485</td><td>yes</td><td class="num">11,145</td></tr>
+<tr><td class="num">6</td><td class="num">32,460</td><td>yes</td><td class="num">65,476</td></tr>
+<tr><td class="num">12</td><td class="num">64,830</td><td>yes, 706 bytes to spare</td><td class="num">130,672</td></tr>
+<tr><td class="num">13</td><td class="num">70,225</td><td>no</td><td class="num">141,538</td></tr>
 </tbody>
 </table>
 </div>
 <p>
-Six inputs covers normal payments, and the ceiling has a clear workaround (consolidation,
-<a href="05-wallet.html#the-six-input-ceiling">Chapter 5</a>). A larger limit makes denial of service cheaper; a smaller
-one makes the ceiling hurt more.
+Twelve inputs cover normal payments, and the ceiling has a clear workaround (consolidation,
+<a href="05-wallet.html#the-twelve-input-ceiling">Chapter 5</a>). A larger limit makes denial of service cheaper; a smaller
+one makes the ceiling hurt more. When sizes still counted hex JSON, the same 64&nbsp;KiB held six inputs, with 60 bytes
+to spare.
 </p>
 <div class="callout lesson"><span class="callout-title">Lesson: enforce limits in consensus, not just at the door</span>
 <p>
@@ -176,14 +182,14 @@ passing through any pool: a miner can include whatever it likes, and the API's <
 <p>
 So the check sits inside <code>validateTransaction</code>, which both the pool and block validation call. An
 oversized transaction is now invalid everywhere, and a block containing one is rejected by every node.
-<code>test/limits.test.ts</code> checks both paths: a six-input transaction enters the pool, and a seven-input one is
-rejected by the pool <em>and</em> by validation.
+<code>test/limits.test.ts</code> checks both paths: a twelve-input transaction enters the pool, and a thirteen-input one
+is rejected by the pool <em>and</em> by validation.
 </p>
 </div>
 
 <h2>A pool bigger than a block</h2>
 <p>
-A block holds at most 1&nbsp;MiB, which is about 94 hybrid payments. Nothing stops more than that from waiting in
+A block holds at most 1&nbsp;MiB, which is about 191 hybrid payments. Nothing stops more than that from waiting in
 the pool, so two questions come up: what does a miner put in the next block, and how big may the pool grow?
 </p>
 <div class="callout bug"><span class="callout-title">Bug: a full pool stopped mining</span>
@@ -207,13 +213,14 @@ same helper that fills sync batches (<a href="07-p2p-network.html#paginated-sync
 the next block:
 </p>
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/blockchain.ts">src/blockchain.ts</a></p>
-<pre><code>// Generous upper bound for the JSON around "data" in a block (index, hashes, timestamp, difficulty, nonce).
-const BLOCK_HEADER_BYTES: number = 1024;
+<pre><code>// A block's encoding around its transactions: index 4, previousHash 32, timestamp 8, difficulty 4, nonce 8, count 4.
+const BLOCK_HEADER_BYTES: number = 60;
 
 const generateNextBlock = () =&gt; {
+    // (Simplified: the pool is sorted by fee per byte first, and the coinbase claims the chosen fees, see below.)
     const coinbaseTx: Transaction = getCoinbaseTransaction(getAddressFromWallet(), getLatestBlock().index + 1);
     const blockData: Transaction[] =
-        takeWithinBudget([coinbaseTx, ...getTransactionPool()], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES);
+        takeWithinBudget([coinbaseTx, ...getTransactionPool()], MAX_BLOCK_BYTES - BLOCK_HEADER_BYTES, getTxSize);
     return generateRawNextBlock(blockData);
 };</code></pre>
 <p>
@@ -230,7 +237,7 @@ if (poolBytes + getTxSize(tx) &gt; MAX_POOL_BYTES) {
 }</code></pre>
 <p>
 Third, a node re-broadcasts its pool once per batch it receives, not once per transaction.
-<code>test/integration/mining.test.ts</code> sends a node 400 payments (4.3&nbsp;MB), then checks that the pool stops
+<code>test/integration/mining.test.ts</code> sends a node 800 payments (4.4&nbsp;MB), then checks that the pool stops
 at 4&nbsp;MiB, that mining drains it in blocks of at most 1&nbsp;MiB, and that the refused payments are accepted
 once there's room. Reverting any of the three parts makes the test fail.
 </p>
@@ -250,8 +257,8 @@ only to reject it as a conflict. A per-peer verification budget bounds the rest
 (<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>). A node also asks for its peers' pools shortly after connecting.
 </p>
 <p>
-With hybrid transactions, "the whole pool in one message" can get big: about 1,500 single-input transactions already
-exceed the 16&nbsp;MiB message limit. So a pool response carries at most 4&nbsp;MiB of transactions
+With hybrid transactions, "the whole pool in one message" can get big: about 1,000 single-input transactions already
+exceed the 5&nbsp;MiB message limit. So a pool response carries at most 4&nbsp;MiB of transactions
 (<code>MAX_BATCH_BYTES</code>, <a href="07-p2p-network.html">Chapter 7</a>), and the rest follow in later gossip rounds.
 </p>
 <h2 id="fees-and-a-full-pool">Fees and a full pool</h2>
