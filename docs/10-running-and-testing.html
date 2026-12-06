@@ -73,6 +73,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>PEERS</code></td><td>unset</td><td>Bootstrap peers to dial on start, comma-separated <code>ws://</code> URLs (<a href="07-p2p-network.html#finding-peers">Chapter 7</a>)</td></tr>
 <tr><td><code>P2P_URL</code></td><td>unset</td><td>This node's address as other nodes can dial it, e.g. <code>ws://node.example.org:6001</code>; sent in the handshake for peer discovery</td></tr>
 <tr><td><code>MINE</code></td><td>unset</td><td><code>1</code>: mine continuously (<a href="02-proof-of-work.html#mining">Chapter 2</a>)</td></tr>
+<tr><td><code>LOG_LEVEL</code></td><td><code>info</code></td><td>How much the node logs: <code>error</code>, <code>warn</code>, <code>info</code>, <code>debug</code> or <code>trace</code>, optionally per module (<code>info,p2p=debug</code>). <code>--log-level</code> on the command line overrides it (<a href="#reading-the-logs">below</a>)</td></tr>
 <tr><td><code>DATA_DIR</code></td><td><code>node/data</code></td><td>Where the chain is stored (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>); each node needs its own</td></tr>
 </tbody>
 </table>
@@ -96,6 +97,53 @@ curl -H "Content-Type: application/json" --data "{\"address\": \"$B\", \"amount\
 curl -X POST http://localhost:3002/mineBlock                       # node 2 mines it
 curl http://localhost:3002/balance                                 # {"balance":80}
 curl http://localhost:3003/address/$B                              # node 3 agrees</code></pre>
+
+<h2 id="reading-the-logs">Reading the logs</h2>
+<p>
+A node logs one line per event, in the style of geth and Substrate nodes: time, level, module, what happened in plain
+words, then <code>key=value</code> details. At the default level, <code>info</code>, a mining node looks like this:
+</p>
+<pre><code data-lang="text">2026-12-06 12:03:29.061  INFO node    Starting Naivecoin-PQ node           nodejs=v22.14.0
+2026-12-06 12:03:29.083  INFO p2p     P2P listening                        port=6001 node=4903421b protocol=3 genesis=0c818e5f…79ffa9
+2026-12-06 12:03:29.449  INFO wallet  Wallet ready                         address=0197… cold=025d…
+2026-12-06 12:03:29.455  INFO http    HTTP admin API listening             address=127.0.0.1:3001
+2026-12-06 12:03:30.112  INFO p2p     Peer connected                       peer=ws://node2:6001 node=a1b2c3d4 inbound=true peers=1
+2026-12-06 12:03:31.006  INFO miner   Mined new block                      number=1 hash=9088bfb1…bd5da7 txs=1 bytes=146 difficulty=0 elapsed=0.0s
+2026-12-06 12:03:32.028  INFO txpool  Submitted transaction                id=e6021913…ae8e4e to=01970ae0…6a0f96 amount=7 fee=1 bytes=5485
+2026-12-06 12:04:29.455  INFO node    Status                               number=12 hash=0000c0de…41f2aa peers=2 pool=0 difficulty=4</code></pre>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Level</th><th>What it's for</th><th>Examples</th></tr></thead>
+<tbody>
+<tr><td><code>error</code></td><td>Something broke</td><td>Mining failed, an HTTP 500, an unreadable chain file</td></tr>
+<tr><td><code>warn</code></td><td>Someone should look</td><td>A peer banned, a peer on another protocol or network, a damaged chain file set aside</td></tr>
+<tr><td><code>info</code> (default)</td><td>What an operator wants to follow</td><td>Startup, mined and imported blocks, chain switches, peers connecting, sync progress, transactions this node submitted, a status line every minute</td></tr>
+<tr><td><code>debug</code></td><td>Why something happened</td><td>Why a block or transaction was rejected, handshake details, penalties, pool churn</td></tr>
+<tr><td><code>trace</code></td><td>Everything</td><td>Every message on the wire, every UTXO set update</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+Choose the level when the node starts, with <code>LOG_LEVEL</code> or <code>--log-level</code> (the command line wins). A
+single level applies to every module; per-module levels follow it, like Substrate's <code>-l</code>. The modules are
+<code>node</code>, <code>chain</code>, <code>miner</code>, <code>tx</code>, <code>txpool</code>, <code>p2p</code>,
+<code>sync</code>, <code>http</code>, <code>storage</code>, <code>wallet</code> and <code>faucet</code>.
+</p>
+<pre><code data-lang="bash">LOG_LEVEL=debug npm start                  # why every rejected block or transaction was rejected
+npm start -- --log-level info,p2p=debug    # normal output, plus details of peers
+LOG_LEVEL=warn,miner=info npm start        # quiet, except for mined blocks</code></pre>
+<p>
+With Docker, set <code>LOG_LEVEL</code> under a node's <code>environment</code> in <code>docker-compose.yml</code> and
+follow it with <code>docker compose logs -f node1</code>. Colours appear only on a terminal, and never with
+<code>NO_COLOR</code> set; warnings and errors go to stderr. Validation code never logs whole blocks or transactions,
+only ids and sizes, so even <code>debug</code> stays readable during a sync.
+</p>
+<div class="callout lesson"><span class="callout-title">Lesson: log for the reader, not the programmer</span>
+The old log said <code>Received message type 2 (151 bytes)</code> for every message, which only someone reading
+<code>p2p.ts</code> could decode, and it said it at the only level there was. An operator wants to know that a new
+block arrived from a peer; a developer chasing a bug wants to know why one was rejected. Levels let each ask for what
+they need, and fields like <code>number=215 peer=…</code> keep the lines short, searchable and easy to grep.
+</div>
 
 <h2>The HTTP API</h2>
 <div class="table-wrap">
@@ -208,6 +256,7 @@ API instead.
 <tr><td><code>src/wallet.ts</code></td><td>Seed file, coin selection, signing</td><td><a href="05-wallet.html">5</a></td></tr>
 <tr><td><code>src/transactionPool.ts</code></td><td>The mempool</td><td><a href="06-transaction-pool.html">6</a></td></tr>
 <tr><td><code>src/encoding.ts</code></td><td>The binary encoding of transactions and blocks; block header hashing</td><td><a href="08-costs.html#binary-encoding">8</a></td></tr>
+<tr><td><code>src/log.ts</code></td><td>Leveled logging and <code>LOG_LEVEL</code></td><td><a href="#reading-the-logs">10</a></td></tr>
 <tr><td><code>src/storage.ts</code></td><td>The chain on disk</td><td><a href="01-blockchain.html#keeping-the-chain-on-disk">1</a></td></tr>
 <tr><td><code>src/p2p.ts</code></td><td>WebSocket protocol, paginated sync</td><td><a href="07-p2p-network.html">7</a></td></tr>
 <tr><td><code>src/main.ts</code></td><td>HTTP API, serves the browser wallet</td><td>10</td></tr>
@@ -294,6 +343,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/blockchain.test.ts</code></td><td>Mining yields and gives up when stale, median time past, undo data, proof of work enforcement, required difficulty, difficulty adjustment (proportional, at most 4×, never below 0), block hash commitment, genesis hash</td></tr>
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change back to cold</td></tr>
 <tr><td><code>test/encoding.test.ts</code></td><td>Binary encoding: exact round trips (ids and block hashes recomputed), sizes from the layout, every malformed field refused with its name, truncated data, trailing bytes, unknown witness types, unsafe amounts, random corruption never yields a second encoding</td></tr>
+<tr><td><code>test/log.test.ts</code></td><td>The logger: level specs (global and per module, unknown values refused), filtering, the line format, field quoting and truncation</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget</td></tr>
 </tbody>
 </table>
@@ -323,6 +373,7 @@ ones.
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
 <tr><td>Storage</td><td>The chain survives a restart; a torn last record is dropped and the file repaired; a tampered file is set aside and the node starts from genesis; a record that doesn't decode ends the readable chain, without a crash</td></tr>
+<tr><td>Log levels</td><td>The default <code>info</code> logs startup and mined blocks and nothing at debug level; <code>--log-level</code> beats <code>LOG_LEVEL</code>; per-module levels; an unknown level falls back to info with a warning</td></tr>
 <tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, drops fields the encoding doesn't have, rejects tampered ones</td></tr>
 <tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change, balances right</td></tr>
 <tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads and validates only the blocks after the fork point, undoes the payment in its abandoned block, returns it to the pool and confirms it on the new chain, switches to the heavier chain, and after a restart (full validation) has the same UTXO set</td></tr>

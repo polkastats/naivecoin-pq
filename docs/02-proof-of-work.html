@@ -202,8 +202,8 @@ migration we found that the original code skipped that check in three different 
 return true;</code></pre></div>
 <div class="after"><p class="label">Naivecoin-PQ</p>
 <pre><code>if (!hashMatchesDifficulty(block.hash, block.difficulty)) {
-    console.log('block difficulty not satisfied. Expected: '
-        + block.difficulty + ' got: ' + block.hash);
+    log.debug('Invalid block: not enough proof of work',
+        {number: block.index, difficulty: block.difficulty, hash: short(block.hash)});
     return false; // without this, blocks needed no work at all
 }
 return true;</code></pre></div>
@@ -223,7 +223,7 @@ fix compares the claim with what the chain before the block requires:
 <pre><code>const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean =&gt; {
     const required = getDifficulty(chainBefore);
     if (newBlock.difficulty !== required) {
-        console.log('wrong difficulty: block claims %d, chain requires %d', newBlock.difficulty, required);
+        log.debug('Invalid block: wrong difficulty', {number: newBlock.index, claims: newBlock.difficulty, required});
         return false;
     }
     return true;

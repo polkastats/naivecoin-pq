@@ -4,6 +4,10 @@ import {
     signHybrid, verifyWitness,
 } from './crypto.js';
 import {encodeTransaction} from './encoding.js';
+import {logger, short} from './log.js';
+
+// Why a transaction or block is invalid: debug level, since peers can send invalid data at will.
+const log = logger('tx');
 
 const COINBASE_AMOUNT: number = 50;
 
@@ -24,7 +28,7 @@ const isEncodable = (transaction: Transaction): boolean => {
         encodeTransaction(transaction);
         return true;
     } catch (e) {
-        console.log('transaction has no binary encoding: %s', e.message);
+        log.debug('Invalid transaction: no binary encoding', {reason: e.message});
         return false;
     }
 };
@@ -78,12 +82,12 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
     }
 
     if (getTxSize(transaction) > MAX_TX_BYTES) {
-        console.log('transaction too large: %d bytes > %d', getTxSize(transaction), MAX_TX_BYTES);
+        log.debug('Invalid transaction: too large', {id: short(transaction.id), bytes: getTxSize(transaction), max: MAX_TX_BYTES});
         return false;
     }
 
     if (getTransactionId(transaction) !== transaction.id) {
-        console.log('invalid tx id: ' + transaction.id);
+        log.debug('Invalid transaction: id does not match its contents', {id: short(transaction.id)});
         return false;
     }
     const hasValidTxIns: boolean = transaction.txIns
@@ -91,7 +95,7 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
         .reduce((a, b) => a && b, true);
 
     if (!hasValidTxIns) {
-        console.log('some of the txIns are invalid in tx: ' + transaction.id);
+        log.debug('Invalid transaction: bad input', {id: short(transaction.id)});
         return false;
     }
 
@@ -105,7 +109,7 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
 
     // Outputs may pay less than the inputs hold: the difference is the fee, which the block's miner claims.
     if (totalTxOutValues > totalTxInValues) {
-        console.log('outputs pay more than the inputs hold in tx: ' + transaction.id);
+        log.debug('Invalid transaction: outputs pay more than the inputs hold', {id: short(transaction.id)});
         return false;
     }
 
@@ -115,7 +119,7 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
 const validateBlockTransactions = (aTransactions: Transaction[], aUnspentTxOuts: UnspentTxOut[], blockIndex: number): boolean => {
     const coinbaseTx = aTransactions[0];
     if (!validateCoinbaseTx(coinbaseTx, blockIndex)) {
-        console.log('invalid coinbase transaction: %s', String(coinbaseTx?.id).slice(0, 64)); // ids, not contents: a block can be 1 MiB
+        log.debug('Invalid block: bad coinbase', {id: short(coinbaseTx?.id)}); // ids, not contents: a block can be 1 MiB
         return false;
     }
 
@@ -138,7 +142,7 @@ const validateBlockTransactions = (aTransactions: Transaction[], aUnspentTxOuts:
     // and an exact rule keeps every block's issuance checkable.
     const fees = normalTransactions.reduce((sum, tx) => sum + getTxFee(tx, aUnspentTxOuts), 0);
     if (coinbaseTx.txOuts[0].amount !== COINBASE_AMOUNT + fees) {
-        console.log('coinbase claims %s, the reward plus fees is %d', String(coinbaseTx.txOuts[0].amount), COINBASE_AMOUNT + fees);
+        log.debug('Invalid block: coinbase claims the wrong amount', {claims: coinbaseTx.txOuts[0].amount, allowed: COINBASE_AMOUNT + fees});
         return false;
     }
     return true;
@@ -154,7 +158,7 @@ const hasDuplicates = (txIns: TxIn[]): boolean => {
     return _(groups)
         .map((value, key) => {
             if (value > 1) {
-                console.log('duplicate txIn: ' + key);
+                log.debug('Invalid: an output is spent twice (duplicate input)', {output: short(key)});
                 return true;
             } else {
                 return false;
@@ -165,35 +169,35 @@ const hasDuplicates = (txIns: TxIn[]): boolean => {
 
 const validateCoinbaseTx = (transaction: Transaction, blockIndex: number): boolean => {
     if (transaction == null) {
-        console.log('the first transaction in the block must be coinbase transaction');
+        log.debug('Invalid block: the first transaction must be the coinbase');
         return false;
     }
     if (getTransactionId(transaction) !== transaction.id) {
-        console.log('invalid coinbase tx id: ' + transaction.id);
+        log.debug('Invalid coinbase: id does not match its contents', {id: short(transaction.id)});
         return false;
     }
     if (transaction.txIns.length !== 1) {
-        console.log('one txIn must be specified in the coinbase transaction');
+        log.debug('Invalid coinbase: it must have exactly one input');
         return false;
     }
     if (transaction.txIns[0] == null || transaction.txIns[0].witness != null) {
-        console.log('the coinbase txIn must not carry a witness');
+        log.debug('Invalid coinbase: its input must not carry a witness');
         return false;
     }
     if (transaction.txIns[0].txOutId !== NULL_TX_ID) {
-        console.log('the coinbase txIn must spend the null outpoint (32 zero bytes)');
+        log.debug('Invalid coinbase: its input must spend the null outpoint');
         return false;
     }
     if (transaction.txIns[0].txOutIndex !== blockIndex) {
-        console.log('the txIn signature in coinbase tx must be the block height');
+        log.debug('Invalid coinbase: its input index must be the block height', {index: transaction.txIns[0].txOutIndex, height: blockIndex});
         return false;
     }
     if (transaction.txOuts.length !== 1) {
-        console.log('invalid number of txOuts in coinbase transaction');
+        log.debug('Invalid coinbase: it must have exactly one output');
         return false;
     }
     if (!Number.isSafeInteger(transaction.txOuts[0]?.amount)) {
-        console.log('invalid coinbase amount in coinbase transaction');
+        log.debug('Invalid coinbase: amount is not a safe integer');
         return false;
     }
     if (!isEncodable(transaction)) {
@@ -206,12 +210,12 @@ const validateTxIn = (txIn: TxIn, transaction: Transaction, aUnspentTxOuts: Unsp
     const referencedUTxOut: UnspentTxOut =
         aUnspentTxOuts.find((uTxO) => uTxO.txOutId === txIn.txOutId && uTxO.txOutIndex === txIn.txOutIndex);
     if (referencedUTxOut == null) {
-        console.log('referenced txOut not found: %s:%d', txIn.txOutId, txIn.txOutIndex);
+        log.debug('Invalid input: spends an output that does not exist or is spent', {output: `${short(txIn.txOutId)}:${txIn.txOutIndex}`});
         return false;
     }
     // Keys must hash to the UTXO address, and BOTH ECDSA and ML-DSA signatures must verify.
     if (!verifyWitness(referencedUTxOut.address, transaction.id, txIn.witness)) {
-        console.log('invalid txIn witness, txId: %s address: %s', transaction.id, referencedUTxOut.address);
+        log.debug('Invalid input: witness does not verify', {tx: short(transaction.id), address: short(referencedUTxOut.address)});
         return false;
     }
     return true;
@@ -244,8 +248,7 @@ const signTxIn = (transaction: Transaction, txInIndex: number,
 
     const referencedUnspentTxOut: UnspentTxOut = findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts);
     if (referencedUnspentTxOut == null) {
-        console.log('could not find referenced txOut');
-        throw Error();
+        throw Error('could not find the referenced output');
     }
     const referencedAddress = referencedUnspentTxOut.address;
 
@@ -256,7 +259,6 @@ const signTxIn = (transaction: Transaction, txInIndex: number,
     if (referencedAddress.startsWith('02') && referencedAddress === coldAddressFromSeed(seed)) {
         return signCold(seed, transaction.id);
     }
-    console.log('trying to sign an input with a seed that does not own the referenced output');
     throw Error('seed does not own the referenced output');
 };
 
@@ -282,7 +284,7 @@ const updateUnspentTxOuts = (aTransactions: Transaction[], aUnspentTxOuts: Unspe
 const processTransactions = (aTransactions: Transaction[], aUnspentTxOuts: UnspentTxOut[], blockIndex: number) => {
 
     if (!validateBlockTransactions(aTransactions, aUnspentTxOuts, blockIndex)) {
-        console.log('invalid block transactions');
+        log.debug('Invalid block: bad transactions', {height: blockIndex});
         return null;
     }
     return updateUnspentTxOuts(aTransactions, aUnspentTxOuts);
@@ -299,16 +301,16 @@ const isValidWitnessStructure = (w: any): boolean =>
 
 const isValidTxInStructure = (txIn: TxIn): boolean => {
     if (txIn == null) {
-        console.log('txIn is null');
+        log.debug('Invalid input: missing');
         return false;
     } else if (!isValidWitnessStructure(txIn.witness)) {
-        console.log('invalid witness in txIn');
+        log.debug('Invalid input: malformed witness');
         return false;
     } else if (typeof txIn.txOutId !== 'string') {
-        console.log('invalid txOutId type in txIn');
+        log.debug('Invalid input: txOutId is not a string');
         return false;
     } else if (typeof  txIn.txOutIndex !== 'number') {
-        console.log('invalid txOutIndex type in txIn');
+        log.debug('Invalid input: txOutIndex is not a number');
         return false;
     } else {
         return true;
@@ -317,21 +319,21 @@ const isValidTxInStructure = (txIn: TxIn): boolean => {
 
 const isValidTxOutStructure = (txOut: TxOut): boolean => {
     if (txOut == null) {
-        console.log('txOut is null');
+        log.debug('Invalid output: missing');
         return false;
     } else if (typeof txOut.address !== 'string') {
-        console.log('invalid address type in txOut');
+        log.debug('Invalid output: address is not a string');
         return false;
     } else if (!isValidAddress(txOut.address)) {
-        console.log('invalid TxOut address');
+        log.debug('Invalid output: bad address');
         return false;
     } else if (typeof txOut.amount !== 'number') {
-        console.log('invalid amount type in txOut');
+        log.debug('Invalid output: amount is not a number');
         return false;
     } else if (!Number.isSafeInteger(txOut.amount) || txOut.amount <= 0) {
         // Amounts are integers in the smallest unit. Negative outputs [+1000, -950] would balance a 50-coin input
         // and mint 950 coins; float outputs [50, 3e-15, ...] would too, because 50 + 3e-15 === 50.
-        console.log('txOut amount must be a positive integer');
+        log.debug('Invalid output: amount must be a positive integer');
         return false;
     } else {
         return true;
@@ -340,20 +342,20 @@ const isValidTxOutStructure = (txOut: TxOut): boolean => {
 
 const isValidTransactionStructure = (transaction: Transaction) => {
     if (transaction == null || typeof transaction !== 'object') {
-        console.log('transaction is not an object');
+        log.debug('Invalid transaction: not an object');
         return false;
     }
     if (typeof transaction.id !== 'string') {
-        console.log('transactionId missing');
+        log.debug('Invalid transaction: id missing');
         return false;
     }
     if (!(transaction.txIns instanceof Array)) {
-        console.log('invalid txIns type in transaction');
+        log.debug('Invalid transaction: inputs are not a list');
         return false;
     }
     if (transaction.txIns.length === 0) {
         // only the coinbase (validated separately) may create coins without spending any
-        console.log('transaction has no inputs');
+        log.debug('Invalid transaction: no inputs');
         return false;
     }
     if (!transaction.txIns
@@ -364,12 +366,12 @@ const isValidTransactionStructure = (transaction: Transaction) => {
     if (hasDuplicates(transaction.txIns)) {
         // Spending one output twice doubles its value in the sums. The block-level check alone let such a tx
         // into the pool, where it made every block this node mined invalid.
-        console.log('transaction spends the same output twice');
+        log.debug('Invalid transaction: spends the same output twice', {id: short(transaction.id)});
         return false;
     }
 
     if (!(transaction.txOuts instanceof Array)) {
-        console.log('invalid txOuts type in transaction');
+        log.debug('Invalid transaction: outputs are not a list');
         return false;
     }
 
@@ -385,7 +387,7 @@ const isValidTransactionStructure = (transaction: Transaction) => {
 // version are refused: no node could ever verify a spend from them, so the coins would be burned.
 const isValidAddress = (address: string): boolean => {
     if (typeof address !== 'string' || !/^[0-9a-f]{66}$/.test(address) || !(address.slice(0, 2) in ADDRESS_VERSIONS)) {
-        console.log('invalid address (expected a known version byte + 64 hex characters): %s', String(address).slice(0, 140));
+        log.debug('Invalid address: expected a known version byte and 64 hex characters', {address: String(address).slice(0, 140)});
         return false;
     }
     return true;

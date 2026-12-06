@@ -349,7 +349,7 @@ temporary file and renamed over the old one, so a crash leaves either the old ch
     }
     const storedUnspentTxOuts = stored.length &gt; 0 ? isValidChain(stored as Block[]) : null;
     if (storedUnspentTxOuts === null) {
-        console.log('stored chain is invalid, moved to %s: starting from genesis', setAsideBlocks());
+        log.warn('Stored chain is invalid: set aside, starting from genesis', {movedTo: setAsideBlocks()});
         saveChain(blockchain);
         return;
     }

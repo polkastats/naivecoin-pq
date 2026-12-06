@@ -66,6 +66,7 @@ Settings (environment variables):
 | `P2P_URL` | unset | This node's address as others can dial it, e.g. `ws://node.example.org:6001`; sent in the handshake |
 | `PEERS` | unset | Bootstrap peers, comma-separated `ws://` URLs; learned peers are kept in `DATA_DIR/peers.json` |
 | `SEED_FILE` | `node/wallet/seed` | The wallet seed (created if missing); the only secret |
+| `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace`, optionally per module: `info,p2p=debug`. `--log-level` on the command line overrides it |
 | `DATA_DIR` | `node/data` | The chain (`blocks.bin`) and the peer list; each node needs its own |
 | `MINE` | unset | `1`: mine continuously |
 | `MIN_RELAY_FEE` | `0` | Smallest fee the pool accepts; the node's own payments pay at least this |
@@ -112,6 +113,21 @@ whose stored chain no longer validates sets it aside (`blocks.bin.invalid-*`) an
 binary encoding (#66) was such a change: protocol 2 and a new genesis. Addresses and seeds stay the same; only the chain
 starts over (an old `blocks.jsonl` is simply ignored). So was the proportional difficulty retarget (#68, protocol 3):
 the old chain breaks the new rule, so nodes set it aside and start again from the same genesis.
+
+## Logs
+
+One line per event, in the style of geth and Substrate: time, level, module, what happened, then `key=value` details.
+
+```
+2026-12-06 12:03:31.006  INFO miner   Mined new block                      number=1 hash=9088bfb1…bd5da7 txs=1 bytes=146 difficulty=0 elapsed=0.0s
+2026-12-06 12:03:32.028  INFO txpool  Submitted transaction                id=e6021913…ae8e4e to=01970ae0…6a0f96 amount=7 fee=1 bytes=5485
+```
+
+`info` (the default) shows startup, mined and imported blocks, chain switches, peers, sync progress, transactions this
+node submitted and a status line every minute. `debug` adds why blocks and transactions were rejected, `trace` every P2P
+message. Pick the level at start: `LOG_LEVEL=debug npm start`, or `npm start -- --log-level info,p2p=debug` (modules:
+node, chain, miner, tx, txpool, p2p, sync, http, storage, wallet, faucet). Details:
+[Reading the logs](https://polkastats.github.io/naivecoin-pq/10-running-and-testing.html#reading-the-logs).
 
 ## API
 

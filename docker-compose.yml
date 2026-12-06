@@ -3,6 +3,8 @@
 # it. Each node's public API is on the host, port 8081, 8082 or 8083:
 #   http://localhost:8081/explorer/   the block explorer (also where http://localhost:8081/ leads)
 #   http://localhost:8081/wallet/     the browser wallet (node1 has a faucet: "Get test coins")
+# Logs: docker compose logs -f node1. For more detail, add LOG_LEVEL: debug (or e.g. "info,p2p=debug") to a node's
+# environment.
 x-node: &node
   build: .
   restart: unless-stopped

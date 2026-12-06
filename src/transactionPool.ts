@@ -1,5 +1,8 @@
 import _ from 'lodash';
+import {logger, short} from './log.js';
 import {getTxFee, getTxSize, Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction.js';
+
+const log = logger('txpool');
 
 // The smallest fee this node accepts into its pool (pool policy, not consensus). 0 by default, for local play; a
 // public testnet node sets it so that filling the pool costs something.
@@ -48,13 +51,14 @@ const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =>
         }
     }
     if (poolBytes + size > MAX_POOL_BYTES) {
+        log.debug('Refused transaction: pool full', {id: short(tx.id), poolBytes, max: MAX_POOL_BYTES});
         throw Error('transaction pool is full (' + poolBytes + ' bytes); pay a higher fee or try again after the next block');
     }
     if (evicted.length > 0) {
-        console.log('pool full: evicted %d transactions paying less per byte', evicted.length);
+        log.debug('Pool full: evicted transactions paying less per byte', {count: evicted.length});
         transactionPool = _.without(transactionPool, ...evicted);
     }
-    console.log('adding to txPool: %s (%d bytes)', tx.id, size);
+    log.debug('Added transaction to pool', {id: short(tx.id), bytes: size, fee, pool: transactionPool.length + 1});
     transactionPool.push(tx);
 };
 
@@ -76,7 +80,7 @@ const updateTransactionPool = (unspentTxOuts: UnspentTxOut[]) => {
         }
     }
     if (invalidTxs.length > 0) {
-        console.log('removing %d transactions from txPool: %s', invalidTxs.length, invalidTxs.map((tx) => tx.id).join(', '));
+        log.debug('Removed mined or conflicting transactions from pool', {count: invalidTxs.length, left: transactionPool.length - invalidTxs.length});
         transactionPool = _.without(transactionPool, ...invalidTxs);
     }
 };
@@ -99,7 +103,7 @@ const isValidTxForPool = (tx: Transaction, aTtransactionPool: Transaction[]): bo
 
     for (const txIn of tx.txIns) {
         if (containsTxIn(txPoolIns, txIn)) {
-            console.log('txIn already found in the txPool');
+            log.debug('Refused transaction: spends an output another pool transaction spends', {id: short(tx.id)});
             return false;
         }
     }

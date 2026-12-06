@@ -46,7 +46,7 @@ test('the chain survives a restart', async () => {
     await startNode(A);
     assert.deepEqual(await tip(), before);
     assert.equal((await get(A, '/balance')).balance, 150, 'the UTXO set is rebuilt from the stored chain');
-    assert.match(A.log, /loaded 4 blocks from/);
+    assert.match(A.log, /Loaded chain from disk +number=3\b/);
 });
 
 test('a torn last record (crash while appending) is dropped; the rest loads', async () => {
@@ -55,7 +55,7 @@ test('a torn last record (crash while appending) is dropped; the rest loads', as
     appendFileSync(blocksFile, Buffer.of(0, 0, 0x15, 0x13, 0, 0, 0, 4, 0xab)); // "5,395 bytes follow", then a few
     await startNode(A);
     assert.deepEqual(await tip(), before);
-    assert.match(A.log, /dropping the last 9 bytes of .* \(incomplete record\)/);
+    assert.match(A.log, /Dropped an unreadable end of the chain file .*bytes=9 reason="incomplete record"/);
     assert.equal((await post(A, '/mineBlock')).status, 200, 'and the node keeps appending after it');
     assert.equal((await tip()).height, 4);
     const afterRepair = await tip();
@@ -74,7 +74,7 @@ test('a tampered chain file is set aside and the node starts from genesis', asyn
 
     await startNode(A);
     assert.equal((await tip()).height, 0);
-    assert.match(A.log, /stored chain is invalid, moved to/);
+    assert.match(A.log, /Stored chain is invalid: set aside/);
     assert.ok(readdirSync(A.dataDir).some((f) => f.startsWith('blocks.bin.invalid-')), 'the damaged file is kept');
     assert.ok(existsSync(blocksFile));
     assert.equal(readRecords().length, 1, 'a fresh file with genesis only');
@@ -90,7 +90,7 @@ test('a record that does not decode ends the readable chain: the rest is dropped
     writeRecords(records);
 
     await startNode(A);
-    assert.match(A.log, /dropping the last \d+ bytes of .* \(unknown witness type 9\)/);
+    assert.match(A.log, /Dropped an unreadable end of the chain file .*reason="unknown witness type 9"/);
     assert.equal((await tip()).height, 0);
     assert.equal(A.proc?.exitCode, null, 'still running');
     assert.equal(readRecords().length, 1, 'rewritten without the unreadable part');

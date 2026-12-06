@@ -74,7 +74,7 @@ test('the HTTP API answers bad requests with the right status and a plain messag
         const text = String(res.body);
         assert.equal(res.status, status, `POST ${path} ${JSON.stringify(body)}: ${text.slice(0, 200)}`);
         assert.match(text, message, `POST ${path} ${JSON.stringify(body)}`);
-        assert.doesNotMatch(text, /<!DOCTYPE|at .*.js:d+/, 'no HTML error page or stack trace');
+        assert.doesNotMatch(text, /<!DOCTYPE|\bat .*\.js:\d+/, 'no HTML error page or stack trace');
     }
     assert.equal((await get(A, '/blocks')).length, 1, 'no block was mined by a bad request');
 });
@@ -129,8 +129,8 @@ test('tampered tx over P2P is rejected, the node survives, the honest tx is acce
     await sleep(800);
     assert.equal(await alive(A), true);
     assert.equal((await get(A, '/transactionPool')).length, 0, 'no tampered tx in pool');
-    assert.match(A.log, /invalid txIn witness/);
-    assert.match(A.log, /duplicate txIn/);
+    assert.match(A.log, /Invalid input: witness does not verify/);
+    assert.match(A.log, /duplicate input/);
 
     sendTransactions(ws, [good]);
     await waitFor('honest tx in A pool', async () => (await get(A, '/transactionPool')).length === 1);
@@ -165,7 +165,7 @@ test('malformed and oversized WebSocket messages do not crash the node', async (
         await cutOff;
     }
     assert.equal(await alive(A), true);
-    await waitFor('disconnected for misbehaving', async () => /disconnecting misbehaving peer/.test(A.log));
+    await waitFor('disconnected for misbehaving', async () => /Disconnected misbehaving peer/.test(A.log));
 
     // > 5 MiB: ws closes this connection with 1009 (message too big); the node keeps running.
     const big = await rawPeer(A);
@@ -200,15 +200,15 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     announce();
     await waitFor('A asks with a locator', async () => queries.length === 1 && Array.isArray(queries[0].locator));
     serve([{ ...fake, index: tip.index + 5 }]);
-    await waitFor('sync aborted', async () => /does not start right after a block we hold: sync aborted/.test(A.log));
+    await waitFor('sync aborted', async () => /Sync aborted: the answer does not start right after a block we hold/.test(A.log));
     serve([{ ...fake, index: tip.index + 1, previousHash: tip.hash }]); // now unsolicited: ignored, no points
-    await waitFor('unsolicited response ignored', async () => /unsolicited RESPONSE_BLOCKS ignored/.test(A.log));
+    await waitFor('unsolicited response ignored', async () => /Ignored blocks nobody asked for/.test(A.log));
 
     // ...and link to it.
     announce();
     await waitFor('A asks again', async () => queries.length === 2);
     serve([{ ...fake, index: tip.index }]); // claims the fork is at tip - 1, but previousHash is not that block's
-    await waitFor('sync aborted', async () => new RegExp(`invalid block ${tip.index} during sync: sync aborted`).test(A.log));
+    await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid block .*number=${tip.index}\\b`).test(A.log));
 
     // 2. A block that links to A's tip but is dated an hour ahead. (Its hash can't lie: blocks travel without one,
     // and the receiver computes it.)
@@ -217,7 +217,7 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, timestamp: now + 3600 };
     const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
     serve([forged]);
-    await waitFor('sync aborted', async () => new RegExp(`invalid block ${forged.index} during sync: sync aborted`).test(A.log));
+    await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid block .*number=${forged.index}\\b`).test(A.log));
     // 20 + 50 + 50 points: this peer is cut off (from loopback: disconnected, not banned).
     await cutOff;
 

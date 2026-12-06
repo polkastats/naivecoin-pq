@@ -267,7 +267,7 @@ which rules out both bugs. Integer sums below 2<sup>53</sup> are exact, so step 
 <pre><code>} else if (!Number.isSafeInteger(txOut.amount) || txOut.amount &lt;= 0) {
     // Amounts are integers in the smallest unit. Negative outputs [+1000, -950] would balance a 50-coin input
     // and mint 950 coins; float outputs [50, 3e-15, ...] would too, because 50 + 3e-15 === 50.
-    console.log('txOut amount must be a positive integer');
+    log.debug('Invalid output: amount must be a positive integer');
     return false;
 }</code></pre>
 <p>
@@ -294,7 +294,7 @@ The check needs no UTXO set, so it now runs in step 1, before any signature is v
 <code>CheckTransaction</code> does the same:
 </p>
 <pre><code>if (hasDuplicates(transaction.txIns)) {
-    console.log('transaction spends the same output twice');
+    log.debug('Invalid transaction: spends the same output twice', {id: short(transaction.id)});
     return false;
 }</code></pre>
 </div>
