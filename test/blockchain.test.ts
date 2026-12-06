@@ -72,9 +72,23 @@ const fakeChain = (difficulty: number, secondsBetweenBlocks: number): Block[] =>
         new Block(i + 1, 'h', 'p', genesis.timestamp + (i + 1) * secondsBetweenBlocks, [], difficulty, 0)));
 
 test('difficulty adjusts on the chain it is given (not the node\'s global chain)', () => {
-    assert.equal(getDifficulty(fakeChain(3, 1)), 4);    // 10 blocks in 9 s: too fast -> harder
-    assert.equal(getDifficulty(fakeChain(3, 10)), 3);   // on target
-    assert.equal(getDifficulty(fakeChain(3, 100)), 2);  // too slow -> easier
+    assert.equal(getDifficulty(fakeChain(5, 1)), 7);    // 10 blocks in 9 s: too fast -> harder
+    assert.equal(getDifficulty(fakeChain(5, 10)), 5);   // on target
+    assert.equal(getDifficulty(fakeChain(5, 100)), 3);  // too slow -> easier
+});
+
+// The interval measured is block 1 to block 10 (9 gaps, as upstream and as Bitcoin's off-by-one): 100 s expected.
+const spanning = (seconds: number): Block[] => [genesis].concat(Array.from({ length: 10 }, (_, i) =>
+    new Block(i + 1, 'h', 'p', genesis.timestamp + 1000 + Math.round(seconds * i / 9), [], 10, 0)));
+
+test('the retarget is proportional to the timing error, in whole doublings, at most 4x either way', () => {
+    const cases: [number, number][] = [
+        [-5, 12], [0, 12], [12, 12], [24, 12], [25, 11], [49, 11], [50, 10], // too fast: +2, +1, then the dead band
+        [100, 10], [200, 10], [201, 9], [400, 9], [401, 8], [5000, 8],        // too slow: -1, -2, never more
+    ];
+    for (const [seconds, expected] of cases) {
+        assert.equal(getDifficulty(spanning(seconds)), expected, `10 blocks in ${seconds} s`);
+    }
 });
 
 test('difficulty never drops below 0 (slow manual mining at difficulty 0)', () => {
@@ -95,9 +109,10 @@ const buildChain = (n: number, difficultyAt: (index: number) => number): Block[]
 };
 
 test('every block must use the required difficulty, not a self-chosen one', () => {
-    // 10 instant blocks -> block 11 must be mined at difficulty 1
-    assert.notEqual(isValidChain(buildChain(11, (i) => (i === 11 ? 1 : 0))), null);
+    // 10 instant blocks -> block 11 must be mined at difficulty 2 (more than 4x too fast: the maximum step)
+    assert.notEqual(isValidChain(buildChain(11, (i) => (i === 11 ? 2 : 0))), null);
     assert.equal(isValidChain(buildChain(11, () => 0)), null, 'under-claimed difficulty (free coinbase rewards)');
+    assert.equal(isValidChain(buildChain(11, (i) => (i === 11 ? 1 : 0))), null, 'the old one-bit step');
     assert.equal(isValidChain(buildChain(2, (i) => (i === 2 ? 3 : 0))), null, 'claimed difficulty differs from required');
 });
 

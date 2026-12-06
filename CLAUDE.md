@@ -13,7 +13,8 @@ Add **quantum + classical resistance** to
 - Measure and document the costs (tx size, verify time, txs per block). The trade-offs are the lesson.
 
 **Non-goals:** changing PoW, the difficulty algorithm, chain selection, P2P encryption, migrating the old chain,
-production hardening, or performance tuning.
+production hardening, or performance tuning. (Exception, on request: the difficulty retarget is proportional to the
+timing error, Bitcoin-style, at most ±2 bits per 10 blocks, #68.)
 
 ---
 

@@ -62,6 +62,7 @@ chain, toy or not.
 <tr><td>6</td><td>Measurements</td><td>Size, not CPU, is the bill</td></tr>
 <tr><td>+</td><td>Bug fixes, paginated sync</td><td>Seven consensus bugs; sync broke past 16&nbsp;MiB</td></tr>
 <tr><td>+</td><td>Binary encoding (protocol 2)</td><td>Half of every transaction was hex; the encoding was inside the block hash, so removing it was a hard fork</td></tr>
+<tr><td>+</td><td>Proportional difficulty retarget (protocol 3)</td><td>A new chain took ~200 instant blocks to reach its block time; consensus code must avoid floating point</td></tr>
 </tbody>
 </table>
 </div>

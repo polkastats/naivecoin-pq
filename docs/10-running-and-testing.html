@@ -270,7 +270,9 @@ A change to the rules, such as a new address version or a new genesis, is a hard
 (<a href="04-hybrid-signatures.html#versioned-addresses">Chapter 4</a>). On a testnet that's fine, as long as it's
 deliberate. The change bumps the handshake's protocol version or the genesis block, it's announced as an issue in
 this repository, and every operator updates and restarts. The binary encoding (<a href="https://github.com/polkastats/naivecoin-pq/issues/66">#66</a>)
-was the first such change on the testnet: protocol 2 and a new genesis. Seeds and addresses carried over; the chain
+was the first such change on the testnet: protocol 2 and a new genesis. The proportional difficulty retarget
+(<a href="https://github.com/polkastats/naivecoin-pq/issues/68">#68</a>, protocol 3) was the second: same genesis, but
+the old chain breaks the new rule, so every node sets it aside on start. Seeds and addresses carried over; the chain
 started again (with Docker, <code>docker compose down -v</code> also clears the old volumes, though a node simply
 ignores an old <code>blocks.jsonl</code>).
 </p>
@@ -289,7 +291,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tbody>
 <tr><td><code>test/crypto.test.ts</code></td><td>Hybrid signatures: each half invalid alone, wrong keys, replay across transactions, every malformed field, determinism</td></tr>
 <tr><td><code>test/transaction.test.ts</code></td><td>Transaction validation, coinbase, ids pinned to the old library, negative, zero and fractional amounts, input-less transactions, duplicate inputs</td></tr>
-<tr><td><code>test/blockchain.test.ts</code></td><td>Mining yields and gives up when stale, median time past, undo data, proof of work enforcement, required difficulty, difficulty adjustment, block hash commitment, genesis hash</td></tr>
+<tr><td><code>test/blockchain.test.ts</code></td><td>Mining yields and gives up when stale, median time past, undo data, proof of work enforcement, required difficulty, difficulty adjustment (proportional, at most 4×, never below 0), block hash commitment, genesis hash</td></tr>
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change back to cold</td></tr>
 <tr><td><code>test/encoding.test.ts</code></td><td>Binary encoding: exact round trips (ids and block hashes recomputed), sizes from the layout, every malformed field refused with its name, truncated data, trailing bytes, unknown witness types, unsafe amounts, random corruption never yields a second encoding</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget</td></tr>

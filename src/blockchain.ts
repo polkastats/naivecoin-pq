@@ -87,18 +87,33 @@ const getDifficulty = (aBlockchain: Block[]): number => {
     }
 };
 
+// At most a factor of 4 per retarget, either way, as in Bitcoin: 2 bits of difficulty.
+const MAX_ADJUSTMENT_BITS: number = 2;
+
+// How many whole doublings the interval was off by: log2(expected / taken), rounded toward zero, clamped to
+// +-MAX_ADJUSTMENT_BITS. Positive: too fast. Integers only: consensus must give the same answer on every JavaScript
+// engine, and Math.log2 is allowed to differ between them in the last bit.
+const doublingsOff = (timeTaken: number, timeExpected: number): number => {
+    let step = 0;
+    while (step < MAX_ADJUSTMENT_BITS && timeTaken * 2 ** (step + 1) < timeExpected) {
+        step++;
+    }
+    while (step > -MAX_ADJUSTMENT_BITS && timeTaken > timeExpected * 2 ** (1 - step)) {
+        step--;
+    }
+    return step;
+};
+
+// Retarget in proportion to the timing error, as Bitcoin does. Difficulty is in whole bits (each one doubles the work),
+// so the step is the number of whole doublings the last interval was off by. Rounding toward zero leaves a dead band:
+// within 2x of the target nothing changes, because a 10-block interval is too noisy (+-32%) to act on less. (Upstream
+// moved one bit at most, so a new chain took ~200 blocks to climb from difficulty 0 to a 10 s block time.)
 const getAdjustedDifficulty = (latestBlock: Block, aBlockchain: Block[]) => {
     const prevAdjustmentBlock: Block = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL];
     const timeExpected: number = BLOCK_GENERATION_INTERVAL * DIFFICULTY_ADJUSTMENT_INTERVAL;
     const timeTaken: number = latestBlock.timestamp - prevAdjustmentBlock.timestamp;
-    if (timeTaken < timeExpected / 2) {
-        return prevAdjustmentBlock.difficulty + 1;
-    } else if (timeTaken > timeExpected * 2) {
-        // never below 0: '0'.repeat(-1) throws, which crashed mining after slow blocks at difficulty 0
-        return Math.max(0, prevAdjustmentBlock.difficulty - 1);
-    } else {
-        return prevAdjustmentBlock.difficulty;
-    }
+    // never below 0: '0'.repeat(-1) throws, which crashed mining after slow blocks at difficulty 0
+    return Math.max(0, prevAdjustmentBlock.difficulty + doublingsOff(timeTaken, timeExpected));
 };
 
 const getCurrentTimestamp = (): number => Math.round(new Date().getTime() / 1000);

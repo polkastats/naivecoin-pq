@@ -126,6 +126,10 @@ Halving the limits would have kept capacity and halved bandwidth and disk instea
   id. A test pins the old genesis id to prove the crypto-js → noble swap is byte-identical.
 - **Coinbase:** keeps its special path. It must have `witness = null` and spend the null outpoint.
 - **Binary encoding:** one canonical byte form for everything hashed or measured; see above.
+- **Difficulty retarget** (#68, protocol 3): every 10 blocks, in proportion to the timing error as in Bitcoin, in whole
+  bits (each doubles the work): log2(expected / taken) rounded toward zero, clamped to ±2 (Bitcoin's 4×), never
+  below 0. Integer arithmetic only, since `Math.log2` may differ between engines. Upstream moved one bit at most, so a
+  new chain spent ~210 near-instant blocks climbing to difficulty 21 (measured on the testnet); now ~110.
 
 ## Upstream naivecoin bugs found and fixed
 

@@ -110,7 +110,8 @@ protocol version or the genesis block, it is announced (an issue in this reposit
 restarts. Nodes on the old version disconnect from new ones with a clear log line instead of forking quietly, and a node
 whose stored chain no longer validates sets it aside (`blocks.bin.invalid-*`) and starts again from genesis. The
 binary encoding (#66) was such a change: protocol 2 and a new genesis. Addresses and seeds stay the same; only the chain
-starts over (an old `blocks.jsonl` is simply ignored).
+starts over (an old `blocks.jsonl` is simply ignored). So was the proportional difficulty retarget (#68, protocol 3):
+the old chain breaks the new rule, so nodes set it aside and start again from the same genesis.
 
 ## API
 
