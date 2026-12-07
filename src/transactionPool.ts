@@ -1,6 +1,8 @@
 import _ from 'lodash';
 import {logger, short} from './log.js';
-import {getTxFee, getTxSize, Transaction, TxIn, UnspentTxOut, validateTransaction} from './transaction.js';
+import {
+    getTxFee, getTxSize, isValidTransactionStructure, Transaction, TxIn, UnspentTxOut, validateTransaction
+} from './transaction.js';
 
 const log = logger('txpool');
 
@@ -18,17 +20,24 @@ const getTransactionPool = () => {
     return _.cloneDeep(transactionPool);
 };
 
-const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) => {
-    // Peers re-send their whole pool whenever it changes: skip what we already hold before verifying any signature.
+// Signatures are checked last, after everything cheap: peers re-send their whole pool whenever it changes, and a
+// double spend of the sender's own coin costs nothing to sign again and again. `mayVerify` is asked, with the number
+// of inputs, just before the signatures: a peer's verification budget (p2p.ts) pays only for real work.
+const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[],
+                              mayVerify: (inputs: number) => boolean = () => true) => {
     if (transactionPool.some((t) => t.id === tx?.id)) {
         throw Error('transaction already in the pool');
     }
-
-    if (!validateTransaction(tx, unspentTxOuts)) {
+    if (!isValidTransactionStructure(tx)) {
         throw Error('Trying to add invalid tx to pool');
     }
-
     if (!isValidTxForPool(tx, transactionPool)) {
+        throw Error('transaction spends an output another pool transaction already spends');
+    }
+    if (!mayVerify(tx.txIns.length)) {
+        throw Error('over the verification budget');
+    }
+    if (!validateTransaction(tx, unspentTxOuts)) {
         throw Error('Trying to add invalid tx to pool');
     }
     const fee = getTxFee(tx, unspentTxOuts);

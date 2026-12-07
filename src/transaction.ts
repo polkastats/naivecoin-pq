@@ -90,12 +90,12 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
         log.debug('Invalid transaction: id does not match its contents', {id: short(transaction.id)});
         return false;
     }
-    const hasValidTxIns: boolean = transaction.txIns
-        .map((txIn) => validateTxIn(txIn, transaction, aUnspentTxOuts))
-        .reduce((a, b) => a && b, true);
-
-    if (!hasValidTxIns) {
-        log.debug('Invalid transaction: bad input', {id: short(transaction.id)});
+    // Everything cheap comes before the signatures, the one expensive check (about 1-2 ms per hybrid input, more for
+    // a cold one): an attacker can sign a transaction that breaks some other rule as often as they like.
+    const missing = transaction.txIns.find((txIn) => findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts) === undefined);
+    if (missing !== undefined) {
+        log.debug('Invalid transaction: spends an output that does not exist or is spent',
+            {id: short(transaction.id), output: `${short(missing.txOutId)}:${missing.txOutIndex}`});
         return false;
     }
 
@@ -113,6 +113,11 @@ const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTx
         return false;
     }
 
+    // every(), not map() then reduce(): the first bad input ends the work.
+    if (!transaction.txIns.every((txIn) => validateTxIn(txIn, transaction, aUnspentTxOuts))) {
+        log.debug('Invalid transaction: bad input', {id: short(transaction.id)});
+        return false;
+    }
     return true;
 };
 
@@ -135,7 +140,7 @@ const validateBlockTransactions = (aTransactions: Transaction[], aUnspentTxOuts:
 
     // all but coinbase transactions
     const normalTransactions: Transaction[] = aTransactions.slice(1);
-    if (!normalTransactions.map((tx) => validateTransaction(tx, aUnspentTxOuts)).reduce((a, b) => (a && b), true)) {
+    if (!normalTransactions.every((tx) => validateTransaction(tx, aUnspentTxOuts))) { // stops at the first invalid one
         return false;
     }
     // The coinbase claims exactly the block reward plus the fees of the block's transactions: more would mint coins,
@@ -359,9 +364,7 @@ const isValidTransactionStructure = (transaction: Transaction) => {
         log.debug('Invalid transaction: no inputs');
         return false;
     }
-    if (!transaction.txIns
-            .map(isValidTxInStructure)
-            .reduce((a, b) => (a && b), true)) {
+    if (!transaction.txIns.every(isValidTxInStructure)) {
         return false;
     }
     if (hasDuplicates(transaction.txIns)) {
@@ -376,9 +379,7 @@ const isValidTransactionStructure = (transaction: Transaction) => {
         return false;
     }
 
-    if (!transaction.txOuts
-            .map(isValidTxOutStructure)
-            .reduce((a, b) => (a && b), true)) {
+    if (!transaction.txOuts.every(isValidTxOutStructure)) {
         return false;
     }
     return isEncodable(transaction);
@@ -395,7 +396,7 @@ const isValidAddress = (address: string): boolean => {
 };
 
 export {
-    processTransactions, signTxIn, getTransactionId, isValidAddress, validateTransaction,
+    processTransactions, signTxIn, getTransactionId, isValidAddress, isValidTransactionStructure, validateTransaction,
     UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, getAddressFromSeed, hasDuplicates,
     Transaction, MAX_TX_BYTES, getTxSize, getTxFee, COINBASE_AMOUNT, NULL_TX_ID
 };

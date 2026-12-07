@@ -52,18 +52,33 @@ it the right place to enforce size limits, though not the only one.
 <h2>Admitting a transaction</h2>
 <p>A transaction enters the pool only if it's valid against the current UTXO set <em>and</em> doesn't clash with anything already waiting:</p>
 <p class="code-title"><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/transactionPool.ts">src/transactionPool.ts</a></p>
-<pre><code>const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[]) =&gt; {
-    if (!validateTransaction(tx, unspentTxOuts)) {
+<pre><code>const addToTransactionPool = (tx: Transaction, unspentTxOuts: UnspentTxOut[],
+                              mayVerify: (inputs: number) =&gt; boolean = () =&gt; true) =&gt; {
+    if (transactionPool.some((t) =&gt; t.id === tx?.id)) {        // 1. already waiting
+        throw Error('transaction already in the pool');
+    }
+    if (!isValidTransactionStructure(tx)) {                     // 2. well-formed
         throw Error('Trying to add invalid tx to pool');
     }
-    if (!isValidTxForPool(tx, transactionPool)) {
+    if (!isValidTxForPool(tx, transactionPool)) {               // 3. no clash with a waiting transaction
+        throw Error('transaction spends an output another pool transaction already spends');
+    }
+    if (!mayVerify(tx.txIns.length)) {                          // 4. the sender's verification budget
+        throw Error('over the verification budget');
+    }
+    if (!validateTransaction(tx, unspentTxOuts)) {              // 5. the full rules, signatures last
         throw Error('Trying to add invalid tx to pool');
     }
+    // ... fee and pool size (below)
     transactionPool.push(tx);
 };</code></pre>
 <p>
 <code>validateTransaction</code> is the full rule set from <a href="03-transactions.html#validating-a-transaction">Chapter 3</a>,
-hybrid signatures included. That's about 11&nbsp;ms of CPU per input on a laptop, which is why the cheap checks run first.
+hybrid signatures included. That's a few milliseconds of CPU per input, so everything cheap comes first. Upstream checked
+for a clash <em>after</em> validating. An attacker could then sign one double spend of their own coin after another, and
+each was fully verified only to be refused as a clash. <code>mayVerify</code> lets the caller charge for the work just
+before it happens: a peer's budget counts inputs that reach their signatures
+(<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>), not duplicates or clashes.
 </p>
 
 <h2>Double spends inside the pool</h2>

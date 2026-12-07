@@ -32,19 +32,19 @@ const takeWithinBudget = <T>(items: T[], maxBytes: number, sizeOf: (item: T) => 
     return items.slice(0, n);
 };
 
-// A token bucket: up to `capacity` events at once, refilled at `perSecond`. Each call says whether one more event is
-// allowed (and counts it if so).
-const tokenBucket = (capacity: number, perSecond: number): (() => boolean) => {
+// A token bucket: up to `capacity` tokens at once, refilled at `perSecond`. Each call says whether an event costing
+// `cost` tokens (default 1) is allowed, and takes them if so.
+const tokenBucket = (capacity: number, perSecond: number): ((cost?: number) => boolean) => {
     let tokens = capacity;
     let last = Date.now();
-    return () => {
+    return (cost = 1) => {
         const now = Date.now();
         tokens = Math.min(capacity, tokens + (now - last) / 1000 * perSecond);
         last = now;
-        if (tokens < 1) {
+        if (tokens < cost) {
             return false;
         }
-        tokens -= 1;
+        tokens -= cost;
         return true;
     };
 };
