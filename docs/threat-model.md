@@ -62,6 +62,8 @@ and when it spends from an address it spends all of that address's coins if they
   (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins, and it answers only
   requests addressed to `localhost`, `127.0.0.1` or `::1` (`HTTP_ALLOWED_HOSTS`), so a web page can't reach it through
   DNS rebinding.
+- A full disk stops a node from taking new blocks (they are written before they are taken in memory, so the chain and
+  the UTXO set never disagree); container logs are capped, and lines any peer can trigger are rate-limited.
 - Nodes need clocks within a minute of each other (blocks further ahead are refused). A node whose clock is off can't
   follow the chain or has its blocks refused; it warns its operator, and early blocks cost a peer no points.
 - A payer can still pay an address twice (the wallet then spends both coins together). Restoring a wallet from its

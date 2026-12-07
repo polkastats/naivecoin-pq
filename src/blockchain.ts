@@ -510,6 +510,17 @@ const validateChain = (blocks: Block[]): {utxos: UnspentTxOut[], undo: UnspentTx
 
 const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => validateChain(blockchainToValidate)?.utxos ?? null;
 
+// A failed write to the chain file, usually a full disk. Logged at most once a minute: the miner retries every 200 ms,
+// and a log line each time would only fill what little disk is left.
+let lastDiskError = 0;
+const diskWriteFailed = (what: string, e: Error): void => {
+    if (Date.now() - lastDiskError > 60 * 1000) {
+        lastDiskError = Date.now();
+        logger('storage').error(`Could not write ${what} to disk: the chain stays as it was (is the disk full?)`,
+            {file: blocksFile, error: e.message});
+    }
+};
+
 // Blocks with real proof of work whose transactions failed. A block's verdict depends only on the chain before it, which
 // its previousHash fixes, so it stays invalid for good: a peer replaying one costs a lookup, not a verification of every
 // signature in it. Only hashes that matched their block's contents get here, so no one can list a valid block.
@@ -531,9 +542,16 @@ const addBlockToChain = (newBlock: Block): boolean => {
             invalidBlocks.add(newBlock.hash);
             return false;
         } else {
+            // Disk first: if the write fails (a full disk), the block is refused and nothing in memory changes. Before,
+            // the chain took the block, the write threw, and the UTXO set was never updated: the two disagreed.
+            try {
+                appendBlock(newBlock);
+            } catch (e) {
+                diskWriteFailed('the new block', e);
+                return false;
+            }
             undoData.push(spentOutputs(newBlock, getUnspentTxOuts()));
             blockchain.push(newBlock);
-            appendBlock(newBlock);
             setUnspentTxOuts(retVal);
             updateTransactionPool(unspentTxOuts);
             return true;
@@ -544,8 +562,8 @@ const addBlockToChain = (newBlock: Block): boolean => {
 
 // Switch to a heavier chain. Rewind our UTXO set to the last block both chains share (with the undo data), then
 // validate only the blocks after it. Our own blocks are kept for the shared part, never the peer's copies.
-// Says what happened: switched, ignored as not heavier than ours, or rejected as invalid.
-const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' => {
+// Says what happened: switched, ignored as not heavier than ours, rejected as invalid, or not saved (the disk).
+const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' | 'unsaved' => {
     if (!Array.isArray(newBlocks) || getChainWork(newBlocks) <= getOurChainWork()) {
         log.debug('Ignored chain: not heavier than ours');
         return 'lighter';
@@ -568,12 +586,17 @@ const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' =>
         log.debug('Rejected chain: invalid after the fork point', {fork});
         return 'invalid';
     }
+    try {
+        saveChain(candidate); // disk first, as in addBlockToChain
+    } catch (e) {
+        diskWriteFailed('the heavier chain', e);
+        return 'unsaved';
+    }
     log.info('Switched to a heavier chain', {fork, abandoned: blockchain.length - fork - 1, validated: candidate.length - fork - 1,
         number: candidate.length - 1, hash: short(candidate[candidate.length - 1].hash)});
     const abandoned = blockchain.slice(fork + 1);
     blockchain = candidate;
     undoData = undoData.slice(0, fork + 1).concat(result.undo);
-    saveChain(blockchain);
     setUnspentTxOuts(result.utxos);
     updateTransactionPool(unspentTxOuts);
     returnToPool(abandoned);

@@ -8,6 +8,10 @@
 x-node: &node
   build: .
   restart: unless-stopped
+  # Docker keeps container logs forever by default: cap them (3 files of 10 MB per node).
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
 
 services:
   node1:

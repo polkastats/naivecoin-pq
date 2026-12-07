@@ -1,7 +1,7 @@
 // The chain on disk: DATA_DIR/blocks.bin, one record per block: its length (u32, big-endian), then the block's binary
 // encoding (encoding.ts). Accepted blocks are appended; a replaced chain is written to a temporary file and renamed
 // over the old one, so a crash never leaves half of two chains.
-import {appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'fs';
+import {appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync} from 'fs';
 import {join} from 'path';
 import {decodeBlock, encodeBlock} from './encoding.js';
 import {logger} from './log.js';
@@ -54,16 +54,34 @@ const loadBlocks = (): unknown[] | null => {
     return blocks;
 };
 
+// Both writes throw if the disk is full (or the file can't be written), and leave the file as it was: a failed append
+// is cut back to its old length, since a torn record in the middle would hide every block appended after it; a failed
+// rewrite leaves the old file in place. The caller changes nothing in memory unless the write succeeded.
 const appendBlock = (block: unknown): void => {
     mkdirSync(dataDir, {recursive: true});
-    appendFileSync(blocksFile, record(block));
+    const size = existsSync(blocksFile) ? statSync(blocksFile).size : 0;
+    try {
+        appendFileSync(blocksFile, record(block));
+    } catch (e) {
+        try {
+            truncateSync(blocksFile, size);
+        } catch {
+            // nothing more to do: on start, the loader drops a torn last record anyway
+        }
+        throw e;
+    }
 };
 
 const saveChain = (blocks: unknown[]): void => {
     mkdirSync(dataDir, {recursive: true});
     const tmp = blocksFile + '.tmp';
-    writeFileSync(tmp, Buffer.concat(blocks.map(record)));
-    renameSync(tmp, blocksFile);
+    try {
+        writeFileSync(tmp, Buffer.concat(blocks.map(record)));
+        renameSync(tmp, blocksFile);
+    } catch (e) {
+        rmSync(tmp, {force: true});
+        throw e;
+    }
 };
 
 // Keep a damaged file for inspection instead of deleting it.
@@ -85,9 +103,14 @@ const loadPeers = (): string[] => {
     }
 };
 
+// Only a convenience (a restarted node finds its peers without PEERS): a failed write is logged and otherwise ignored.
 const savePeers = (peers: string[]): void => {
-    mkdirSync(dataDir, {recursive: true});
-    writeFileSync(peersFile, JSON.stringify(peers, null, 1) + '\n');
+    try {
+        mkdirSync(dataDir, {recursive: true});
+        writeFileSync(peersFile, JSON.stringify(peers, null, 1) + '\n');
+    } catch (e) {
+        log.debug('Could not save the peer list', {file: peersFile, error: e.message});
+    }
 };
 
 export {appendBlock, blocksFile, dataDir, loadBlocks, loadPeers, saveChain, savePeers, setAsideBlocks};

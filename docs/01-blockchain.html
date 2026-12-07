@@ -358,6 +358,10 @@ Undo data lives in memory and is rebuilt when the stored chain is validated on s
 A node keeps its chain in <code>DATA_DIR/blocks.bin</code> (default <code>node/data</code>): per block, its length
 (4 bytes) and its binary encoding. Every accepted block is appended. When the node switches to a heavier chain, the whole chain is written to a
 temporary file and renamed over the old one, so a crash leaves either the old chain or the new one, never a mix.
+The disk comes first: a block, or a new chain, is written before the node takes it in memory. If the write fails, as on a
+full disk, the block is refused and nothing changes, and a failed append is cut back so no torn record is left in the
+middle of the file. Before, the block went into memory first, and a failed write left a chain that held the block next
+to a UTXO set that didn't.
 </p>
 <p>On start, the stored chain gets no special trust: it's validated exactly like a chain from a peer.</p>
 <div class="callout bug"><span class="callout-title">Inherited bug: validation got slower with every block, squared</span>

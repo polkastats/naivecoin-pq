@@ -335,11 +335,11 @@ const initP2PServer = (p2pPort: number) => {
         if (inbound.size >= MAX_INBOUND) {
             const evicted = evictionCandidate();
             if (evicted === undefined) {
-                log.warn('Refused connection: inbound limit reached', {peer: ip, max: MAX_INBOUND});
+                log[connectionLevel('warn')]('Refused connection: inbound limit reached', {peer: ip, max: MAX_INBOUND});
                 ws.close();
                 return;
             }
-            log.info('Inbound slots full: dropped a peer to make room', {dropped: peerName(evicted), for: ip});
+            log[connectionLevel('info')]('Inbound slots full: dropped a peer to make room', {dropped: peerName(evicted), for: ip});
             inbound.delete(evicted);
             evicted.terminate();
         }
@@ -415,7 +415,7 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
     const problem = helloProblem(hello);
     if (problem !== null) {
         // Another version or another network is worth an operator's attention; the rest is noise.
-        const level = problem.startsWith('protocol version') || problem.startsWith('different genesis') ? 'warn' : 'debug';
+        const level = problem.startsWith('protocol version') || problem.startsWith('different genesis') ? connectionLevel('warn') : 'debug';
         log[level]('Handshake failed, disconnecting', {peer: peerName(ws), reason: problem});
         if (problem === 'connected to ourselves' && peerUrls.has(ws)) {
             selfUrls.add(peerUrls.get(ws));      // never dial that address again
@@ -446,7 +446,7 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
     if (outbound.get(peerUrls.get(ws)) === ws) {
         tried.add(peerUrls.get(ws)); // we dialed it and it answered: an address that works
     }
-    log.info('Peer connected', {peer: peerName(ws), node: hello.nodeId.slice(0, 8), inbound: inbound.has(ws),
+    log[connectionLevel('info')]('Peer connected', {peer: peerName(ws), node: hello.nodeId.slice(0, 8), inbound: inbound.has(ws),
         peers: ready.size});
     if (hello.time !== undefined) {
         checkClock(ws, hello.time - getCurrentTimestamp());
@@ -454,6 +454,23 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
     write(ws, queryChainLengthMsg());
     write(ws, queryTransactionPoolMsg());
     write(ws, {'type': MessageType.QUERY_PEERS, 'data': null});
+};
+
+// Lines any peer can trigger at will, by connecting and disconnecting: connections, refusals, failed handshakes. Up to 30
+// at their level, then one every 2 seconds; past that they drop to debug, so a peer cycling connections can't fill the
+// disk with logs. Saying so once when it starts.
+const connectionLogs = tokenBucket(30, 0.5);
+let connectionLogsQuiet = false;
+const connectionLevel = (level: 'warn' | 'info'): 'warn' | 'info' | 'debug' => {
+    if (connectionLogs()) {
+        connectionLogsQuiet = false;
+        return level;
+    }
+    if (!connectionLogsQuiet) {
+        connectionLogsQuiet = true;
+        log.info('Connection lines are coming faster than one every 2 s: logging them at debug until they slow down');
+    }
+    return 'debug';
 };
 
 // Clock skew. A block more than MAX_FUTURE_SECONDS ahead of a node's clock is refused, so a clock off by about a minute
@@ -719,7 +736,7 @@ const initErrorHandler = (ws: WebSocket) => {
     const closeConnection = (myWs: WebSocket) => {
         if (ready.has(myWs)) {
             ready.delete(myWs);
-            log.info('Peer disconnected', {peer: peerName(myWs), peers: ready.size});
+            log[connectionLevel('info')]('Peer disconnected', {peer: peerName(myWs), peers: ready.size});
         } else if (sockets.includes(myWs)) {
             log.debug('Connection closed before the handshake', {peer: peerName(myWs)});
         }

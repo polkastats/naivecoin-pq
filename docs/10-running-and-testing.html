@@ -141,6 +141,14 @@ follow it with <code>docker compose logs -f node1</code>. Colours appear only on
 <code>NO_COLOR</code> set; warnings and errors go to stderr. Validation code never logs whole blocks or transactions,
 only ids and sizes, so even <code>debug</code> stays readable during a sync.
 </p>
+<p id="logs-and-disk">
+Logs need room, and Docker keeps a container's logs forever unless told otherwise. <code>docker-compose.yml</code> caps
+them at three files of 10&nbsp;MB per node, and the <code>docker run</code> commands below pass the same
+<code>--log-opt</code> flags. The node itself keeps lines that any peer can trigger at will on a budget: connections,
+disconnections, refused connections and failed handshakes are logged at their level up to 30 at once, then one every
+2 seconds, and the rest at <code>debug</code>. One line says when that starts, so a peer cycling connections can't fill
+the disk with logs.
+</p>
 <div class="callout lesson"><span class="callout-title">Lesson: log for the reader, not the programmer</span>
 The old log said <code>Received message type 2 (151 bytes)</code> for every message, which only someone reading
 <code>p2p.ts</code> could decode, and it said it at the only level there was. An operator wants to know that a new
@@ -322,11 +330,11 @@ volume. P2P listens on 6001 and the public API on <code>PUBLIC_HTTP_PORT</code>,
 <pre><code data-lang="bash">docker build -t naivecoin-pq .
 
 # A bootstrap node: mines, runs a faucet, serves the wallet and the explorer.
-docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 \
+docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 --log-opt max-size=10m --log-opt max-file=3 \
   -e P2P_URL=ws://&lt;your-host&gt;:6001 -e PUBLIC_HTTP_PORT=8080 -e MINE=1 -e FAUCET_AMOUNT=10 -e MIN_RELAY_FEE=1 naivecoin-pq
 
 # Anyone else: dial the bootstrap node and say where you can be reached.
-docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 \
+docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 --log-opt max-size=10m --log-opt max-file=3 \
   -e PEERS=ws://&lt;bootstrap-host&gt;:6001 -e P2P_URL=ws://&lt;your-host&gt;:6001 -e PUBLIC_HTTP_PORT=8080 -e MIN_RELAY_FEE=1 naivecoin-pq
 
 # The admin API, from inside the container (the image has no curl):
@@ -388,6 +396,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change to a fresh cold address</td></tr>
 <tr><td><code>test/encoding.test.ts</code></td><td>Binary encoding: exact round trips (ids and block hashes recomputed), sizes from the layout, every malformed field refused with its name, truncated data, trailing bytes, unknown witness types, unsafe amounts, random corruption never yields a second encoding; 88-byte headers whose hash is the block hash; the chain work in announcements, one encoding per value</td></tr>
 <tr><td><code>test/log.test.ts</code></td><td>The logger: level specs (global and per module, unknown values refused), filtering, the line format, field quoting and truncation</td></tr>
+<tr><td><code>test/disk.test.ts</code></td><td>With the chain file unwritable (as on a full disk), a block is refused and the chain and UTXO set stay exactly as they were; with room again, it is taken and written</td></tr>
 <tr><td><code>test/faucet.test.ts</code></td><td>A whole IPv6 <code>/64</code> is one client, an IPv4 client the same with or without <code>::ffff:</code>; the budget bounds all clients together, and refills with the next interval</td></tr>
 <tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed; replacement by fee (a forged replacement replaces nothing, the next one must pay more, refused unverified); expiry after an hour</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read, address groups (IPv6 by <code>/64</code>), private hosts</td></tr>

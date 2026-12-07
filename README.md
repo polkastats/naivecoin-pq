@@ -97,12 +97,12 @@ listens on 6001 and the public API on `PUBLIC_HTTP_PORT`; the admin API stays on
 docker build -t naivecoin-pq .
 
 # Join: dial a bootstrap node, tell others where to find you, serve the wallet and explorer on :8080.
-docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 \
+docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 --log-opt max-size=10m --log-opt max-file=3 \
   -e PEERS=ws://<bootstrap-host>:6001 -e P2P_URL=ws://<your-host>:6001 -e PUBLIC_HTTP_PORT=8080 \
   -e MIN_RELAY_FEE=1 naivecoin-pq
 
 # Run a bootstrap node: the same, without PEERS, plus MINE=1 and a faucet.
-docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 \
+docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 --log-opt max-size=10m --log-opt max-file=3 \
   -e P2P_URL=ws://<your-host>:6001 -e PUBLIC_HTTP_PORT=8080 -e MINE=1 -e FAUCET_AMOUNT=10 -e MIN_RELAY_FEE=1 naivecoin-pq
 
 # The admin API, from inside the container (the image has no curl):
