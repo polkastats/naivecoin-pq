@@ -4,27 +4,29 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Block, calculateHash, getDifficulty } from '../../src/blockchain.js';
+import { Block, calculateHash, getChainWork, getDifficulty } from '../../src/blockchain.js';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction } from '../../src/transaction.js';
 import { hexToBinary } from '../../src/util.js';
 import {
-    get, makeNode, post, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, startNode, stopNode, waitFor,
+    announce, get, makeNode, post, rawPeer, RESPONSE_BLOCKS, sendBlocks, sleep, startNode, stopNode, waitFor,
 } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-fork-'));
 const A = makeNode('A', 3601, 6601, dir);
+const B = makeNode('B', 3602, 6602, dir);
 const miner = addressFromSeed(newSeed());
 
 after(async () => {
     await stopNode(A);
+    await stopNode(B);
     rmSync(dir, { recursive: true, force: true });
 });
 
 // Mine the next block on `chain` the way a node would: coinbase only, at the difficulty the chain requires.
-const mineOn = (chain: Block[]): Block => {
+const mineOn = (chain: Block[], ts = Math.round(Date.now() / 1000)): Block => {
     const prev = chain[chain.length - 1], index = prev.index + 1, difficulty = getDifficulty(chain);
-    const ts = Math.round(Date.now() / 1000), data = [getCoinbaseTransaction(miner, index)];
+    const data = [getCoinbaseTransaction(miner, index)];
     for (let nonce = 0; ; nonce++) {
         const hash = calculateHash(index, prev.hash, ts, data, difficulty, nonce);
         if (hexToBinary(hash).startsWith('0'.repeat(difficulty))) {
@@ -60,7 +62,7 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
         const from = q.locator ? (hit ? hit.index + 1 : alt.length) : q.from;
         sendBlocks(ws, RESPONSE_BLOCKS, alt.slice(from));
     });
-    sendBlocks(ws, RESPONSE_BLOCKCHAIN, [alt[alt.length - 1]]); // announce the tip
+    announce(ws, alt[alt.length - 1], getChainWork(alt)); // announce the tip, and the chain's true work
 
     await waitFor('A switched to the heavier fork', async () => (await get(A, '/blocks')).length === alt.length);
     assert.deepEqual((await get(A, '/blocks')).map((b: Block) => b.hash), alt.map((b) => b.hash));
@@ -92,3 +94,55 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     await startNode(A);
     assert.deepEqual((await get(A, '/unspentTransactionOutputs')).map(key).sort(), before);
 });
+
+test('the chain with the most work wins, not the one with the most blocks', async () => {
+    await startNode(B);
+    const genesis: Block = (await get(B, '/blocks'))[0];
+    const t0 = Math.round(Date.now() / 1000) - 300;
+    // Longer: 14 blocks 20 s apart, slow enough that the retarget at block 10 keeps difficulty 0. Work 14.
+    const longer: Block[] = [genesis];
+    while (longer.length < 15) { longer.push(mineOn(longer, t0 + 20 * longer.length)); }
+    // Heavier: 12 blocks, the first 10 in the same second, so the retarget doubles difficulty twice. Work 10 + 4 + 4.
+    const heavier: Block[] = [genesis];
+    while (heavier.length < 13) { heavier.push(mineOn(heavier, t0)); }
+    assert.deepEqual(heavier.slice(11).map((b) => b.difficulty), [2, 2]);
+    assert.ok(getChainWork(heavier) > getChainWork(longer) && heavier.length < longer.length);
+
+    // A raw peer serving whichever chain `serving` is, like a node would.
+    let serving = longer;
+    const ws = await rawPeer(B);
+    const queries: any[] = [];
+    ws.on('message', (raw, isBinary) => {
+        const m = isBinary ? {} : JSON.parse(raw.toString());
+        if (m.type !== 5) { return; }
+        const q = JSON.parse(m.data);
+        queries.push(q);
+        const hit = q.locator?.find((e: any) => serving[e.index]?.hash === e.hash);
+        sendBlocks(ws, RESPONSE_BLOCKS, serving.slice(q.locator ? (hit ? hit.index + 1 : serving.length) : q.from));
+    });
+    const tipOfB = async () => (await get(B, '/blocks')).at(-1).hash;
+
+    announce(ws, longer.at(-1), getChainWork(longer));
+    await waitFor('B on the longer chain', async () => (await tipOfB()) === longer.at(-1)!.hash);
+
+    // Fewer blocks, more work: B asks for it (upstream compared block numbers and never would) and switches.
+    serving = heavier;
+    announce(ws, heavier.at(-1), getChainWork(heavier));
+    await waitFor('B on the heavier chain', async () => (await tipOfB()) === heavier.at(-1)!.hash);
+    assert.equal((await get(B, '/blocks')).length, 13);
+    await waitFor('switch logged', async () => /Switched to a heavier chain +fork=0 abandoned=14 validated=12 /.test(B.log));
+
+    // More blocks, less work: not even asked for.
+    serving = longer;
+    const asked = queries.length;
+    announce(ws, longer.at(-1), getChainWork(longer));
+    await sleep(500);
+    assert.equal(queries.length, asked);
+
+    // Claiming more work than it has: B downloads, finds the chain lighter, and the peer pays for the lie.
+    announce(ws, longer.at(-1), getChainWork(heavier) + 1n);
+    await waitFor('liar penalized', async () => /Peer misbehaved .*reason="served less work than it claimed" points=50/.test(B.log));
+    assert.equal(await tipOfB(), heavier.at(-1)!.hash);
+    ws.close();
+});
+

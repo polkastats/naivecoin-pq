@@ -358,11 +358,20 @@ const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean =
     return true;
 };
 
-const getAccumulatedDifficulty = (aBlockchain: Block[]): number => {
-    return aBlockchain
-        .map((block) => block.difficulty)
-        .map((difficulty) => Math.pow(2, difficulty))
-        .reduce((a, b) => a + b);
+// A chain's total work: how many hashes it is expected to have taken, the sum of 2^difficulty over its blocks. The
+// chain with the most work wins, not the one with the most blocks. BigInt, so comparisons are exact at any difficulty.
+const blockWork = (block: Block): bigint => 1n << BigInt(block.difficulty);
+const getChainWork = (chain: Block[]): bigint => chain.reduce((work, block) => work + blockWork(block), 0n);
+
+// Our chain's work, updated as blocks are added and recomputed after a switch to another chain.
+let ourWork: {hash: string, work: bigint} = {hash: '', work: 0n};
+const getOurChainWork = (): bigint => {
+    const tip = getLatestBlock();
+    if (ourWork.hash !== tip.hash) {
+        const work = tip.previousHash === ourWork.hash ? ourWork.work + blockWork(tip) : getChainWork(blockchain);
+        ourWork = {hash: tip.hash, work};
+    }
+    return ourWork.work;
 };
 
 // At most a minute ahead of our clock. (How far back a timestamp may go is the median-time-past rule below.)
@@ -499,10 +508,11 @@ const addBlockToChain = (newBlock: Block): boolean => {
 
 // Switch to a heavier chain. Rewind our UTXO set to the last block both chains share (with the undo data), then
 // validate only the blocks after it. Our own blocks are kept for the shared part, never the peer's copies.
-const replaceChain = (newBlocks: Block[]) => {
-    if (!Array.isArray(newBlocks) || getAccumulatedDifficulty(newBlocks) <= getAccumulatedDifficulty(getBlockchain())) {
+// Says what happened: switched, ignored as not heavier than ours, or rejected as invalid.
+const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' => {
+    if (!Array.isArray(newBlocks) || getChainWork(newBlocks) <= getOurChainWork()) {
         log.debug('Ignored chain: not heavier than ours');
-        return;
+        return 'lighter';
     }
     let fork = -1;
     while (fork + 1 < Math.min(newBlocks.length, blockchain.length) && newBlocks[fork + 1]?.hash === blockchain[fork + 1].hash) {
@@ -510,7 +520,7 @@ const replaceChain = (newBlocks: Block[]) => {
     }
     if (fork < 0) {
         log.debug('Ignored chain: another genesis block');
-        return;
+        return 'invalid';
     }
     let utxos = getUnspentTxOuts();
     for (let i = blockchain.length - 1; i > fork; i--) {
@@ -520,7 +530,7 @@ const replaceChain = (newBlocks: Block[]) => {
     const result = validateBlocksFrom(candidate, fork + 1, utxos);
     if (result === null) {
         log.debug('Rejected chain: invalid after the fork point', {fork});
-        return;
+        return 'invalid';
     }
     log.info('Switched to a heavier chain', {fork, abandoned: blockchain.length - fork - 1, validated: candidate.length - fork - 1,
         number: candidate.length - 1, hash: short(candidate[candidate.length - 1].hash)});
@@ -532,6 +542,7 @@ const replaceChain = (newBlocks: Block[]) => {
     updateTransactionPool(unspentTxOuts);
     returnToPool(abandoned);
     broadcastLatest();
+    return 'switched';
 };
 
 // On start: resume from the stored chain. It is validated like a chain from a peer, so a damaged or tampered file
@@ -584,5 +595,5 @@ export {
     handleReceivedTransaction, getMyUnspentTransactionOutputs, addressUsed, receiveAddress,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,
     undoBlock, isValidNewBlock, isKnownInvalidBlock, hasRequiredDifficulty, followsChainRules, medianTimePast, replaceChain, addBlockToChain,
-    calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
+    calculateHash, getChainWork, getDifficulty, getOurChainWork, isValidChain, MAX_BLOCK_BYTES
 };

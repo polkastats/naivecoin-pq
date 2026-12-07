@@ -13,10 +13,12 @@
 //   witness     = 0: nothing (coinbase) | 1: ecPub 33, pqPub 1952, ecSig 64, pqSig 3309 | 2: slhPub 32, slhSig 7856
 //   output      = address 33 | amount u64
 //   block       = index u32 | previousHash 32 | timestamp u64 | difficulty u32 | nonce u64 | u32 nTx | nTx x transaction
+//   announcement = work | u32 nBlocks | nBlocks x block    (protocol v4: a peer's latest block and its chain's work)
+//   work        = u8 n | n bytes, big-endian, no leading zero byte (0 is n = 0)
 //
 // Runs in the browser too (the wallet measures its transactions with it): noble and crypto.ts only.
 import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { COLD_SIZES, ColdWitness, getTransactionId, HybridWitness, SIZES } from './crypto.js';
 
 export type Witness = HybridWitness | ColdWitness | null;
@@ -126,6 +128,17 @@ const putBlock = (out: Out, value: unknown, what: string): void => {
   putList(out, block.data, putTransaction, `${what}.data`);
 };
 
+// A chain's total work: a non-negative integer of up to 64 bytes, in as few bytes as it takes.
+const MAX_WORK_BYTES = 64;
+const putWork = (out: Out, work: unknown, what: string): void => {
+  if (typeof work !== 'bigint' || work < 0n) fail(`${what}: expected a non-negative bigint`);
+  const hex = work === 0n ? '' : (work as bigint).toString(16);
+  const bytes = hexToBytes(hex.length % 2 ? '0' + hex : hex);
+  if (bytes.length > MAX_WORK_BYTES) fail(`${what}: over ${MAX_WORK_BYTES} bytes`);
+  putInt(out, bytes.length, 1, `${what} length`);
+  out.push(bytes);
+};
+
 // One allocation for the whole result (a block is thousands of small pieces).
 const join = (out: Out): Uint8Array => {
   const bytes = new Uint8Array(out.reduce((n, part) => n + part.length, 0));
@@ -198,6 +211,14 @@ const getBlock = (r: Reader): EncodedBlock => {
   return { index, hash, previousHash, timestamp, data, difficulty, nonce };
 };
 
+const getWork = (r: Reader): bigint => {
+  const n = getInt(r, 1, 'work length');
+  if (n > MAX_WORK_BYTES) fail(`work: over ${MAX_WORK_BYTES} bytes`);
+  const bytes = take(r, n);
+  if (n > 0 && bytes[0] === 0) fail('work: leading zero byte');
+  return n === 0 ? 0n : BigInt('0x' + bytesToHex(bytes));
+};
+
 const decoder = <T>(get: (r: Reader) => T) => (bytes: Uint8Array): T => {
   const r: Reader = { bytes, at: 0 };
   const value = get(r);
@@ -238,6 +259,15 @@ export const decodeTransaction = decoder(getTransaction);
 export const decodeTransactions = decoder((r) => getList(r, getTransaction));
 export const decodeBlock = decoder(getBlock);
 export const decodeBlocks = decoder((r) => getList(r, getBlock));
+
+export interface Announcement { work: bigint; blocks: EncodedBlock[] }
+export const encodeAnnouncement = (work: bigint, blocks: unknown[]): Uint8Array => {
+  const out: Out = [];
+  putWork(out, work, 'work');
+  putList(out, blocks, putBlock, 'blocks');
+  return join(out);
+};
+export const decodeAnnouncement = decoder((r): Announcement => ({ work: getWork(r), blocks: getList(r, getBlock) }));
 
 // What the transactions of a block commit to: the hash of their encoding (count included).
 export const transactionsHash = (txs: unknown): string => bytesToHex(sha256(encodeTransactions(txs)));

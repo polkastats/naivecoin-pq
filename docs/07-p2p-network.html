@@ -66,7 +66,7 @@ byte for the type, then the list in the binary encoding of <a href="08-costs.htm
 <tr><td>8</td><td><code>QUERY_PEERS</code></td><td>—</td><td>"Which nodes do you know?", sent right after the handshake</td></tr>
 <tr><td>9</td><td><code>RESPONSE_PEERS</code></td><td><code>["ws://…", …]</code></td><td>Up to 32 dialable addresses</td></tr>
 <tr><td>0</td><td><code>QUERY_LATEST</code></td><td>—</td><td>"What's your tip?", sent right after the handshake</td></tr>
-<tr><td>2</td><td><code>RESPONSE_BLOCKCHAIN</code></td><td>binary: <code>[latestBlock]</code></td><td>Announce a tip: exactly one block</td></tr>
+<tr><td>2</td><td><code>RESPONSE_BLOCKCHAIN</code></td><td>binary: total work, then <code>[latestBlock]</code></td><td>Announce a tip: the chain's work and exactly one block</td></tr>
 <tr><td>3</td><td><code>QUERY_TRANSACTION_POOL</code></td><td>—</td><td>Ask for the peer's pool</td></tr>
 <tr><td>4</td><td><code>RESPONSE_TRANSACTION_POOL</code></td><td>binary: <code>Transaction[]</code></td><td>Pool gossip, up to 4&nbsp;MiB</td></tr>
 <tr><td>5</td><td><code>QUERY_BLOCKS</code></td><td><code>{"from": n}</code> or <code>{"locator": […]}</code></td><td>Ask for blocks starting at index <em>n</em>, or right after the last block we have in common</td></tr>
@@ -92,7 +92,8 @@ people who start their own chains. A peer with another genesis would look like a
 and a peer on an older protocol would misread our messages without either side noticing.
 </p>
 <p>So both sides now send <code>HELLO</code> first, and nothing else is processed until the other's arrives and checks out:</p>
-<pre><code>const PROTOCOL_VERSION = 3; // 2: blocks and transactions in their binary encoding; 3: proportional difficulty retarget
+<pre><code>// 2: binary encoding; 3: proportional difficulty retarget; 4: announcements carry the chain's total work
+const PROTOCOL_VERSION = 4;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 
 // Why this HELLO is unacceptable, or null if it's fine.
@@ -270,30 +271,47 @@ non-loopback IP. It checks that a flooding peer, a peer serving forged blocks an
 block are banned and then let back in once the ban expires, that a fifth connection from one IP is refused, and that loopback junk only costs a disconnect.
 </p>
 
-<h2>Announcing blocks</h2>
+<h2 id="announcing-blocks">Announcing blocks</h2>
 <p>
-A node that mines or accepts a block broadcasts it as a one-block <code>RESPONSE_BLOCKCHAIN</code>. A receiving node
-compares it with its own tip:
+A node that mines or accepts a block broadcasts it as a one-block <code>RESPONSE_BLOCKCHAIN</code>, together with the
+total work of its chain (<a href="01-blockchain.html#choosing-between-chains">Chapter 1</a>): a byte for its length,
+then the number in big-endian bytes. A receiving node compares that work with its own:
 </p>
-<pre><code>const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
-    if (receivedBlocks.length !== 1) {
-        return;                                   // announcements carry exactly one block
+<pre><code>const handleBlockchainResponse = (ws: WebSocket, announcement: Announcement) =&gt; {
+    const receivedBlocks = announcement.blocks;
+    if (receivedBlocks.length !== 1 || !isValidBlockStructure(receivedBlocks[0])) {
+        return;                                   // announcements carry exactly one block (malformed: 10 points)
+    }
+    if (announcement.work &lt;= getOurChainWork()) {
+        return;                                   // no more work than ours: nothing to gain
     }
     const latestBlockReceived: Block = receivedBlocks[0];
-    if (!isValidBlockStructure(latestBlockReceived)) {
+    if (getLatestBlock().hash !== latestBlockReceived.previousHash) {
+        requestChain(ws, announcement.work);      // a longer chain, or a fork: sync from this peer
         return;
     }
-    const latestBlockHeld: Block = getLatestBlock();
-    if (latestBlockReceived.index &gt; latestBlockHeld.index) {
-        if (latestBlockHeld.hash === latestBlockReceived.previousHash) {
-            if (addBlockToChain(latestBlockReceived)) {   // the common case: one block ahead
-                broadcast(responseLatestMsg());
-            }
-        } else {
-            requestChain(ws, latestBlockReceived.index);  // we're behind or on a fork: sync from this peer
-        }
+    if (addBlockToChain(latestBlockReceived)) {   // the common case: one block on top of ours
+        broadcast(responseLatestMsg());
     }
 };</code></pre>
+<div class="callout bug"><span class="callout-title">Upstream bug: the longest chain was asked for, the heaviest one won</span>
+<p>
+Upstream announced only the block and synced when its number was higher than ours. But <code>replaceChain</code> keeps
+the chain with the most <em>work</em>, and the two can disagree. A chain with fewer blocks at a higher difficulty is
+heavier, and nobody would ever ask for it. Two halves of a network that had mined apart could meet and stay split: the
+node on the heavier side ignored the other's longer announcements after downloading them, and the node on the lighter
+side never asked for the heavier chain. Each new block on the longer side triggered another download. Now an
+announcement says how much work is behind it, and a node asks only when that is more than its own, whatever the block
+number.
+</p>
+</div>
+<p>
+A claim is only a claim, so the download checks it. The sync continues until the downloaded chain has the work the peer
+announced, or until the peer has no more blocks. Then <code>replaceChain</code> decides, and the peer pays 50 points if
+its chain was invalid, or if it fell short of the work it claimed while that claim beat ours. An honest peer never
+announces work it doesn't have. If our own chain grew during the download, so that the peer's chain is now the lighter
+one, nobody is penalized.
+</p>
 
 <h2>Why the old sync broke</h2>
 <p>
@@ -387,18 +405,19 @@ const responseBlocksMsg = (from: number): Uint8Array =&gt; binaryMessage(Message
     encodeBlocks(takeWithinBudget(getBlockchain().slice(from), MAX_BATCH_BYTES, (block) =&gt; encodeBlock(block).length)));</code></pre>
 <p>The requester tracks one download per peer:</p>
 <pre><code>interface ChainSync {
-    target: number;         // the peer's announced latest index
+    claimed: bigint;        // the total work the peer announced: we download until we have it
+    work: bigint;           // the total work of `blocks`
     blocks: Block[] | null; // our chain up to the fork point, then the peer's blocks, each checked against
 }                           // the previous one; null until the first batch tells us the fork point
 const syncs = new Map&lt;WebSocket, ChainSync&gt;();
 
-const requestChain = (ws: WebSocket, peerLatestIndex: number) =&gt; {
+const requestChain = (ws: WebSocket, claimedWork: bigint) =&gt; {
     let sync = syncs.get(ws);
     if (sync === undefined) {
-        sync = {target: peerLatestIndex, blocks: null};
+        sync = {claimed: claimedWork, work: 0n, blocks: null};
         syncs.set(ws, sync);
-    } else {
-        sync.target = Math.max(sync.target, peerLatestIndex);
+    } else if (claimedWork &gt; sync.claimed) {
+        sync.claimed = claimedWork;
     }
     // first a locator, then {from}; resuming re-asks for the same batch
     write(ws, sync.blocks === null ? queryLocatorMsg() : queryBlocksMsg(sync.blocks.length));
@@ -410,7 +429,7 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
         return;                                   // unsolicited: ignore
     }
     if (receivedBlocks.length === 0) {
-        syncs.delete(ws);                         // peer has nothing for us: abort
+        finishSync(ws, sync);                     // the peer has no more blocks: decide with what we have
         return;
     }
     if (sync.blocks === null) {                   // answer to the locator: starts right after the fork point
@@ -420,6 +439,7 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
             return;
         }
         sync.blocks = chain.slice(0, first.index); // our own, already validated, prefix
+        sync.work = getChainWork(sync.blocks);
     }
     if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
         return;                                   // stale or out of order: ignore
@@ -431,12 +451,12 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
         }
         sync.blocks.push(block);
     }
-    if (sync.blocks.length - 1 &lt; sync.target) {
+    sync.work += getChainWork(receivedBlocks);
+    if (sync.work &lt; sync.claimed) {
         write(ws, queryBlocksMsg(sync.blocks.length));
     } else {
-        syncs.delete(ws);
-        replaceChain(sync.blocks);                // heaviest-chain rule + full validation of the new blocks
-    }
+        finishSync(ws, sync);                     // replaceChain: heaviest-chain rule + full validation,
+    }                                             // and 50 points for an invalid chain or an inflated claim
 };</code></pre>
 
 <h3>Starting at the fork point</h3>
