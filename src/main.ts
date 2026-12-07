@@ -12,7 +12,7 @@ import {logConfigProblem, logger, short} from './log.js';
 import {broadcastTransactions, connectToPeers, getSockets, handshakenPeers, initP2PServer, isSyncing} from './p2p.js';
 import {isValidAddress, MAX_TX_BYTES, Transaction, UnspentTxOut} from './transaction.js';
 import {getTransactionPool, minRelayFee} from './transactionPool.js';
-import {isLoopback, normalizeIp, tokenBucket} from './util.js';
+import {ipGroup, isLoopback, normalizeIp, tokenBucket} from './util.js';
 import {initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
@@ -314,18 +314,18 @@ const startHttpServer = (name: string, port: number, host: string, bodyLimit: nu
         // Loopback clients are exempt.
         const buckets = new Map<string, () => boolean>();
         app.use((req, res, next) => {
-            const ip = normalizeIp(req.ip ?? '');
+            const ip = normalizeIp(req.ip ?? ''), group = ipGroup(ip); // a whole IPv6 /64 is one client
             if (isLoopback(ip) || isStaticPath(req.path)) {
                 next();
                 return;
             }
-            if (!buckets.has(ip)) {
+            if (!buckets.has(group)) {
                 if (buckets.size >= 10000) {
                     buckets.clear(); // crude, but memory stays bounded
                 }
-                buckets.set(ip, tokenBucket(rateLimit.capacity, rateLimit.perSecond));
+                buckets.set(group, tokenBucket(rateLimit.capacity, rateLimit.perSecond));
             }
-            if (buckets.get(ip)()) {
+            if (buckets.get(group)()) {
                 next();
             } else {
                 res.status(429).send('too many requests: slow down');
