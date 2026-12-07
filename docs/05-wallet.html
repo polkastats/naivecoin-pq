@@ -467,7 +467,7 @@ A wallet page holds keys, so it gets the strictest headers a page can have (<cod
 <li><strong>Content-Security-Policy</strong>: scripts only from the node, and no inline script but the import map, which
 is allowed by its hash; styles only from <code>wallet.css</code>; requests only to the node; never inside a frame, so no
 other site can lay invisible buttons over it (clickjacking). If a script ever got in, it could neither run nor send the
-wallet anywhere. The hash is computed from the page when the node starts, so editing the import map can't break it.</li>
+wallet anywhere. The hash is computed from the page when the node starts, so editing the import map can't break it. It is computed the way the browser computes it, with every line ending as a plain LF: a browser's HTML parser converts CRLF before hashing, and the first version hashed the file's own CRLF (a Windows checkout), which blocked the import map and left the page blank.</li>
 <li><strong>Referrer-Policy</strong> <code>no-referrer</code>, <code>X-Content-Type-Options: nosniff</code>,
 <code>Cross-Origin-Opener-Policy: same-origin</code> (a page that opened the wallet can't reach into it), and
 <code>Cache-Control: no-store</code>.</li>

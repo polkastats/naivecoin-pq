@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { newSeed } from '../src/crypto.js';
 import { Block, calculateHash, getLatestBlock, isValidNewBlock, MAX_BLOCK_BYTES } from '../src/blockchain.js';
 import { encodeBlock } from '../src/encoding.js';
@@ -8,7 +9,7 @@ import {
     Transaction, TxIn, TxOut, UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
-import { ipGroup, isPrivateHost, sendWithin, takeWithinBudget } from '../src/util.js';
+import { inlineScriptHash, ipGroup, isPrivateHost, sendWithin, takeWithinBudget } from '../src/util.js';
 import { createTransaction } from '../src/wallet.js';
 
 const seedA = newSeed(), addrA = getAddressFromSeed(seedA), addrB = getAddressFromSeed(newSeed());
@@ -110,5 +111,12 @@ test('isPrivateHost: private, loopback and local hosts are; public addresses and
     for (const host of ['203.0.113.9', '172.32.0.1', '8.8.8.8', 'seed.example.com', '2001:db8::1', '[2001:db8::1]']) {
         assert.equal(isPrivateHost(host), false, host);
     }
+});
+
+test('an inline script\'s CSP hash is of its text as a browser sees it: line endings as LF', () => {
+    const lf = '{\n  "imports": {}\n}\n';
+    assert.equal(inlineScriptHash(lf), `'sha256-${createHash('sha256').update(lf).digest('base64')}'`);
+    assert.equal(inlineScriptHash(lf.replace(/\n/g, '\r\n')), inlineScriptHash(lf), 'a Windows checkout (CRLF)');
+    assert.equal(inlineScriptHash(lf.replace(/\n/g, '\r')), inlineScriptHash(lf), 'lone CR');
 });
 
