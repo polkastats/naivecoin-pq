@@ -358,7 +358,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change to a fresh cold address</td></tr>
 <tr><td><code>test/encoding.test.ts</code></td><td>Binary encoding: exact round trips (ids and block hashes recomputed), sizes from the layout, every malformed field refused with its name, truncated data, trailing bytes, unknown witness types, unsafe amounts, random corruption never yields a second encoding; 88-byte headers whose hash is the block hash; the chain work in announcements, one encoding per value</td></tr>
 <tr><td><code>test/log.test.ts</code></td><td>The logger: level specs (global and per module, unknown values refused), filtering, the line format, field quoting and truncation</td></tr>
-<tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed</td></tr>
+<tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed; replacement by fee (a forged replacement replaces nothing, the next one must pay more, refused unverified); expiry after an hour</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read, address groups (IPv6 by <code>/64</code>)</td></tr>
 </tbody>
 </table>
