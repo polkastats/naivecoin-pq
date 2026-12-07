@@ -378,6 +378,21 @@ coins" button that asks it to pay the fresh hot address.
 The page keeps the seed unencrypted in the browser's local storage. Any script running on that origin could read it.
 Real browser wallets encrypt the seed under a password, or keep keys in an extension or a hardware device.
 </div>
+<p id="where-the-page-comes-from">
+The page is only as trustworthy as the way it reached you. Over plain HTTP from another machine, anyone on the network
+in between (the café's Wi-Fi, a compromised router) can change the page on its way, and a changed page reads the seed
+like the real one does. So the page checks <code>window.isSecureContext</code>, which is true only for HTTPS and for
+localhost, and shows a warning otherwise: use it on your own machine, or behind HTTPS
+(<a href="10-running-and-testing.html#behind-a-reverse-proxy">Chapter 10</a>). Two smaller things change on plain HTTP
+too:
+</p>
+<ul>
+<li>Browsers offer the clipboard API only to secure pages, so the Copy buttons fall back to selecting the address for
+a Ctrl+C.</li>
+<li>Local storage belongs to one origin: scheme, host name and port. The same node opened as
+<code>http://192.168.1.5:8080</code> instead of <code>http://mynode:8080</code> shows another, empty wallet. The seed
+section names the origin; import the seed to use it under another one.</li>
+</ul>
 <p>
 <code>test/browser/wallet.test.ts</code> drives the real page in headless Chrome or Edge over the DevTools protocol. It
 creates a wallet, receives coins from the node, pays with hot coins, moves coins to a cold address and pays from

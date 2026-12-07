@@ -116,6 +116,12 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     assert.equal(hot, addressFromSeed(seed));
     assert.equal(cold, coldAddressFromSeed(seed));
     const hotAt = (i: number) => addressFromSeed(childSeed(seed, i));
+    assert.equal(await page(`document.getElementById('insecure').hidden`), true, 'http://127.0.0.1 is a secure context');
+    assert.equal(await text('origin'), `http://127.0.0.1:${A.http}`);
+    // Copy: to the clipboard, or (where the page may not use it) selected for Ctrl+C.
+    await page(`document.querySelector('[data-copy="hot-address"]').click()`);
+    await waitFor('copied', async () => (await text('status')) !== '');
+    assert.ok((await text('status')) === 'Copied.' || (await page('getSelection().toString()')) === hot, await text('status'));
 
     // 2. Receive 30 from the node.
     assert.equal((await post(A, '/mineBlock')).status, 200);

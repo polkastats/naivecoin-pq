@@ -441,7 +441,7 @@ ones.
 DevTools protocol: create a wallet, receive, pay from hot (with a fee), pay from cold, reject bad input, get faucet
 coins. Then it opens the explorer, follows a block and finds an address by search, with no page errors. Without a
 browser it skips; CI sets <code>REQUIRE_BROWSER=1</code> and uses the Chrome that GitHub's runners come with.
-</p>
+ It also checks that the page knows <code>http://127.0.0.1</code> is a secure context (no plain-HTTP warning), names the origin it keeps the seed for, and that Copy either copies or selects the address.</p>
 
 <h2>Scripts</h2>
 <pre><code data-lang="bash">npx tsx scripts/measure.ts   # sizes and timings for docs/results.md and Chapter 8

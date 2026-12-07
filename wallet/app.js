@@ -181,9 +181,27 @@ $('forget').addEventListener('click', () => {
 $('reveal').addEventListener('click', () => { $('seed-value').hidden = !$('seed-value').hidden; });
 $('refresh').addEventListener('click', () => refresh().catch((e) => setStatus(e.message, 'bad')));
 
+// Copy to the clipboard. Browsers offer navigator.clipboard only on HTTPS or localhost; elsewhere, select the text so
+// a Ctrl+C copies it.
+const copy = async (id) => {
+  try {
+    await navigator.clipboard.writeText($(id).textContent);
+    setStatus('Copied.', 'good');
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents($(id));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    setStatus('Selected: press Ctrl+C (⌘C on a Mac) to copy.');
+  }
+};
 for (const button of document.querySelectorAll('[data-copy]')) {
-  button.addEventListener('click', () => navigator.clipboard.writeText($(button.dataset.copy).textContent));
+  button.addEventListener('click', () => copy(button.dataset.copy));
 }
+
+// Plain HTTP from another machine: anyone on the way can change this page, and with it read the seed. Say so.
+$('insecure').hidden = window.isSecureContext;
+$('origin').textContent = location.origin;
 
 $('send').addEventListener('submit', async (event) => {
   event.preventDefault();

@@ -51,6 +51,9 @@
   <h1>Naivecoin-PQ browser wallet</h1>
   <p class="muted" style="margin: 0 0 8px"><a href="/explorer/">Explorer</a></p>
   <p class="lede">Your seed, your keys and every signature stay in this page. The node only ever receives signed transactions.</p>
+  <p id="insecure" class="warn" hidden>This page reached you over plain HTTP from another machine. Anyone on the network
+  between you and the node can change it on the way, and a changed page can read your seed. Use this wallet only on your
+  own machine (<code>http://localhost</code>) or over HTTPS.</p>
 
   <section id="setup" hidden>
     <h2>Open a wallet</h2>
@@ -113,6 +116,8 @@
     <p id="seed-value" class="mono" hidden></p>
     <p class="warn">Still a toy: the seed is stored unencrypted in this browser's local storage. Anyone who reads it can spend
     every coin of this wallet. Write it down before you forget the wallet.</p>
+    <p class="muted">This browser keeps the seed for <code id="origin"></code> only. Opened under another name or address,
+    even the same node shows another, empty wallet: import your seed there. The coins are in the seed, not in the page.</p>
   </section>
 </main>
 </body>
