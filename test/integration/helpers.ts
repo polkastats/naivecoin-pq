@@ -180,7 +180,7 @@ export const rawPeer = async (n: TestNode, hello: Record<string, unknown> | null
     ws.on('error', () => { /* expected when the node closes us */ });
     await new Promise((resolve) => ws.once('open', resolve));
     if (hello !== null) {
-        const data = { protocol: 5, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
+        const data = { protocol: 6, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
         ws.send(JSON.stringify({ type: 7, data: JSON.stringify(data) }));
     }
     return ws;

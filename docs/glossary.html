@@ -123,6 +123,8 @@
 <dd>A quantum algorithm that solves the discrete logarithm (and factoring) efficiently, breaking ECDSA and RSA. <a href="04-hybrid-signatures.html#why-ecdsa-must-go">Ch. 4</a></dd>
 <dt>SLH-DSA</dt>
 <dd>Stateless hash-based signatures, NIST FIPS 205 (formerly SPHINCS+). Security from hash functions alone; signatures of 8–17&nbsp;KB at the 128-bit level. Naivecoin-PQ uses SLH-DSA-SHA2-128s for cold addresses. <a href="04-hybrid-signatures.html#cold-addresses">Ch. 4</a>, <a href="08-costs.html#cold-addresses-cost">Ch. 8</a></dd>
+<dt>Slow-block relief</dt>
+<dd>A block found 2 minutes or more after its parent may claim 1 bit less difficulty, one more per doubling of the gap, for that block only: the chain gets easier while a block is overdue, so it doesn't stall for hours when most of the hash power leaves. <a href="02-proof-of-work.html#slow-block-relief">Ch. 2</a></dd>
 <dt>Strict decoding</dt>
 <dd>Accepting exactly one encoding of each key and signature (exact byte lengths) and treating any decoding error as invalid, never as an exception. <a href="04-hybrid-signatures.html#strict-decoding">Ch. 4</a></dd>
 <dt>Transaction id</dt>
