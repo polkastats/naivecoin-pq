@@ -36,6 +36,8 @@ See [docs/results.md](docs/results.md) for measurements and [docs/threat-model.m
 
 > **Library status:** `@noble/curves` and `@noble/hashes` are independently audited. `@noble/post-quantum` 0.7.1
 > is **not independently audited** (self-audit at 0.6.1, April 2026) and does not claim constant-time execution.
+> `@scure/bip39` 2.4.0 (the browser wallet's recovery phrase) was audited by Cure53 at 1.0.0 (January 2022) and
+> self-audited at 2.2.0 (April 2026).
 > That's fine for learning, not for real value.
 
 ## Run

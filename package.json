@@ -16,6 +16,7 @@
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
     "@noble/post-quantum": "0.7.1",
+    "@scure/bip39": "2.4.0",
     "express": "^4.22.3",
     "lodash": "^4.17.21",
     "ws": "^8.18.0"

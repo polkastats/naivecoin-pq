@@ -402,6 +402,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/disk.test.ts</code></td><td>With the chain file unwritable (as on a full disk), a block is refused and the chain and UTXO set stay exactly as they were; with room again, it is taken and written</td></tr>
 <tr><td><code>test/faucet.test.ts</code></td><td>A whole IPv6 <code>/64</code> is one client, an IPv4 client the same with or without <code>::ffff:</code>; the budget bounds all clients together, and refills with the next interval</td></tr>
 <tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed; replacement by fee (a forged replacement replaces nothing, the next one must pay more, refused unverified); expiry after an hour</td></tr>
+<tr><td><code>test/keystore.test.ts</code></td><td>The wallet file: opens with its password and only with it, nothing in the clear; a changed data byte, nonce, salt or scrypt setting is detected; hostile files get a reason, never a crash; a new nonce per save; the recovery phrase (BIP39 test vector, checksum, case and spacing)</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read, address groups (IPv6 by <code>/64</code>), private hosts</td></tr>
 </tbody>
 </table>

@@ -401,6 +401,43 @@ to a fresh address, and that change goes to a fresh address of the kind spent. I
 up in the node's log.
 </p>
 
+<h2 id="the-wallet-file">The wallet file</h2>
+<p>
+A wallet people can trust with value keeps its secrets encrypted, and makes the backup hard to get wrong.
+<code>src/keystore.ts</code> defines both. It is shared with the browser, like <code>crypto.ts</code>. The wallet file is
+one JSON document: the same in the page's storage and as the file it exports.
+</p>
+<pre><code data-lang="json">{ "type": "naivecoin-pq-wallet", "version": 1,
+  "kdf":    { "name": "scrypt", "N": 131072, "r": 8, "p": 1, "salt": "&lt;32 bytes hex&gt;" },
+  "cipher": { "name": "aes-256-gcm", "nonce": "&lt;12 bytes hex&gt;" },
+  "data":   "&lt;ciphertext and tag, hex&gt;" }</code></pre>
+<ul>
+<li><strong>Everything is in <code>data</code></strong>: the seed, the account names and the contacts, as one encrypted
+JSON object. Contacts aren't secret the way the seed is, but they say who you pay.</li>
+<li><strong>scrypt</strong> turns the password into a key. N&nbsp;=&nbsp;2<sup>17</sup>, r&nbsp;=&nbsp;8, p&nbsp;=&nbsp;1 is
+OWASP's recommendation: 128&nbsp;MiB of memory and about half a second per guess (measured in Node). That's no
+burden when unlocking, and expensive for anyone trying passwords by the million, on graphics cards too.</li>
+<li><strong>AES-256-GCM</strong> encrypts and authenticates: a changed byte fails to decrypt. The header goes into
+the authentication as well (<em>additional authenticated data</em>), so nobody can edit a stolen file down to a cheaper
+scrypt setting. Every save uses a new random nonce: GCM's one hard rule is never to reuse one with the same key. The
+cipher is the browser's own WebCrypto, which it offers only to secure pages; the wallet requires one anyway.</li>
+<li><strong>Opening a file never throws.</strong> A file is untrusted input, whether from storage or from an import.
+<code>openWallet</code> says what's wrong: not a wallet file, an unsupported version or setting (N is capped at
+2<sup>18</sup>, so a hostile file can't ask for gigabytes of memory), a wrong password or a changed file (GCM can't
+tell those apart, by design), or data that makes no sense.</li>
+</ul>
+<p>
+This is Ethereum's keystore format brought up to date. That format holds one key, under an unauthenticated cipher with
+a separate MAC; this one holds a whole wallet, under an authenticated cipher.
+</p>
+<p id="the-recovery-phrase">
+A password protects the file; the <strong>recovery phrase</strong> replaces it if it's lost. The phrase is 24 words
+from the BIP39 list that encode the 32-byte seed itself, with a checksum in the last word. It is not BIP39's own seed
+derivation, so every existing seed, a node's included, has a phrase and keeps its addresses. Words are easier to
+write down and check than 64 hex characters, and a mistyped word is caught by the checksum. The code is
+<code>@scure/bip39</code>, from the author of the noble libraries.
+</p>
+
 <h2>Try it</h2>
 <pre><code data-lang="bash">curl http://localhost:3001/address           # {"address":"01…","coldAddress":"02…"}: fresh, a new one once paid
 curl -X POST http://localhost:3001/mineBlock  # earn 50 coins
