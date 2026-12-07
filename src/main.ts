@@ -1,6 +1,5 @@
 import express from 'express';
 import _ from 'lodash';
-import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {
@@ -15,7 +14,7 @@ import {logConfigProblem, logger, short} from './log.js';
 import {broadcastTransactions, connectToPeers, getSockets, handshakenPeers, initP2PServer, isSyncing} from './p2p.js';
 import {isValidAddress, MAX_TX_BYTES, Transaction, UnspentTxOut} from './transaction.js';
 import {getTransactionPool, minRelayFee} from './transactionPool.js';
-import {ipGroup, isLoopback, normalizeIp, takeWithinBudget, tokenBucket} from './util.js';
+import {inlineScriptHash, ipGroup, isLoopback, normalizeIp, takeWithinBudget, tokenBucket} from './util.js';
 import {initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
@@ -80,7 +79,7 @@ const withoutWitnesses = (tx: Transaction) => ({id: tx.id,
 // The import map's hash is computed from the page itself, so editing it can't break the policy.
 const walletHeaders = (indexHtml: string): express.RequestHandler => {
     const importMap = /<script type="importmap">([\s\S]*?)<\/script>/.exec(readFileSync(indexHtml, 'utf8'))?.[1] ?? '';
-    const csp = ["default-src 'none'", `script-src 'self' 'sha256-${createHash('sha256').update(importMap).digest('base64')}'`,
+    const csp = ["default-src 'none'", `script-src 'self' ${inlineScriptHash(importMap)}`,
         "style-src 'self'", "connect-src 'self'", "img-src 'self' data:", "form-action 'self'", "frame-ancestors 'none'",
         "base-uri 'none'"].join('; ');
     return (req, res, next) => {

@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+
 const hexToBinary = (s: string): string => {
     let ret: string = '';
     const lookupTable = {
@@ -105,4 +107,10 @@ const ipGroup = (ip: string): string => {
     return words.slice(0, 4).map((w) => (parseInt(w, 16) || 0).toString(16)).join(':') + '::/64';
 };
 
-export {hexToBinary, ipGroup, isLoopback, isPrivateHost, normalizeIp, sendWithin, takeWithinBudget, tokenBucket};
+// The Content-Security-Policy source that allows one inline script: 'sha256-<base64>' of its text as the browser sees
+// it. A browser's HTML parser turns every CRLF, and every lone CR, into LF before hashing, so the file's own line endings
+// must not count: a Windows checkout (git's autocrlf) has CRLF, and hashing those bytes blocked the wallet's import map.
+const inlineScriptHash = (text: string): string =>
+    `'sha256-${createHash('sha256').update(text.replace(/\r\n?/g, '\n')).digest('base64')}'`;
+
+export {hexToBinary, inlineScriptHash, ipGroup, isLoopback, isPrivateHost, normalizeIp, sendWithin, takeWithinBudget, tokenBucket};
