@@ -206,6 +206,14 @@ enough to hold the whole chain (the old behavior), the same test fails with the 
 Measured (`test/integration/fork.test.ts`): a peer serving a fork 2 blocks below the node's tip is answered with
 one batch holding only the blocks after the fork point.
 
+Measured (#79), validating a whole chain as on start (coinbase-only blocks 6 s apart, `isValidChain`):
+
+| Blocks | Before (a chain copy and a new UTXO set and index per block) | After (one Map, 11-block window) |
+|---|---|---|
+| 4,900 | 13.7 s | 0.39 s |
+| 9,800 | 72.4 s | 0.56 s |
+| 14,700 | 164.5 s | 0.76 s |
+
 Trade-offs, kept for simplicity: undo data lives in memory and is rebuilt by validating the stored chain on start.
 Downloads run one batch at a time per peer, and the downloaded chain is held in memory, like the node's own chain.
 

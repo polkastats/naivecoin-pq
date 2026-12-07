@@ -160,3 +160,30 @@ test('median time past: a block may not be older than the median of the last 11 
     assert.equal(followsChainRules(at(median), chain), true, 'at the median: allowed (one-second resolution)');
     assert.equal(followsChainRules(at(genesis.timestamp + 95), chain), true, 'older than its parent, newer than the median');
 });
+
+test('validating a whole chain gives the UTXO set that applying its blocks one by one gives, in the same order', () => {
+    const seedA = newSeed(), seedB = newSeed(), addrA = getAddressFromSeed(seedA), addrB = getAddressFromSeed(seedB);
+    const t0 = now() - 100;
+    const chain: Block[] = [genesis];
+    const next = (data: Transaction[]) => {
+        const prev = chain.at(-1)!, index = prev.index + 1, ts = t0 + 10 * index, difficulty = getDifficulty(chain);
+        let nonce = 0;
+        while (!hexToBinary(calculateHash(index, prev.hash, ts, data, difficulty, nonce)).startsWith('0'.repeat(difficulty))) { nonce++; }
+        chain.push(new Block(index, calculateHash(index, prev.hash, ts, data, difficulty, nonce), prev.hash, ts, data, difficulty, nonce));
+    };
+    let utxos = processTransactions(genesis.data, [], 0);
+    const step = (data: Transaction[]) => { next(data); utxos = processTransactions(data, utxos, chain.length - 1); };
+    step([getCoinbaseTransaction(addrA, 1)]);
+    step([getCoinbaseTransaction(addrA, 2)]);
+    step([getCoinbaseTransaction(addrB, 3), createTransaction(addrB, 70, seedA, utxos, [])]); // spends blocks 1 and 2
+    step([getCoinbaseTransaction(addrA, 4), createTransaction(addrA, 100, seedB, utxos, [])]); // spends block 3's outputs
+    assert.ok(utxos);
+    assert.deepEqual(isValidChain(chain), utxos);
+
+    // A block spending an output an earlier block already spent: the whole chain is invalid.
+    const spent = chain[3].data[1].txIns[0];
+    const replay = { ...chain[4].data[1], txIns: [spent] } as Transaction;
+    next([getCoinbaseTransaction(addrB, 5), replay]);
+    assert.equal(isValidChain(chain), null);
+});
+
