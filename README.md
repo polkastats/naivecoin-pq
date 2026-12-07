@@ -15,7 +15,7 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   signature: hash-only security for coins that rarely move (7,856-byte signatures, ~1–2 s to sign).
   `GET /address` and `/balance` report `coldAddress` / `coldBalance` (a fresh cold address, the sum over all of
   them); spend with `"from": "cold"`.
-- **Browser wallet** (encrypted wallet file, password, 24-word recovery phrase, import and export, auto-lock, accounts, contacts, checksummed addresses, a review before signing; a side menu, a drawer on phones; the explorer built in) at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
+- **Browser wallet** (encrypted wallet file, password, 24-word recovery phrase, import and export, auto-lock, accounts, contacts, checksummed addresses, a review before signing, an offer to combine coins before a payment would need more than 12; a side menu, a drawer on phones; the explorer built in) at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
   node only receives signed transactions (`POST /transaction`). Plain HTML, a stylesheet and two ES modules (the wallet, the explorer), no build step.
 - **Block explorer**, inside the wallet page (latest blocks, blocks, transactions, addresses, search), on the public API
   too, and open without a wallet. Unlocked, it names your own addresses and your contacts', and a transaction shows its
@@ -80,6 +80,7 @@ Settings (environment variables):
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace`, optionally per module: `info,p2p=debug`. `--log-level` on the command line overrides it |
 | `DATA_DIR` | `node/data` | The chain (`blocks.bin`) and the peer list; each node needs its own |
 | `MINE` | unset | `1`: mine continuously |
+| `AUTO_CONSOLIDATE` | unset | `1`: when the node holds more than 8 hot coins, merge up to 12 into one (for miners) |
 | `MIN_RELAY_FEE` | `0` | Smallest fee the pool accepts; the node's own payments pay at least this |
 | `FAUCET_AMOUNT` | unset | Run a faucet paying this many coins |
 | `FAUCET_INTERVAL` | `3600` | Seconds between payouts to one address, or to one client (an IPv4 address or an IPv6 /64) |

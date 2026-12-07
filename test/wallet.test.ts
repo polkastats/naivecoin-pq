@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { accountSeed, addressFromSeed, childSeed, newSeed } from '../src/crypto.js';
-import { Transaction, UnspentTxOut, validateTransaction } from '../src/transaction.js';
-import { createTransaction, freshAddress, getBalance, walletAddresses } from '../src/wallet.js';
+import { getTxSize, MAX_TX_BYTES, Transaction, UnspentTxOut, validateTransaction } from '../src/transaction.js';
+import { CONSOLIDATE_ABOVE, createConsolidation, createTransaction, freshAddress, getBalance, walletAddresses } from '../src/wallet.js';
 
 const seed = newSeed();
 const at = (index: number) => addressFromSeed(childSeed(seed, index));
@@ -73,6 +73,30 @@ test('an address with more coins than one transaction holds gives only as many a
     assert.equal(createTransaction(payee, 120, seed, utxos, []).txIns.length, 12);
     assert.throws(() => createTransaction(payee, 121, seed, utxos, []), /not enough coins in 12 inputs/);
     assert.throws(() => createTransaction(payee, 201, seed, utxos, []), /not enough coins: required 201, available 200/);
+});
+
+test('many coins: a payment also spends further whole addresses, up to 12 inputs, merged into its change', () => {
+    assert.equal(CONSOLIDATE_ABOVE, 8);
+    const eight = coinsAt([...Array(8).keys()].map(at), 10);
+    assert.equal(createTransaction(payee, 5, seed, eight, []).txIns.length, 1, '8 coins: only what the payment needs');
+    const many = coinsAt([...Array(15).keys()].map(at), 10);
+    const tx = createTransaction(payee, 5, seed, many, [], false, 1);
+    assert.deepEqual(tx.txIns.map((i) => i.txOutId), many.slice(0, 12).map((u) => u.txOutId), 'the oldest 12: as many as fit');
+    assert.deepEqual(tx.txOuts.map((o) => o.amount), [5, 120 - 5 - 1]);
+    assert.ok(getTxSize(tx) <= MAX_TX_BYTES);
+    assert.equal(validateTransaction(tx, many), true);
+});
+
+test('createConsolidation merges the oldest hot coins, up to 12, into one at a fresh address, less the fee', () => {
+    assert.equal(createConsolidation(seed, coinsAt([...Array(8).keys()].map(at), 10), [], 1), null, '8 coins: nothing to do');
+    const many = coinsAt([...Array(15).keys()].map(at), 10);
+    const tx = createConsolidation(seed, many, [], 1);
+    assert.ok(tx);
+    assert.equal(tx.txIns.length, 12);
+    assert.deepEqual(tx.txOuts.map((o) => [o.address, o.amount]), [[at(15), 119]], 'one coin, at the first fresh address');
+    assert.equal(validateTransaction(tx, many), true);
+    assert.equal(createConsolidation(seed, many, [tx], 1), null, 'the 3 coins the pool leaves are few');
+    assert.equal(createConsolidation(seed, coinsAt([...Array(9).keys()].map(at), 1), [], 9), null, 'worth no more than the fee');
 });
 
 test('coins a pool transaction already spends are left alone; its change address is taken', () => {

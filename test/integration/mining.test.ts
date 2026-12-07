@@ -1,5 +1,6 @@
 // Integration: a pool bigger than a block, and bigger than MAX_POOL_BYTES, is capped and mined empty
-// across several blocks. ~1 min: it signs 800 hybrid transactions.
+// across several blocks. ~1 min: it signs 800 hybrid transactions. And a miner with AUTO_CONSOLIDATE=1 merges its
+// coinbases before they pile up past what one payment can spend.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -13,10 +14,13 @@ import { bytes, get, makeNode, post, rawPeer, sendTransactions, sleep, startNode
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-mining-'));
 const A = makeNode('A', 3401, 6401, dir);
+const B = makeNode('B', 3402, 6402, dir);
+B.env = { AUTO_CONSOLIDATE: '1' };
 const payee = addressFromSeed(newSeed());
 
 after(() => {
     A.proc?.kill();
+    B.proc?.kill();
     rmSync(dir, { recursive: true, force: true });
 });
 
@@ -90,4 +94,21 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
     ws2.close();
     assert.equal((await post(A, '/mineBlock')).status, 200);
     assert.equal((await get(A, `/address/${payee}`)).unspentTxOuts.length, 800);
+});
+
+test('AUTO_CONSOLIDATE=1: a node holding more than 8 hot coins merges them, up to 12, into one', async () => {
+    await startNode(B);
+    const coins = async (): Promise<UnspentTxOut[]> => get(B, '/myUnspentTransactionOutputs');
+    for (let i = 0; i < 8; i++) { assert.equal((await post(B, '/mineBlock')).status, 200); }
+    await sleep(11000); // a full check interval
+    assert.deepEqual(await get(B, '/transactionPool'), [], '8 coins: nothing to do');
+    assert.equal((await post(B, '/mineBlock')).status, 200);
+    assert.equal((await coins()).length, 9);
+    await waitFor('the merge', async () => /Combined coins .*coins=9/.test(B.log), 15000);
+    const [merge]: Transaction[] = await get(B, '/transactionPool');
+    assert.equal(merge.txIns.length, 9);
+    assert.deepEqual(merge.txOuts.map((o) => o.amount), [9 * 50 - 1], 'one coin, less a fee of 1');
+    assert.equal((await post(B, '/mineBlock')).status, 200);
+    assert.deepEqual((await coins()).map((u) => u.amount).sort((a, b) => a - b), [50 + 1, 9 * 50 - 1], 'the merged coin, and a coinbase with the fee');
+    assert.equal((await get(B, '/balance')).balance, 10 * 50);
 });

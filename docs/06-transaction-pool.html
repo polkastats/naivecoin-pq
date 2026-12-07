@@ -201,8 +201,8 @@ nodes exchange and hash. Every field has a fixed width, so the size follows from
 </table>
 </div>
 <p>
-Twelve inputs cover normal payments, and the ceiling has a clear workaround (consolidation,
-<a href="05-wallet.html#the-twelve-input-ceiling">Chapter 5</a>). A larger limit makes denial of service cheaper; a smaller
+Twelve inputs cover normal payments, and the ceiling has a clear workaround: consolidation, which the wallets now do
+before a payment needs it (<a href="05-wallet.html#merging-coins">Chapter 5</a>). A larger limit makes denial of service cheaper; a smaller
 one makes the ceiling hurt more. When sizes still counted hex JSON, the same 64&nbsp;KiB held six inputs, with 60 bytes
 to spare.
 </p>

@@ -41,7 +41,7 @@ each input with both keys. Bigger signatures turn out to change how a wallet sho
 <li>Deriving two key pairs from one seed</li>
 <li>A fresh address for every payment, and finding them all again from the seed</li>
 <li>Building a transaction: coin selection, change, signing</li>
-<li>The twelve-input ceiling, and why wallets must consolidate</li>
+<li>The twelve-input ceiling, and how the wallets merge coins before they reach it</li>
 </ul>
 <ul class="files">
 <li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/wallet.ts">src/wallet.ts</a></li>
@@ -200,19 +200,20 @@ would be a double spend.
 <p>
 Take coins in order until they cover the amount, one address at a time: all of an address's coins when they fit
 (<a href="#fresh-addresses">above</a>), and never more inputs than fit in one transaction (<code>limit</code>: 12 hot,
-8 cold, <a href="#the-twelve-input-ceiling">below</a>):
+8 cold, <a href="#the-twelve-input-ceiling">below</a>). A wallet holding many coins also takes further whole
+addresses, while they fit, and merges them into the change (<code>sweep</code>, <a href="#merging-coins">below</a>):
 </p>
-<pre><code>const pickCoins = (amount: number, coins: UnspentTxOut[], limit: number) =&gt; {
+<pre><code>const pickCoins = (amount: number, coins: UnspentTxOut[], limit: number, sweep = false) =&gt; {
     const byAddress = new Map&lt;string, UnspentTxOut[]&gt;();
     for (const coin of coins) {
         byAddress.has(coin.address) ? byAddress.get(coin.address).push(coin) : byAddress.set(coin.address, [coin]);
     }
+    const groups = [...byAddress.values()];
     const picked: UnspentTxOut[] = [];
     let total = 0;
-    for (const group of byAddress.values()) {
-        if (total &gt;= amount) {
-            break;
-        }
+    let next = 0;
+    for (; next &lt; groups.length &amp;&amp; total &lt; amount; next++) {
+        const group = groups[next];
         const whole = picked.length + group.length &lt;= limit;
         for (const coin of group) {
             if (picked.length === limit || (!whole &amp;&amp; total &gt;= amount)) {
@@ -220,6 +221,12 @@ Take coins in order until they cover the amount, one address at a time: all of a
             }
             picked.push(coin);
             total += coin.amount;
+        }
+    }
+    for (; sweep &amp;&amp; total &gt;= amount &amp;&amp; next &lt; groups.length; next++) {   // many coins: merge more, while they fit
+        if (picked.length + groups[next].length &lt;= limit) {
+            picked.push(...groups[next]);
+            total += groups[next].reduce((sum, c) =&gt; sum + c.amount, 0);
         }
     }
     if (total &lt; amount) {
@@ -283,13 +290,48 @@ bigger: eight fit.
 <p>
 That changes wallet behaviour. A miner holding a hundred 50-coin coinbase outputs can send at most 600 coins in one
 transaction. The wallet refuses a payment that would need more inputs ("not enough coins in 12 inputs"). To send more,
-it first has to <em>consolidate</em>: spend twelve small outputs into one big output to itself, repeat, then pay. Original Naivecoin inputs cost about 251 bytes, so the same limit would have allowed
+it first has to <em>consolidate</em>: spend twelve small outputs into one big output to itself, repeat, then pay.
+Both wallets now do most of that before it's needed (<a href="#merging-coins">below</a>). Original Naivecoin inputs cost about 251 bytes, so the same limit would have allowed
 hundreds of inputs. (Before the binary encoding, when the limit counted hex JSON, the ceiling was six.)
 </p>
 </div>
+<h3 id="merging-coins">Merging coins before they pile up</h3>
 <p>
-Real post-quantum wallets will need smarter coin selection: prefer fewer, larger UTXOs, consolidate when the network
-is quiet, and warn before a payment needs more inputs than fit.
+Payments already merge coins: up to twelve go in, one change coin comes out. What adds coins is receiving: every
+payment received, every faucet payout and every mined block is one more coin, at a fresh address. So the wallets merge
+on the receiving side, once an account holds <strong>more than eight</strong> spendable hot coins
+(<code>CONSOLIDATE_ABOVE</code>), leaving headroom below twelve. It's wallet policy, not a consensus rule:
+</p>
+<ul>
+<li><strong>While paying, automatically.</strong> A payment also spends further whole addresses, oldest first, up to the
+twelve that fit, and the extra coins end up in its change. Bitcoin Core's coin selection does the same when fees are
+low. The browser's review says so ("Coins spent: 12, 9 more than the payment needs").</li>
+<li><strong>In the browser, on offer.</strong> The overview of an account holding more than eight offers
+<em>Combine coins</em>: up to twelve into one coin at a fresh address of the same account, less the fee, reviewed and
+signed like any payment. After unlocking, the Accounts view marks every account that holds more than eight, so a
+savings account that only ever receives is noticed too. The page can sign only while it's unlocked, so it never
+merges on its own.</li>
+<li><strong>In the node, opt-in.</strong> <code>AUTO_CONSOLIDATE=1</code> makes the node check every 10 seconds and merge
+up to twelve of its hot coins into one when it holds more than eight, paying <code>max(1, MIN_RELAY_FEE)</code>. That's
+for miners, whose coinbases pile up one per block. Bitcoin miners and exchanges run scripts like it.</li>
+</ul>
+<p>
+Cold coins are only ever spent as payments need: they're meant to stay put, and every SLH-DSA signature takes seconds.
+</p>
+<div class="callout cost"><span class="callout-title">Cost: merging links addresses</span>
+A transaction that spends coins from several addresses shows that they belong to one wallet: chain analysis calls it
+the common-input-ownership heuristic. Spending them later would show the same, so merging only brings it forward, but
+it does so for coins you might never have spent together. The review says so. Fees are a smaller matter: an input's
+bytes are paid whenever it's spent, and here a fee is per transaction. A bigger payment has a lower fee per byte,
+though, so in a full pool it waits longer.
+</div>
+<p>
+Other chains mostly avoid the problem rather than solve it. Avalanche's C-Chain keeps balances in accounts, so there
+are no coins to merge. Its UTXO chains, the X- and P-Chain, carry no public key in an input, only a 65-byte signature
+the key is recovered from, so inputs are small and the limit is far off; when a wallet does reach it, Avalanche's
+advice is to merge by hand.
+Recovering the key from a signature works for ECDSA and not for ML-DSA, whose input must carry its 1,952-byte key:
+that's why ours hold twelve.
 </p>
 
 

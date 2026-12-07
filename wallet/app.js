@@ -20,6 +20,9 @@ const AUTO_LOCK_MS = 10 * 60 * 1000;       // lock after 10 minutes without acti
 const MAX_TX_BYTES = 64 * 1024; // the node's limit in binary bytes (src/transaction.ts)
 const MAX_INPUTS = { hot: 12, cold: 8 }; // as many as fit in MAX_TX_BYTES
 const GAP = 5; // unpaid addresses in a row that end the search for more, as in src/wallet.ts
+// More spendable hot coins than this, and the wallet merges: a payment also spends further coins (pickCoins), and the
+// overview offers to combine them. Headroom below the 12 one payment can spend. As in src/wallet.ts.
+const CONSOLIDATE_ABOVE = 8;
 const $ = (id) => document.getElementById(id);
 
 let unlocked = null;  // { data: {seed, accounts, contacts}, key, kdf } while unlocked; null when locked
@@ -28,7 +31,9 @@ let current = 0;      // the account on screen
 const derivedFor = new Map(); // per account: its addresses so far, { hot: [], cold: [] }, by index
 let wallet = null;    // { hot, cold }: per address, in index order, { address, index, used, unspentTxOuts }
 let plan = null;      // a payment chosen and on review, not signed yet
-const payments = [];  // this session's payments: { id, amount, to, state: 'waiting' | 'confirmed' | 'dropped', block }
+const payments = [];  // this session's payments: { id, amount, to, state: 'waiting' | 'confirmed' | 'dropped', block, combined }
+let spentNow = new Set();     // outpoints ("txOutId:txOutIndex") a waiting transaction spends, as of the last refresh
+const coinCounts = new Map(); // per account: how many hot coins it holds, for the Accounts view
 
 const api = async (path, body) => {
   const res = await fetch(path, body === undefined ? undefined
@@ -367,6 +372,9 @@ const lock = (message = '') => {
   $('contacts').replaceChildren();
   $('coins').replaceChildren();
   $('no-coins').hidden = false;
+  $('combine-row').hidden = true;
+  spentNow = new Set();
+  coinCounts.clear();
   resetContactForm();
   $('reauth-form').hidden = true;
   $('send').reset();
@@ -455,7 +463,9 @@ const renderAccounts = () => {
     .map((a) => Object.assign(document.createElement('option'), { value: String(a.index), textContent: a.name, selected: a.index === current })));
   $('account-list').replaceChildren(...accounts.map((a) => {
     const li = document.createElement('li');
-    li.append(Object.assign(document.createElement('span'), { className: 'who', textContent: a.name }));
+    const coins = coinCounts.get(a.index) ?? 0;
+    li.append(h('span', { class: 'who' }, a.name,
+      coins > CONSOLIDATE_ABOVE ? [' ', h('span', { class: 'badge warn' }, `${coins} coins: combine them`)] : null));
     if (a.index === current) {
       li.append(Object.assign(document.createElement('span'), { className: 'badge', textContent: 'On screen' }));
     } else {
@@ -545,8 +555,10 @@ const refresh = async () => {
   if (!unlocked) { return; }
   const account = current;
   const scanned = { hot: await scan('hot'), cold: await scan('cold') };
+  const spent = await spentByPool().catch(() => new Set());
   if (!unlocked || account !== current) { return; } // locked, or another account chosen, meanwhile
   wallet = scanned;
+  spentNow = spent;
   const sum = (kind) => wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
   $('hot-address').textContent = checksumAddress(fresh('hot')); // as people should copy it: with its checksum
   $('cold-address').textContent = checksumAddress(fresh('cold'));
@@ -559,12 +571,31 @@ const refresh = async () => {
 };
 
 // The overview's coins: each unspent output of this account, newest address first, with the transaction that paid it.
+// With the offer to combine them, when the account holds more spendable hot coins than CONSOLIDATE_ABOVE.
+const outpoint = (u) => `${u.txOutId}:${u.txOutIndex}`;
 const renderCoins = () => {
   const coins = ['hot', 'cold'].flatMap((kind) => wallet[kind].flatMap((a) => a.unspentTxOuts.map((u) => ({ ...u, kind, index: a.index }))));
   $('no-coins').hidden = coins.length > 0;
   $('coins').replaceChildren(...coins.reverse().map((c) => h('li', {},
-    h('span', {}, h('b', {}, c.amount), ` ${c.kind}, address #${c.index}`),
+    h('span', {}, h('b', {}, c.amount), ` ${c.kind}, address #${c.index}`,
+      spentNow.has(outpoint(c)) ? h('span', { class: 'muted' }, ' (being spent)') : null),
     h('a', { href: `#tx/${c.txOutId}` }, h('code', {}, `${c.txOutId.slice(0, 12)}…:${c.txOutIndex}`)))));
+  const spendable = coins.filter((c) => c.kind === 'hot' && !spentNow.has(outpoint(c))).length;
+  $('combine-row').hidden = spendable <= CONSOLIDATE_ABOVE;
+  $('combine-text').textContent = `This account holds ${spendable} hot coins, and one payment can spend at most `
+    + `${MAX_INPUTS.hot}. Combine up to ${MAX_INPUTS.hot} of them into one, so that a payment never needs more.`;
+  const hot = coins.filter((c) => c.kind === 'hot').length;
+  if (coinCounts.get(current) !== hot) { coinCounts.set(current, hot); renderAccounts(); }
+};
+
+// After unlocking: how many hot coins each other account holds, so the Accounts view can say which to combine.
+const countCoins = async () => {
+  for (const a of unlocked.data.accounts.filter((x) => x.index !== current)) {
+    const found = await scan('hot', a.index);
+    if (!unlocked) { return; }
+    coinCounts.set(a.index, found.reduce((n, x) => n + x.unspentTxOuts.length, 0));
+  }
+  renderAccounts();
 };
 
 // The send form's "From" choice, with each kind's balance when known.
@@ -590,6 +621,7 @@ const openMain = async (u) => {
   route(); // the view the URL names: the overview, unless it names another
   await useAccount(0);
   await renderContacts();
+  countCoins().catch(() => { /* locked meanwhile, or the node unreachable: no marks */ });
   if (!$('view-explorer').hidden) { route(); } // again, now that the wallet knows its addresses: with its names for them
   document.body.dataset.ready = 'true';
   // Default the fee to what testnet miners ask (1), or more if this node asks more. A node that relays fee-0
@@ -609,27 +641,70 @@ const openMain = async (u) => {
 // keys: nothing should stay behind them), and the change goes to a fresh address.
 const spentByPool = async () => new Set((await api('/transactionPool')).flatMap((tx) => tx.txIns.map((i) => `${i.txOutId}:${i.txOutIndex}`)));
 
-const planPayment = async (receiver, amount, fromCold, fee) => {
-  await refresh(); // the latest coins, and which addresses are still fresh
-  const kind = fromCold ? 'cold' : 'hot';
-  const spent = await spentByPool();
-  const need = amount + fee, limit = MAX_INPUTS[kind];
+// Coins for `need`, as src/wallet.ts picks them. With more spendable hot coins than CONSOLIDATE_ABOVE, further whole
+// addresses follow while they fit, oldest first: merged into the change (`extra` of them).
+const pickCoins = (kind, need, spent) => {
+  const limit = MAX_INPUTS[kind];
+  const addresses = wallet[kind].map((a) => ({ index: a.index, coins: a.unspentTxOuts.filter((u) => !spent.has(outpoint(u))) }))
+    .filter((a) => a.coins.length > 0);
   const picked = [];
-  let total = 0;
-  for (const a of wallet[kind]) {
-    if (total >= need) { break; }
-    const coins = a.unspentTxOuts.filter((u) => !spent.has(`${u.txOutId}:${u.txOutIndex}`));
+  let total = 0, next = 0;
+  for (; next < addresses.length && total < need; next++) {
+    const { index, coins } = addresses[next];
     const whole = picked.length + coins.length <= limit;
     for (const u of coins) {
       if (picked.length === limit || (!whole && total >= need)) { break; }
-      picked.push({ ...u, index: a.index });
+      picked.push({ ...u, index });
       total += u.amount;
     }
   }
-  if (total < need) { throw Error(`not enough coins: ${total} available in at most ${limit} inputs, ${need} needed with the fee`); }
-  const balance = wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
-  return { account: current, kind, receiver, amount, fee, picked, change: total - need, changeTo: fresh(kind, [receiver]), balance };
+  const needed = picked.length;
+  const sweep = kind === 'hot' && addresses.reduce((n, a) => n + a.coins.length, 0) > CONSOLIDATE_ABOVE;
+  for (; sweep && total >= need && next < addresses.length; next++) {
+    const { index, coins } = addresses[next];
+    if (picked.length + coins.length <= limit) {
+      for (const u of coins) { picked.push({ ...u, index }); total += u.amount; }
+    }
+  }
+  const available = addresses.flatMap((a) => a.coins).reduce((s, u) => s + u.amount, 0);
+  return { picked, total, extra: picked.length - needed, limit, available };
 };
+
+const planPayment = async (receiver, amount, fromCold, fee) => {
+  await refresh(); // the latest coins, and which addresses are still fresh
+  const kind = fromCold ? 'cold' : 'hot';
+  const need = amount + fee;
+  const { picked, total, extra, limit, available } = pickCoins(kind, need, await spentByPool());
+  if (total < need) {
+    throw Error(available >= need
+      ? `this payment needs more than ${limit} coins, the most one transaction can spend: combine your coins first `
+        + '(on the overview), then pay once that is in a block'
+      : `not enough coins: ${available} available, ${need} needed with the fee`);
+  }
+  const balance = wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
+  return { account: current, kind, receiver, amount, fee, picked, extra, change: total - need, changeTo: fresh(kind, [receiver]), balance };
+};
+
+// Combining: up to 12 of the account's hot coins (oldest first, whole addresses) into one at a fresh address of the
+// same account, less the fee. A payment to yourself, reviewed and signed like any other.
+const planCombine = async () => {
+  await refresh();
+  const fee = Number($('fee').value) || 0;
+  const { picked, total } = pickCoins('hot', 0, await spentByPool());
+  if (picked.length < 2 || total <= fee) { throw Error('Nothing to combine: this account holds few spendable hot coins.'); }
+  const balance = wallet.hot.flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
+  return { account: current, kind: 'hot', receiver: fresh('hot'), amount: total - fee, fee, picked, extra: 0, change: 0,
+    changeTo: null, balance, combine: true };
+};
+$('combine').addEventListener('click', async () => {
+  try {
+    const p = await planCombine();
+    go('send');
+    await showReview(p);
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+});
 
 // Signing what was reviewed. The fee is whatever the inputs hold beyond the payment and the change.
 const signPayment = async (p) => {
@@ -652,7 +727,7 @@ const signPayment = async (p) => {
   const bytes = encodeTransaction(tx).length;
   if (bytes > MAX_TX_BYTES) {
     throw Error(`this payment needs ${p.picked.length} inputs (${bytes} bytes), over the node's 64 KiB limit: ` +
-      'send yourself smaller amounts first to consolidate');
+      'combine your coins first (on the overview)');
   }
   return { tx, bytes };
 };
@@ -673,7 +748,12 @@ const setSendForm = (enabled) => {
 const showReview = async (p) => {
   const [info] = (await api('/addresses', { addresses: [p.receiver] })).addresses;
   const mine = whose(p.receiver);
-  const rows = [
+  const rows = p.combine ? [
+    ['From', `${accountName(p.account)}, hot`],
+    ['Combine', `${p.picked.length} coins into one, at a fresh address of this account`],
+    ['Fee', String(p.fee)],
+    ['Hot balance after', String(p.balance - p.fee)],
+  ] : [
     ['From', `${accountName(p.account)}, ${p.kind}`],
     ['To', (contactFor(p.receiver) ? `${contactFor(p.receiver).name}: ` : '') + checksumAddress(p.receiver)
       + (mine === null ? '' : ` (your account "${accountName(mine)}")`)],
@@ -681,17 +761,21 @@ const showReview = async (p) => {
     ['Fee', String(p.fee)],
     ['Total', String(p.amount + p.fee)],
     [`${p.kind === 'hot' ? 'Hot' : 'Cold'} balance after`, String(p.balance - p.amount - p.fee)],
+    ...(p.extra > 0 ? [['Coins spent', `${p.picked.length}: ${p.extra} more than the payment needs, merged into your change `
+      + '(this account holds many coins)']] : []),
   ];
   $('review-details').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k),
     h('dd', {}, v, k === 'To' ? [' ', h('a', { href: `#address/${p.receiver}` }, 'on the chain')] : null)]));
   const warnings = [];
-  if (info.used && mine === null) {
+  if (p.combine) {
+    warnings.push('Combining shows on the chain that these addresses belong to one wallet (spending them later would show it too).');
+  } else if (info.used && mine === null) {
     const contact = contactFor(p.receiver);
     warnings.push('This address was already paid. Wallets hand out a new address for every payment: ask ' +
       (contact ? `${contact.name} for a fresh one, and update the contact` : 'the receiver for a fresh one') +
       '. Paying an address again links your payments, and if its owner has spent from it, its keys are already public.');
   }
-  if (mine === p.account) { warnings.push('This address belongs to this same account: you would pay yourself, and only the fee would leave.'); }
+  if (mine === p.account && !p.combine) { warnings.push('This address belongs to this same account: you would pay yourself, and only the fee would leave.'); }
   if (p.fee > p.amount) { warnings.push('The fee is more than the amount.'); }
   if (p.fee === 0) { warnings.push('With no fee, miners may never include this payment; it would be dropped after an hour.'); }
   $('review-warnings').replaceChildren(...warnings.map((w) => Object.assign(document.createElement('li'), { textContent: w })));
@@ -862,10 +946,10 @@ $('confirm-send').addEventListener('click', async () => {
   try {
     const { tx, bytes } = await signPayment(p);
     await api('/transaction', tx);
-    payments.unshift({ id: tx.id, amount: p.amount, to: p.receiver, state: 'waiting' });
+    payments.unshift({ id: tx.id, amount: p.amount, to: p.receiver, state: 'waiting', combined: p.combine ? p.picked.length : 0 });
     renderPayments();
-    setStatus(`Sent ${p.amount} in transaction ${tx.id.slice(0, 16)}… (${bytes.toLocaleString()} bytes). ` +
-      'It counts once a block includes it.', 'good');
+    setStatus(`${p.combine ? `Combined ${p.picked.length} coins into ${p.amount}` : `Sent ${p.amount}`} in transaction `
+      + `${tx.id.slice(0, 16)}… (${bytes.toLocaleString()} bytes). It counts once a block includes it.`, 'good');
     $('receiver').value = ''; $('amount').value = ''; // keep the fee and the source for the next payment
     plan = null;
     $('review').hidden = true;
@@ -904,7 +988,7 @@ const renderPayments = () => {
     const li = document.createElement('li');
     const link = Object.assign(document.createElement('a'), { href: `#tx/${p.id}`, textContent: p.id.slice(0, 12) + '…' });
     const to = contactFor(p.to)?.name ?? `${checksumAddress(p.to).slice(0, 12)}…`;
-    li.append(`${p.amount} to ${to}: ${stateText(p)} `, link);
+    li.append(p.combined ? `${p.combined} coins combined into ${p.amount}: ${stateText(p)} ` : `${p.amount} to ${to}: ${stateText(p)} `, link);
     li.dataset.state = p.state;
     return li;
   }));
