@@ -21,7 +21,10 @@ test('the recovery phrase is 24 words that spell the seed itself', () => {
     assert.equal(phraseToSeed(phrase), seed);
     assert.equal(phraseToSeed(`  ${phrase.toUpperCase().replace(/ /g, '   ')}\n`), seed, 'case and spacing forgiven');
     const words = phrase.split(' ');
-    assert.equal(phraseToSeed([...words.slice(0, 23), words[23] === 'zoo' ? 'zone' : 'zoo'].join(' ')), null, 'checksum');
+    // A wrong checksum, and nothing else: the last word holds 3 bits of the seed and the 8-bit checksum. 'art' (the test
+    // vector's last word) is word 000 01100110, 'abandon' is 000 00000000: the same seed, another checksum. (Swapping in
+    // any word for a random phrase's last one changes both, and 1 time in 256 the result is valid again.)
+    assert.equal(phraseToSeed('abandon '.repeat(23) + 'abandon'), null, 'checksum');
     assert.equal(phraseToSeed(words.slice(0, 12).join(' ')), null, '24 words, not 12');
     assert.equal(phraseToSeed(words.slice(0, 23).concat('notaword').join(' ')), null);
 });
