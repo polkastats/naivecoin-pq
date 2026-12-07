@@ -15,7 +15,7 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   signature: hash-only security for coins that rarely move (7,856-byte signatures, ~1–2 s to sign).
   `GET /address` and `/balance` report `coldAddress` / `coldBalance` (a fresh cold address, the sum over all of
   them); spend with `"from": "cold"`.
-- **Browser wallet** at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
+- **Browser wallet** (encrypted wallet file, password, 24-word recovery phrase, import and export, auto-lock) at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
   node only receives signed transactions (`POST /transaction`). Plain HTML + one ES module, no build step.
 - **Block explorer** at `/explorer/` (latest blocks, blocks, transactions, addresses, search), on the public API too.
   `GET /info` sums up the chain; `GET /blocks?from=&limit=` pages through it (at most 100 blocks and 4 MiB; the public

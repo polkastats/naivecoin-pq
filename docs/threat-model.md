@@ -53,10 +53,11 @@ and when it spends from an address it spends all of that address's coins if they
 ## Known limitations (accepted)
 
 - `@noble/post-quantum` is not constant-time and not independently audited (self-audit at 0.6.1).
-- Browser wallet: the seed sits unencrypted in local storage on the node's origin. The page is served by the node
-  itself, so a malicious node operator could serve a page that steals it; use only a node you run. Over plain HTTP from
-  another machine, anyone on the network path could too: the page warns unless it is a secure context (HTTPS or
-  localhost); serve it behind HTTPS (`TRUST_PROXY`).
+- Browser wallet: the wallet is stored encrypted (scrypt and AES-256-GCM, password of 12+ characters), decrypted only
+  in memory while unlocked, and locks itself after 10 minutes. The page is served by the node itself, so a malicious
+  node operator could serve a page that steals it; use only a node you run. It works only in a secure context (HTTPS or
+  localhost): over plain HTTP from another machine, anyone on the network path could change it. A strict
+  Content-Security-Policy keeps injected scripts from running or sending anything elsewhere.
 - No P2P authentication or encryption; no HTTP API authentication. Operators who serve others use the separate
   public API (`PUBLIC_HTTP_PORT`), which has no route that spends, mines or reconfigures the node. The API listens on `127.0.0.1` by default
   (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins, and it answers only
