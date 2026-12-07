@@ -448,7 +448,7 @@ const initMessageHandler = (ws: WebSocket) => {
                 }
                 case MessageType.RESPONSE_TRANSACTION_POOL: {
                     const receivedTransactions: Transaction[] = message.data;
-                    let added = false;
+                    const added: Transaction[] = [];
                     let overBudget = 0;
                     // Charged per input, and only for transactions that get as far as their signatures. Over budget:
                     // not verified, and no points (gossip will offer it again).
@@ -460,18 +460,18 @@ const initMessageHandler = (ws: WebSocket) => {
                     receivedTransactions.forEach((transaction: Transaction) => {
                         try {
                             handleReceivedTransaction(transaction, mayVerify); // throws if not added to the pool
-                            added = true;
+                            added.push(transaction);
                         } catch (e) {
                             log.trace('Transaction from peer not added', {peer: peerName(ws), id: short(transaction.id), reason: e.message});
                         }
                     });
                     if (overBudget > 0) {
                         log.debug('Skipped transactions over the peer\'s verification budget', {peer: peerName(ws), count: overBudget});
+                        askPoolAgainLater(ws);
                     }
-                    // Once per batch: re-broadcasting the (up to 4 MiB) pool after every tx was quadratic traffic.
-                    if (added) {
-                        broadCastTransactionPool();
-                    }
+                    // Only what is new to us, once per batch. Sending the whole pool (up to 4 MiB) to every peer after
+                    // each addition was quadratic traffic, and every peer had to look through all of it.
+                    broadcastTransactions(added);
                     break;
                 }
             }
@@ -695,8 +695,30 @@ const connectToPeers = (newPeer: string): void => {
     dial(newPeer);
 };
 
-const broadCastTransactionPool = () => {
-    broadcast(responseTransactionPoolMsg());
+// Relay transactions just added to the pool. Gossip carries only new ones; the whole pool goes to a peer that asks
+// (on connecting, and below).
+const broadcastTransactions = (txs: Transaction[]): void => {
+    if (txs.length > 0) {
+        broadcast(binaryMessage(MessageType.RESPONSE_TRANSACTION_POOL,
+            encodeTransactions(takeWithinBudget(txs, MAX_BATCH_BYTES, getTxSize))));
+    }
 };
 
-export {connectToPeers, broadcastLatest, broadCastTransactionPool, initP2PServer, getSockets, handshakenPeers, isSyncing};
+// Transactions skipped over a peer's verification budget aren't offered again by gossip, which carries only new ones:
+// ask that peer for its pool once the budget has refilled.
+const POOL_RETRY_MS = 10 * 1000;
+const poolRetries = new Set<WebSocket>();
+const askPoolAgainLater = (ws: WebSocket): void => {
+    if (poolRetries.has(ws)) {
+        return;
+    }
+    poolRetries.add(ws);
+    setTimeout(() => {
+        poolRetries.delete(ws);
+        if (ready.has(ws)) {
+            write(ws, queryTransactionPoolMsg());
+        }
+    }, POOL_RETRY_MS).unref();
+};
+
+export {connectToPeers, broadcastLatest, broadcastTransactions, initP2PServer, getSockets, handshakenPeers, isSyncing};

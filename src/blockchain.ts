@@ -1,10 +1,10 @@
 import { bytesToHex } from '@noble/hashes/utils.js';
-import _ from 'lodash';
 import {blockHasher, encodeBlock, transactionsHash} from './encoding.js';
 import {logger, short} from './log.js';
-import {broadcastLatest, broadCastTransactionPool} from './p2p.js';
+import {broadcastLatest, broadcastTransactions} from './p2p.js';
 import {
-    getCoinbaseTransaction, getTxFee, getTxSize, isValidAddress, processTransactions, Transaction, UnspentTxOut
+    findUnspentTxOut, getCoinbaseTransaction, getTxFee, getTxSize, isValidAddress, processTransactions, Transaction,
+    UnspentTxOut
 } from './transaction.js';
 import {addToTransactionPool, getTransactionPool, minRelayFee, updateTransactionPool} from './transactionPool.js';
 import {appendBlock, blocksFile, loadBlocks, saveChain, setAsideBlocks} from './storage.js';
@@ -57,8 +57,9 @@ const genesisBlock: Block = new Block(
 
 let blockchain: Block[] = [genesisBlock];
 
-// the unspent txOut of genesis block is set to unspentTxOuts on startup
-let unspentTxOuts: UnspentTxOut[] = processTransactions(blockchain[0].data, [], 0);
+// The UTXO set. It is never changed in place: every block makes a new one (processTransactions), so it is handed out
+// as is, frozen, instead of copied. Deep-copying it for every relayed transaction cost 73 ms at 20,000 outputs.
+let unspentTxOuts: UnspentTxOut[] = Object.freeze(processTransactions(blockchain[0].data, [], 0)) as UnspentTxOut[];
 
 // Undo data, one entry per block in `blockchain`: the outputs that block spent, as they were in the UTXO set. With it
 // a reorg rewinds the UTXO set to the fork point and validates only the new blocks, instead of the whole chain.
@@ -66,12 +67,12 @@ let undoData: UnspentTxOut[][] = [[]];
 
 const getBlockchain = (): Block[] => blockchain;
 
-const getUnspentTxOuts = (): UnspentTxOut[] => _.cloneDeep(unspentTxOuts);
+const getUnspentTxOuts = (): UnspentTxOut[] => unspentTxOuts;
 
 // and txPool should be only updated at the same time
 const setUnspentTxOuts = (newUnspentTxOut: UnspentTxOut[]) => {
     log.trace('UTXO set updated', {unspent: newUnspentTxOut.length});
-    unspentTxOuts = newUnspentTxOut;
+    unspentTxOuts = Object.freeze(newUnspentTxOut) as UnspentTxOut[];
 };
 
 const getLatestBlock = (): Block => blockchain[blockchain.length - 1];
@@ -275,7 +276,7 @@ const sendTransaction = (address: string, amount: number, fromCold = false, fee:
     addToTransactionPool(tx, getUnspentTxOuts());
     logger('txpool').info('Submitted transaction', {id: short(tx.id), to: short(address), amount, fee: getTxFee(tx, getUnspentTxOuts()),
         bytes: getTxSize(tx)});
-    broadCastTransactionPool();
+    broadcastTransactions([tx]);
     return tx;
 };
 
@@ -420,7 +421,7 @@ const hashMatchesDifficulty = (hash: string, difficulty: number): boolean => {
 // The outputs a block spends, as they are in the UTXO set before it: enough to undo the block later.
 const spentOutputs = (block: Block, utxos: UnspentTxOut[]): UnspentTxOut[] =>
     block.data.flatMap((tx) => tx.txIns)
-        .map((txIn) => utxos.find((u) => u.txOutId === txIn.txOutId && u.txOutIndex === txIn.txOutIndex))
+        .map((txIn) => findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, utxos))
         .filter((u) => u !== undefined);
 
 // Undo one block: remove the outputs it created (they carry its transaction ids), put back the ones it spent.
@@ -558,18 +559,18 @@ const loadStoredChain = (): void => {
 // Payments in blocks the node just abandoned would otherwise vanish: put back every one that is still valid on the new
 // chain (those the new chain already contains, or that now conflict with it, fail validation and are dropped).
 const returnToPool = (abandoned: Block[]): void => {
-    let returned = 0;
+    const returned: Transaction[] = [];
     for (const tx of abandoned.flatMap((block) => block.data.slice(1))) { // slice(1): not the coinbase
         try {
             addToTransactionPool(tx, getUnspentTxOuts());
-            returned++;
+            returned.push(tx);
         } catch (e) {
             // already in the new chain, spent differently there, or no longer fits the pool
         }
     }
-    if (returned > 0) {
-        logger('txpool').info('Returned transactions from abandoned blocks to the pool', {count: returned});
-        broadCastTransactionPool();
+    if (returned.length > 0) {
+        logger('txpool').info('Returned transactions from abandoned blocks to the pool', {count: returned.length});
+        broadcastTransactions(returned);
     }
 };
 
