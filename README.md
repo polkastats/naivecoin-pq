@@ -106,6 +106,11 @@ docker run -d --name bootstrap -v bootstrap:/data -p 6001:6001 -p 8080:8080 \
 docker exec naivecoin node -e "fetch('http://127.0.0.1:3001/balance').then(r => r.text()).then(console.log)"
 ```
 
+Keep the host's clock in sync (NTP): blocks more than a minute ahead of a node's clock are refused, so a node whose
+clock is off by a minute can't follow the chain, or has its blocks refused. Docker Desktop and WSL2 clocks drift after
+the machine sleeps. The node warns when its clock differs from a peer's by more than 30 s, and when it refuses an early
+block.
+
 Then open `http://<host>:8080/wallet/` and `http://<host>:8080/explorer/` (a bare `http://<host>:8080/` leads to the
 explorer). `docker compose up --build` starts a local three-node testnet (`docker-compose.yml`): node1 bootstraps,
 mines and runs a faucet. Open `http://localhost:8081/wallet/` and `http://localhost:8081/explorer/` (8082 and 8083 for

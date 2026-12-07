@@ -69,7 +69,7 @@ test('a peer serving invalid headers during sync is banned', async (t) => {
     const now = Math.round(Date.now() / 1000);
     const fake = { index: 1000, previousHash: 'cd'.repeat(32), timestamp: now, data: [], difficulty: 0, nonce: 0 };
     // (A hash in the message couldn't lie: blocks travel without one, the receiver computes it.)
-    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, timestamp: now + 3600 }; // an hour ahead
+    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, difficulty: 30 }; // no work behind it
     for (let round = 1; round <= 2; round++) {
         announce(ws, fake); // "I'm at block 1000"
         await waitFor(`query ${round}`, async () => queries === round);

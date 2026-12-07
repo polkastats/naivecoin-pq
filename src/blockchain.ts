@@ -379,8 +379,15 @@ const getOurChainWork = (): bigint => {
 };
 
 // At most a minute ahead of our clock. (How far back a timestamp may go is the median-time-past rule below.)
+// How far ahead of our clock a block's timestamp may be. A block further ahead is refused, but it isn't invalid for
+// good: it becomes acceptable once our clock catches up, or was simply mined by a node whose clock runs ahead. So the
+// sync code never counts it against a peer (p2p.ts). The limit stays tight on purpose: difficulty is retargeted every 10
+// blocks (100 s), and a timestamp minutes ahead would let a miner cut the difficulty for everyone.
+const MAX_FUTURE_SECONDS = 60;
+const isTooFarAhead = (timestamp: number): boolean => timestamp - MAX_FUTURE_SECONDS >= getCurrentTimestamp();
+
 const isValidTimestamp = (newBlock: BlockHeader, previousBlock: BlockHeader): boolean =>
-    newBlock.timestamp - 60 < getCurrentTimestamp();
+    !isTooFarAhead(newBlock.timestamp);
 
 // Median time past: the median timestamp of the last 11 blocks. A block's timestamp may not be older, so miners can't
 // drag the chain's clock backwards to skew difficulty (upstream only required "within 60 s of the parent"). Bitcoin
@@ -615,7 +622,7 @@ const handleReceivedTransaction = (transaction: Transaction, mayVerify?: (inputs
 
 export type {BlockHeader};
 export {
-    blockWork, isValidNextHeader, Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
+    blockWork, getCurrentTimestamp, isTooFarAhead, isValidNextHeader, MAX_FUTURE_SECONDS, Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs, addressUsed, receiveAddress,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,

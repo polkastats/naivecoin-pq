@@ -216,11 +216,11 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     serve([{ ...fake, index: tip.index }]); // claims the fork is at tip - 1, but previousHash is not that block's
     await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid header .*number=${tip.index}\\b`).test(A.log));
 
-    // 2. A block that links to A's tip but is dated an hour ahead. (Its hash can't lie: blocks travel without one,
-    // and the receiver computes it.)
+    // 2. A header that links to A's tip but claims difficulty 30 with no work behind it. (Its hash can't lie: the
+    // receiver computes it from the header's bytes.)
     announceFake();
     await waitFor('A asks a third time', async () => queries.length === 3);
-    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, timestamp: now + 3600 };
+    const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, difficulty: 30 };
     const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
     serve([forged]);
     await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid header .*number=${forged.index}\\b`).test(A.log));

@@ -60,6 +60,8 @@ and when it spends from an address it spends all of that address's coins if they
   (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins, and it answers only
   requests addressed to `localhost`, `127.0.0.1` or `::1` (`HTTP_ALLOWED_HOSTS`), so a web page can't reach it through
   DNS rebinding.
+- Nodes need clocks within a minute of each other (blocks further ahead are refused). A node whose clock is off can't
+  follow the chain or has its blocks refused; it warns its operator, and early blocks cost a peer no points.
 - A payer can still pay an address twice (the wallet then spends both coins together). Restoring a wallet from its
   seed finds addresses only up to a gap of 5 never-paid ones in a row. There is no watch-only derivation from a
   public key (no BIP 32 xpub for ML-DSA or SLH-DSA).

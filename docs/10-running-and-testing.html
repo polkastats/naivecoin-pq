@@ -320,7 +320,7 @@ the mined blocks.
 <tr><td>Serve strangers safely</td><td>The public API, its rate limit, peer limits and bans (<a href="#public-and-admin-apis">above</a>, <a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>)</td></tr>
 <tr><td>Give newcomers coins without inviting spam</td><td>The faucet and fees (<a href="#a-faucet">above</a>, <a href="06-transaction-pool.html#fees-and-a-full-pool">Chapter 6</a>)</td></tr>
 <tr><td>Resolve races cheaply and without losing payments</td><td>Fork-point sync, undo data, abandoned transactions back to the pool (<a href="07-p2p-network.html#starting-at-the-fork-point">Chapter 7</a>, <a href="06-transaction-pool.html#after-a-chain-switch">Chapter 6</a>)</td></tr>
-<tr><td>Keep honest time</td><td>Median time past (<a href="01-blockchain.html#validating-a-new-block">Chapter 1</a>)</td></tr>
+<tr><td>Keep honest time</td><td>Median time past, and a clock within a minute of the others': sync it with NTP; the node warns when it isn't (<a href="01-blockchain.html#validating-a-new-block">Chapter 1</a>, <a href="01-blockchain.html#clock-skew">clock skew</a>)</td></tr>
 </tbody>
 </table>
 </div>
@@ -381,12 +381,12 @@ ones.
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Binary frames that don't decode exactly and JSON junk are dropped (and blocks sent as JSON), 5&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
 <tr><td>Gossip</td><td>Each new payment reaches a peer as a message with just that transaction, never the whole pool</td></tr>
-<tr><td>Lying peer during sync</td><td>Announces block 1000, answers with headers beyond the node's chain, an unlinked header, a header from the future: each sync aborted, chain untouched</td></tr>
+<tr><td>Lying peer during sync</td><td>Announces block 1000, answers with headers beyond the node's chain, an unlinked header, a header claiming difficulty 30 with no work behind it: each sync aborted, chain untouched</td></tr>
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer, a peer serving invalid headers and a peer replaying a mined but invalid block: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick API requests but never for the wallet's and explorer's files (all through the LAN address)</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
 <tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback; the admin API refuses other host names (DNS rebinding), the public API doesn't</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
-<tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
+<tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code>; a peer whose clock is an hour ahead is warned about, and its early blocks, announced or met during a sync, are refused without points</td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
 <tr><td>Storage</td><td>The chain survives a restart; a torn last record is dropped and the file repaired; a tampered file is set aside and the node starts from genesis; a record that doesn't decode ends the readable chain, without a crash</td></tr>
 <tr><td>Log levels</td><td>The default <code>info</code> logs startup and mined blocks and nothing at debug level; <code>--log-level</code> beats <code>LOG_LEVEL</code>; per-module levels; an unknown level falls back to info with a warning</td></tr>

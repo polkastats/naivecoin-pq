@@ -6,7 +6,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { get, makeNode, post, RawPeer, rawPeer, announce, startNode, stopNode, waitFor } from './helpers.js';
+import { Block, calculateHash, getDifficulty } from '../../src/blockchain.js';
+import { addressFromSeed, newSeed } from '../../src/crypto.js';
+import { getCoinbaseTransaction } from '../../src/transaction.js';
+import { hexToBinary } from '../../src/util.js';
+import { get, makeNode, post, QUERY_HEADERS, RawPeer, rawPeer, announce, sendHeaders, startNode, stopNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-hello-'));
 const A = makeNode('A', 3131, 6131, dir);
@@ -61,14 +65,14 @@ test('another genesis or protocol version, or a malformed HELLO, is disconnected
 
 test('messages before HELLO are ignored, and a silent peer is dropped after 5 s', async () => {
     const ws = await rawPeer(A, null);
-    // An announcement of a taller chain would normally start a sync (QUERY_BLOCKS, type 5).
+    // An announcement of a heavier chain would normally start a sync (QUERY_HEADERS).
     announce(ws, { index: 99, previousHash: 'cd'.repeat(32), timestamp: 1, data: [], difficulty: 0, nonce: 0 });
     await waitFor('ignored', async () => /Ignored message before handshake .*type=RESPONSE_BLOCKCHAIN/.test(A.log));
     const t0 = Date.now();
     await closed(ws);
     assert.ok(Date.now() - t0 < 7000);
     await waitFor('timeout logged', async () => /Disconnected silent peer: no handshake in time .*after=5000ms/.test(A.log));
-    assert.ok(!types(ws).includes(5), 'no sync was started for an unidentified peer');
+    assert.ok(!types(ws).includes(QUERY_HEADERS), 'no sync was started for an unidentified peer');
 });
 
 test('a node that dials itself notices and hangs up', async () => {
@@ -76,3 +80,30 @@ test('a node that dials itself notices and hangs up', async () => {
     await waitFor('self-connection detected', async () => /connected to ourselves/.test(A.log));
     await waitFor('both ends closed', async () => (await get(A, '/peers')).length === 0);
 });
+
+test('a peer whose clock is an hour ahead: warned at the handshake, and its early blocks cost it nothing', async () => {
+    const now = Math.round(Date.now() / 1000);
+    const ws = await rawPeer(A, { time: now + 3600 });
+    await waitFor('clock warning', async () => /Clock differs from a peer's.*peerAhead=3[56]\d\ds/.test(A.log));
+
+    // Its mined block on A's tip, dated by its clock: an hour ahead of A's. Real proof of work, so only the time is wrong.
+    const chain: Block[] = await get(A, '/blocks');
+    const prev = chain.at(-1)!, index = prev.index + 1, difficulty = getDifficulty(chain), ts = now + 3600;
+    const data = [getCoinbaseTransaction(addressFromSeed(newSeed()), index)];
+    let nonce = 0;
+    while (!hexToBinary(calculateHash(index, prev.hash, ts, data, difficulty, nonce)).startsWith('0'.repeat(difficulty))) { nonce++; }
+    const early = new Block(index, calculateHash(index, prev.hash, ts, data, difficulty, nonce), prev.hash, ts, data, difficulty, nonce);
+    announce(ws, early);
+    await waitFor('refusal logged', async () => /Refused a block too far ahead of this machine's clock.*ahead=3[56]\d\ds/.test(A.log));
+
+    // The same block met during a sync, as a header: refused the same way, again without points.
+    announce(ws, { ...early, index: 1000, previousHash: 'cd'.repeat(32) });
+    await waitFor('A asks for headers', async () => types(ws).includes(QUERY_HEADERS));
+    sendHeaders(ws, [early]);
+    await waitFor('refused again', async () => (A.log.match(/Refused a block too far ahead/g) || []).length === 2);
+    assert.doesNotMatch(A.log, /Peer misbehaved/);
+    assert.equal(ws.readyState, WebSocket.OPEN, 'still connected');
+    assert.equal((await get(A, '/blocks')).length, chain.length);
+    ws.close();
+});
+

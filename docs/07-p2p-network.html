@@ -94,8 +94,9 @@ people who start their own chains. A peer with another genesis would look like a
 and a peer on an older protocol would misread our messages without either side noticing.
 </p>
 <p>So both sides now send <code>HELLO</code> first, and nothing else is processed until the other's arrives and checks out:</p>
-<pre><code>// 2: binary encoding; 3: proportional difficulty retarget; 4: announcements carry the chain's total work
-const PROTOCOL_VERSION = 4;
+<pre><code>// 2: binary encoding; 3: proportional difficulty retarget; 4: announcements carry the chain's total work;
+// 5: headers-first sync
+const PROTOCOL_VERSION = 5;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 
 // Why this HELLO is unacceptable, or null if it's fine.
@@ -105,13 +106,15 @@ const helloProblem = (hello: any): string | null =&gt; {
     if (hello.genesis !== getBlockchain()[0].hash) { return 'different genesis block: another network'; }
     if (typeof hello.nodeId !== 'string' || !/^[0-9a-f]{32}$/.test(hello.nodeId)) { return 'malformed node id'; }
     if (hello.nodeId === nodeId) { return 'connected to ourselves'; }
-    // ... url: optional, a ws:// or wss:// address of at most 200 characters
+    // ... url: optional, a ws:// or wss:// address of at most 200 characters; time: optional, an integer
     return null;
 };</code></pre>
 <p>
 Any problem closes the connection, with the reason in the log. A peer that sends nothing within 5 seconds is dropped
 too, so idle connections can't hold slots. The optional <code>url</code> is the sender's own dialable address, from
-the <code>P2P_URL</code> setting. Peer discovery uses it to tell other nodes where to find this one.
+the <code>P2P_URL</code> setting. Peer discovery uses it to tell other nodes where to find this one. The optional
+<code>time</code> is the sender's clock: a node warns when a peer's differs from its own by more than 30 seconds
+(<a href="01-blockchain.html#clock-skew">Chapter 1</a>).
 </p>
 <div class="callout lesson"><span class="callout-title">Lesson: version the protocol before you need to</span>
 This project changed its wire format twice in one week: block locators replaced <code>{"from": 0}</code>, and versioned
@@ -240,7 +243,8 @@ points for invalid data:
 <tr><td>An announced block with an invalid structure</td><td class="num">10</td></tr>
 <tr><td>An announced block with real proof of work but invalid transactions (again, if replayed)</td><td class="num">50</td></tr>
 <tr><td>A sync answer that doesn't start right after a block we hold</td><td class="num">20</td></tr>
-<tr><td>An invalid block during sync (hash, proof of work, links, difficulty, timestamp)</td><td class="num">50</td></tr>
+<tr><td>An invalid header or block during sync (proof of work, links, difficulty, median time)</td><td class="num">50</td></tr>
+<tr><td>A block more than a minute ahead of our clock (early, not invalid: <a href="01-blockchain.html#clock-skew">Chapter 1</a>)</td><td class="num">0</td></tr>
 </tbody>
 </table>
 </div>
