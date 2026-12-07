@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { addressFromSeed, childSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
+import { accountSeed, addressFromSeed, childSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
 import { seedToPhrase } from '../../src/keystore.js';
 import { Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { get, makeNode, post, sleep, startNode, waitFor } from '../integration/helpers.js';
@@ -216,7 +216,31 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await refresh('22', '6');
     assert.deepEqual(await amounts(hotAt(3)), [10], 'the faucet paid the fresh address');
 
-    // 7. Lock and unlock: a wrong password is refused, the right one opens the same wallet.
+    // 7. A second account: its own addresses, from the same phrase. Pay it from the first.
+    const answer = (...answers: string[]) => page(`(() => { const a = ${JSON.stringify(answers)}; window.prompt = () => a.shift(); })()`);
+    const useAccount = (index: number) => page(`(() => { const s = document.getElementById('account'); s.value = '${index}';
+        s.dispatchEvent(new Event('change')); })()`);
+    const accountNames = (): Promise<string[]> => page(`[...document.getElementById('account').options].map((o) => o.textContent)`);
+    await answer('Savings');
+    await page(`document.getElementById('add-account').click()`);
+    const savings = addressFromSeed(childSeed(accountSeed(seed, 1), 0));
+    await waitFor('the new account on screen', async () => (await text('hot-address')) === savings, 30000);
+    assert.deepEqual(await accountNames(), ['Account 1', 'Savings']);
+    assert.equal(await text('hot-balance'), '0');
+    await useAccount(0);
+    await waitFor('back on the first account', async () => (await text('hot-balance')) === '22', 30000);
+    await send(savings, 5, 'hot', 1);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    await refresh('16', '6');
+    await useAccount(1);
+    await waitFor('the payment arrived', async () => (await text('hot-balance')) === '5', 30000);
+    await answer('Rainy day');
+    await page(`document.getElementById('rename-account').click()`);
+    await waitFor('renamed', async () => (await accountNames())[1] === 'Rainy day');
+    await useAccount(0);
+    await waitFor('first account again', async () => (await text('hot-balance')) === '16', 30000);
+
+    // 8. Lock and unlock: a wrong password is refused, the right one opens the same wallet.
     await page(`document.getElementById('lock').click()`);
     await waitFor('locked', () => shown('unlock'));
     assert.equal(await text('hot-balance'), '–', 'nothing left on screen');
@@ -226,9 +250,10 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await fill({ password: PASSWORD });
     await submit('unlock-form');
     await ready();
-    assert.equal(await text('hot-balance'), '22');
+    assert.equal(await text('hot-balance'), '16');
+    assert.deepEqual(await accountNames(), ['Account 1', 'Rainy day'], 'accounts are in the wallet file');
 
-    // 8. Showing the recovery phrase, and changing the password, ask for the password again.
+    // 9. Showing the recovery phrase, and changing the password, ask for the password again.
     await page(`document.getElementById('show-phrase').click()`);
     await fill({ 'reauth-password': PASSWORD });
     await submit('reauth-form');
@@ -241,7 +266,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await submit('reauth-form');
     await waitFor('password changed', async () => /Password changed/.test(await status()), 20000);
 
-    // 9. Export, remove, and import the file again; then remove, and import from the recovery phrase.
+    // 10. Export, remove, and import the file again; then remove, and import from the recovery phrase.
     const exported: string = await page(`localStorage.getItem('naivecoin-pq-wallet')`);
     await page(`window.confirm = () => true; document.getElementById('forget').click()`);
     await waitFor('removed', () => shown('welcome'));
@@ -255,7 +280,8 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await fill({ 'import-file-password': NEW_PASSWORD });
     await submit('import-file-form');
     await ready();
-    assert.equal(await text('hot-balance'), '22');
+    assert.equal(await text('hot-balance'), '16');
+    assert.deepEqual(await accountNames(), ['Account 1', 'Rainy day']);
 
     await page(`window.confirm = () => true; document.getElementById('forget').click()`);
     await waitFor('removed again', () => shown('welcome'));
@@ -264,10 +290,11 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await submit('import-phrase-form');
     await choosePassword(PASSWORD);
     await ready(); // no phrase step: it came as one
-    assert.equal(await text('hot-balance'), '22');
-    assert.equal(await text('hot-address'), hotAt(4), 'the same wallet, found again from its phrase alone');
+    assert.equal(await text('hot-balance'), '16');
+    assert.equal(await text('hot-address'), hotAt(5), 'the same wallet, found again from its phrase alone');
+    assert.deepEqual(await accountNames(), ['Account 1', 'Account 2'], 'the used second account is found too (its name was only in the file)');
 
-    // 10. The page's headers: the strictest policy, and the page above ran without a single violation of it.
+    // 11. The page's headers: the strictest policy, and the page above ran without a single violation of it.
     const headers = (await fetch(`http://127.0.0.1:${A.http}/wallet/`)).headers;
     const csp = headers.get('content-security-policy') ?? '';
     for (const rule of ["default-src 'none'", "frame-ancestors 'none'", "connect-src 'self'", "style-src 'self'"]) {
@@ -278,7 +305,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     assert.equal(headers.get('x-content-type-options'), 'nosniff');
     assert.deepEqual(pageErrors, [], 'no errors and no policy violations in the wallet');
 
-    // 11. The explorer: latest blocks, a block's transactions, an address found by search.
+    // 12. The explorer: latest blocks, a block's transactions, an address found by search.
     await page(`location.href = '/explorer/'`);
     await waitFor('explorer shows the latest blocks', async () => (await page('document.body.dataset.view').catch(() => null)) === 'blocks', 20000);
     const chain = await get(A, '/blocks');

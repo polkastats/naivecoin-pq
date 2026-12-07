@@ -7,7 +7,7 @@
 // The wallet is stored encrypted (the wallet file, under WALLET_KEY): the seed exists in clear only in memory, while
 // unlocked. Like the node's wallet (src/wallet.ts), it pays each address once: every payment received and every
 // change output goes to a fresh one.
-import { addressFromSeed, childSeed, coldAddressFromSeed, getTransactionId, newSeed, signCold, signHybrid } from './crypto.js';
+import { accountSeed, addressFromSeed, childSeed, coldAddressFromSeed, getTransactionId, newSeed, signCold, signHybrid } from './crypto.js';
 import { encodeTransaction } from './encoding.js';
 import { createWallet, openWallet, passwordProblem, phraseToSeed, sealWallet, seedToPhrase } from './keystore.js';
 
@@ -20,8 +20,10 @@ const GAP = 5; // unpaid addresses in a row that end the search for more, as in 
 const $ = (id) => document.getElementById(id);
 
 let unlocked = null;  // { data: {seed, accounts, contacts}, key, kdf } while unlocked; null when locked
-let pending = null;   // a wallet being created or imported: { seed, phrase: whether to show and check the phrase, migrate }
-let derived = { hot: [], cold: [] }; // the open seed's addresses, by index
+let pending = null;   // a wallet being created or imported: { seed, phrase: whether to show and check the phrase, migrate, discover }
+let current = 0;      // the account on screen
+const derivedFor = new Map(); // per account: its addresses so far, { hot: [], cold: [] }, by index
+let derived = { hot: [], cold: [] }; // the current account's
 let wallet = null;    // { hot, cold }: per address, in index order, { address, index, used, unspentTxOuts }
 
 const api = async (path, body) => {
@@ -34,7 +36,8 @@ const api = async (path, body) => {
 
 const setStatus = (message, kind = '') => { $('status').textContent = message; $('status').className = kind; };
 const paint = () => new Promise((resolve) => setTimeout(resolve, 30)); // let the page update before slow crypto
-const seed = () => unlocked.data.seed;
+const walletSeed = () => unlocked.data.seed;                 // what the recovery phrase spells
+const seed = () => accountSeed(walletSeed(), current);       // the current account's: its addresses' parent
 
 // One screen at a time; the unlocked wallet is its own.
 const SCREENS = ['insecure', 'welcome', 'migrate', 'set-password', 'phrase', 'verify', 'import', 'unlock', 'wallet-ui'];
@@ -51,8 +54,8 @@ const save = async () => localStorage.setItem(WALLET_KEY, JSON.stringify(await s
 // ---- creating, importing, migrating ------------------------------------------------------------------------------------
 
 // A new or imported seed: choose a password, then (unless it came as a phrase) write down and check the phrase.
-const startNew = (seedHex, { phrase = true, migrate = false } = {}) => {
-  pending = { seed: seedHex, phrase, migrate };
+const startNew = (seedHex, { phrase = true, migrate = false, discover = false } = {}) => {
+  pending = { seed: seedHex, phrase, migrate, discover };
   $('password-form').reset();
   passwordHint();
   show('set-password');
@@ -88,11 +91,27 @@ const showVerify = () => {
   $(`verify-${pending.check[0]}`).focus();
 };
 
+// A restored seed may have used more accounts than the first: look at each next one until one was never paid, as BIP44
+// wallets do. An account counts as used if any of its first GAP hot or cold addresses was ever paid.
+const discoverAccounts = async (seedHex) => {
+  const accounts = [{ index: 0, name: 'Account 1' }];
+  for (let a = 1; ; a++) {
+    setStatus(`Looking for your accounts… (account ${a + 1})`);
+    await paint();
+    const s = accountSeed(seedHex, a), batch = [];
+    for (let i = 0; i < GAP; i++) { batch.push(addressFromSeed(childSeed(s, i))); }
+    for (let i = 0; i < GAP; i++) { await paint(); batch.push(coldAddressFromSeed(childSeed(s, i))); }
+    if (!(await api('/addresses', { addresses: batch })).addresses.some((x) => x.used)) { return accounts; }
+    accounts.push({ index: a, name: `Account ${a + 1}` });
+  }
+};
+
 // Encrypt and store the pending wallet, then open it.
 const finishNew = async () => {
+  const accounts = pending.discover ? await discoverAccounts(pending.seed) : [{ index: 0, name: 'Account 1' }];
   setStatus('Encrypting your wallet…');
   await paint();
-  const { file, unlocked: u } = await createWallet({ seed: pending.seed, accounts: [{ index: 0, name: 'Account 1' }], contacts: [] }, pending.password);
+  const { file, unlocked: u } = await createWallet({ seed: pending.seed, accounts, contacts: [] }, pending.password);
   localStorage.setItem(WALLET_KEY, JSON.stringify(file));
   if (pending.migrate) { localStorage.removeItem(LEGACY_KEY); }
   setStatus(pending.migrate ? 'Your wallet is encrypted now, and the plain copy is gone.' : 'Your wallet is ready.', 'good');
@@ -102,7 +121,7 @@ const finishNew = async () => {
 
 $('go-create').addEventListener('click', () => startNew(newSeed()));
 $('go-import').addEventListener('click', () => { setStatus(''); show('import'); });
-$('go-migrate').addEventListener('click', () => startNew(localStorage.getItem(LEGACY_KEY), { migrate: true }));
+$('go-migrate').addEventListener('click', () => startNew(localStorage.getItem(LEGACY_KEY), { migrate: true, discover: true }));
 for (const b of document.querySelectorAll('.back')) {
   b.addEventListener('click', () => { setStatus(''); show(localStorage.getItem(LEGACY_KEY) ? 'migrate' : 'welcome'); });
 }
@@ -152,7 +171,7 @@ $('import-phrase-form').addEventListener('submit', (event) => {
   if (s === null) { setStatus('That isn\'t a valid 24-word recovery phrase: check each word and the order.', 'bad'); return; }
   $('import-phrase-form').reset();
   setStatus('');
-  startNew(s, { phrase: false }); // they have the phrase already
+  startNew(s, { phrase: false, discover: true }); // they have the phrase already
 });
 
 $('import-seed-form').addEventListener('submit', (event) => {
@@ -161,7 +180,7 @@ $('import-seed-form').addEventListener('submit', (event) => {
   if (!/^[0-9a-f]{64}$/.test(hex)) { setStatus('A seed is exactly 64 hex characters.', 'bad'); return; }
   $('import-seed-form').reset();
   setStatus('');
-  startNew(hex); // and write down its recovery phrase
+  startNew(hex, { discover: true }); // and write down its recovery phrase
 });
 
 // ---- unlocking and locking -------------------------------------------------------------------------------------------
@@ -183,7 +202,10 @@ $('unlock-form').addEventListener('submit', async (event) => {
 // Forget everything held in memory and on screen; the encrypted file stays.
 const lock = (message = '') => {
   unlocked = null;
+  current = 0;
+  derivedFor.clear();
   derived = { hot: [], cold: [] };
+  $('account').replaceChildren();
   wallet = null;
   delete document.body.dataset.ready;
   for (const id of ['hot-address', 'cold-address', 'hot-balance', 'cold-balance']) { $(id).textContent = '–'; }
@@ -246,7 +268,7 @@ $('reauth-form').addEventListener('submit', async (event) => {
 });
 
 $('show-phrase').addEventListener('click', () => reauth(async () => {
-  $('settings-words').replaceChildren(...wordList(seedToPhrase(seed()).split(' ')));
+  $('settings-words').replaceChildren(...wordList(seedToPhrase(walletSeed()).split(' ')));
   $('settings-words').hidden = false;
   setStatus('Your recovery phrase is on screen: make sure nobody else can see it. It hides when the wallet locks.');
 }));
@@ -263,6 +285,53 @@ $('change-password').addEventListener('click', () => reauth(async () => {
   unlocked = u;
   setStatus('Password changed. Wallet files exported before still open with the old one.', 'good');
 }));
+
+// ---- accounts --------------------------------------------------------------------------------------------------------
+
+const accountName = (index) => unlocked.data.accounts.find((a) => a.index === index)?.name ?? `Account ${index + 1}`;
+
+const renderAccounts = () => {
+  $('account').replaceChildren(...unlocked.data.accounts.slice().sort((a, b) => a.index - b.index)
+    .map((a) => Object.assign(document.createElement('option'), { value: String(a.index), textContent: a.name, selected: a.index === current })));
+};
+
+const useAccount = async (index) => {
+  current = index;
+  if (!derivedFor.has(index)) { derivedFor.set(index, { hot: [], cold: [] }); }
+  derived = derivedFor.get(index);
+  wallet = null;
+  renderAccounts();
+  for (const id of ['hot-address', 'cold-address']) { $(id).textContent = 'finding…'; }
+  for (const id of ['hot-balance', 'cold-balance']) { $(id).textContent = '–'; }
+  await paint();
+  await refresh();
+};
+
+// A name for an account: what the person typed, trimmed and at most 40 characters, or null.
+const askName = (question, initial) => {
+  const name = (prompt(question, initial) ?? '').trim().slice(0, 40);
+  return name === '' ? null : name;
+};
+
+$('account').addEventListener('change', () => useAccount(Number($('account').value)).catch((e) => setStatus(e.message, 'bad')));
+
+$('add-account').addEventListener('click', async () => {
+  const index = Math.max(...unlocked.data.accounts.map((a) => a.index)) + 1;
+  const name = askName('Name for the new account:', `Account ${index + 1}`);
+  if (name === null) { return; }
+  unlocked.data.accounts.push({ index, name });
+  await save();
+  setStatus(`Account "${name}" created.`, 'good');
+  await useAccount(index);
+});
+
+$('rename-account').addEventListener('click', async () => {
+  const name = askName('New name for this account:', accountName(current));
+  if (name === null) { return; }
+  unlocked.data.accounts.find((a) => a.index === current).name = name;
+  await save();
+  renderAccounts();
+});
 
 // ---- the unlocked wallet ---------------------------------------------------------------------------------------------
 
@@ -299,8 +368,9 @@ const fresh = (kind, avoid = []) => wallet[kind].find((a) => !a.used && !avoid.i
 
 const refresh = async () => {
   if (!unlocked) { return; }
+  const account = current;
   const scanned = { hot: await scan('hot'), cold: await scan('cold') };
-  if (!unlocked) { return; } // locked meanwhile
+  if (!unlocked || account !== current) { return; } // locked, or another account chosen, meanwhile
   wallet = scanned;
   const sum = (kind) => wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
   $('hot-address').textContent = fresh('hot');
@@ -311,13 +381,10 @@ const refresh = async () => {
 
 const openMain = async (u) => {
   unlocked = u;
-  derived = { hot: [], cold: [] };
+  derivedFor.clear();
   lastActivity = Date.now();
   show('wallet-ui');
-  $('hot-address').textContent = 'finding…';
-  $('cold-address').textContent = 'deriving…';
-  await paint();
-  await refresh();
+  await useAccount(0);
   document.body.dataset.ready = 'true';
   // Default the fee to what testnet miners ask (1), or more if this node asks more. A node that relays fee-0
   // payments may still find no miner that takes them; such a payment waits an hour in the pools, then is dropped.
