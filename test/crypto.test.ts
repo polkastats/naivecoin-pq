@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { sha3_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
 import {
-  addressFromSeed, HybridWitness, keysFromSeed, newSeed, signHybrid, SIZES, verifyHybrid, verifyWitness,
+    HybridWitness, SIZES, addressFromSeed, checksumAddress, keysFromSeed, newSeed, parseAddress, signHybrid, verifyHybrid, verifyWitness,
 } from '../src/crypto.js';
 
 const seed = newSeed();
@@ -94,3 +94,24 @@ test('same seed -> same address; different seeds -> different addresses', () => 
   assert.equal(addressFromSeed(seed), address);
   assert.notEqual(addressFromSeed(newSeed()), address);
 });
+
+test('checksummed addresses: the case of the letters carries a checksum, the hex stays the same', () => {
+    const address = addressFromSeed(newSeed()), shown = checksumAddress(address);
+    assert.equal(shown.toLowerCase(), address);
+    assert.equal(shown.slice(0, 2), address.slice(0, 2), 'the version byte is digits');
+    assert.match(shown, /[A-F]/);
+    assert.match(shown, /[a-f]/);
+    assert.equal(checksumAddress(shown), shown);
+    // Lowercase (no checksum), uppercase (no checksum) and the checksummed form all spell the plain address.
+    for (const input of [address, shown, address.toUpperCase(), `  ${shown}\n`]) {
+        assert.equal(parseAddress(input), address, input);
+    }
+    // One letter in the wrong case: the checksum no longer matches.
+    const at = [...shown].findIndex((c, i) => i > 1 && /[a-fA-F]/.test(c));
+    const typo = shown.slice(0, at) + (shown[at] === shown[at].toUpperCase() ? shown[at].toLowerCase() : shown[at].toUpperCase()) + shown.slice(at + 1);
+    assert.equal(parseAddress(typo), null);
+    for (const bad of ['', 'nope', address.slice(0, 65), address + '0', '03' + address.slice(2), null, 42, { a: 1 }]) {
+        assert.equal(parseAddress(bad), null, String(bad));
+    }
+});
+

@@ -8,6 +8,7 @@ import {
     getBlockchain, getColdBalance, getDifficulty, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction,
     loadStoredChain, MAX_BLOCK_BYTES, receiveAddress, sendTransaction, startMining
 } from './blockchain.js';
+import {parseAddress} from './crypto.js';
 import {decodeTransaction, encodeBlock, encodeTransaction} from './encoding.js';
 import {faucetInfo, payFromFaucet} from './faucet.js';
 import {logConfigProblem, logger, short} from './log.js';
@@ -156,6 +157,7 @@ const publicRoutes = (): express.Router => {
     });
 
     router.get('/address/:address', (req, res) => {
+        req.params.address = parseAddress(req.params.address) ?? req.params.address; // checksummed (mixed case) too
         if (!isValidAddress(req.params.address)) {
             res.status(400).send('invalid address');
             return;
@@ -217,7 +219,7 @@ const publicRoutes = (): express.Router => {
     });
 
     router.post('/faucet', (req, res) => {
-        const {status, body} = payFromFaucet(req.body?.address, req.ip, (address, amount) => sendTransaction(address, amount));
+        const {status, body} = payFromFaucet(parseAddress(req.body?.address) ?? req.body?.address, req.ip, (address, amount) => sendTransaction(address, amount));
         res.status(status).send(body);
     });
 
@@ -278,7 +280,7 @@ const adminRoutes = (): express.Router => {
     });
 
     router.post('/mineTransaction', async (req, res) => {
-        const address = req.body.address;
+        const address = parseAddress(req.body.address) ?? req.body.address;
         const amount = req.body.amount;
         try {
             const resp = await generatenextBlockWithTransaction(address, amount);
@@ -291,7 +293,7 @@ const adminRoutes = (): express.Router => {
 
     router.post('/sendTransaction', (req, res) => {
         try {
-            const address = req.body.address;
+            const address = parseAddress(req.body.address) ?? req.body.address; // as a wallet shows it, checksummed
             const amount = req.body.amount;
             const from = req.body.from ?? 'hot'; // spend from the hot (hybrid) or the cold (SLH-DSA) address
             const fee = req.body.fee ?? minRelayFee;

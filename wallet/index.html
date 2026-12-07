@@ -162,12 +162,20 @@
       <form id="send">
         <div class="grid">
           <div><label for="receiver">Receiver address</label><input id="receiver" class="mono" required autocomplete="off" spellcheck="false"></div>
-          <div><label for="amount">Amount</label><input id="amount" type="number" min="1" step="1" required></div>
+          <div><label for="amount">Amount</label><div class="row nowrap"><input id="amount" type="number" min="1" step="1" required><button id="max" type="button">Max</button></div></div>
           <div><label for="fee">Fee</label><input id="fee" type="number" min="0" step="1" value="1" required></div>
           <div><label for="from">From</label><select id="from"><option value="hot">Hot</option><option value="cold">Cold</option></select></div>
         </div>
-        <div class="row gap"><button id="send-button" class="primary" type="submit">Sign and send</button></div>
+        <div class="row gap"><button id="send-button" class="primary" type="submit">Review payment</button></div>
       </form>
+      <div id="review" hidden>
+        <h3>Check the payment</h3>
+        <dl id="review-details" class="review"></dl>
+        <ul id="review-warnings" class="warnings"></ul>
+        <div class="row gap"><button id="confirm-send" class="primary" type="button">Sign and send</button><button id="review-back" type="button">Back</button></div>
+      </div>
+      <h3 id="payments-title" hidden>Payments sent</h3>
+      <ul id="payments" class="payments"></ul>
     </section>
 
     <section id="settings">

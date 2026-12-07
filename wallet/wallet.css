@@ -32,7 +32,14 @@ details { margin: 16px 0 0; }
 summary { cursor: pointer; font-size: 14px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .gap { margin-top: 12px; }
-.grid { display: grid; grid-template-columns: 1fr 110px 90px 110px; gap: 0 12px; }
+.grid { display: grid; grid-template-columns: 1fr 160px 90px 110px; gap: 0 12px; }
+.nowrap { flex-wrap: nowrap; }
+.review { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; }
+.review dt { color: var(--muted); }
+.review dd { margin: 0; }
+.warnings { margin: 8px 0; padding-left: 1.2em; color: var(--bad); }
+.warnings:empty { display: none; }
+.payments { margin: 8px 0 0; padding-left: 1.2em; font-size: 14px; }
 .words { columns: 4 8em; margin: 12px 0; padding-left: 2.2em; font: 14px/1.8 ui-monospace, "Cascadia Code", Consolas, monospace; }
 #status { margin: 12px 0 0; min-height: 1.5em; }
 #status.bad { color: var(--bad); }

@@ -419,6 +419,31 @@ keeps each one whose first five hot or cold addresses were ever paid, stopping a
 wallets do; their names come back as "Account 2", "Account 3", …. Moving coins between accounts is a payment like any
 other, to the other account's receive address.
 </p>
+<h3 id="sending">Sending</h3>
+<p>
+The wallet does one job: move value from you to someone else. Every step of it is there to stop a payment going
+wrong.
+</p>
+<ul>
+<li><strong>A checksum you can't see.</strong> An address is 66 hex characters with no checksum, so a single mistyped
+character used to send the coins to an address nobody has the keys for. The wallet shows addresses with a checksum in
+the case of their letters, as Ethereum's EIP-55 does: letter <em>i</em> of the 64 hex characters after the version byte
+is a capital if hex digit <em>i</em> of SHA3-256(the lowercase address) is 8 or more. A mixed-case address whose case
+doesn't match is refused before anything else happens. An address has about 24 letters, so a typo slips through about
+once in 16 million. The chain never sees any of this: the hex is the same, and the node turns a checksummed address
+back into lowercase (<code>parseAddress</code>, also in its API). A lowercase address has no checksum, and is taken as
+it is.</li>
+<li><strong>A review before signing.</strong> The form only <em>chooses</em> the coins. A review shows the account and
+kind paid from, the receiver (and if it's one of your own accounts), the amount, the fee, the total and the balance
+left; only <em>Sign and send</em> signs. It warns when the receiver was <strong>already paid</strong> (wallets hand out
+a new address for every payment: paying one again links your payments, and if its owner has spent from it, its keys
+are public), when you'd pay this same account, when the fee is more than the amount, and when there is no fee.</li>
+<li><strong>Max</strong> fills in everything one payment can carry, less the fee.</li>
+<li><strong>Until a block includes it.</strong> Each payment is listed as <em>waiting to be mined</em>, then
+<em>confirmed</em>, or <em>dropped</em> if no miner took it within the hour pools keep a payment
+(<a href="06-transaction-pool.html#double-spends-inside-the-pool">Chapter 6</a>). The page asks the pool first, then the
+chain, so a payment mined between the two questions still reads as confirmed.</li>
+</ul>
 <h3 id="the-pages-own-defenses">The page's own defenses</h3>
 <p>
 A wallet page holds keys, so it gets the strictest headers a page can have (<code>src/main.ts</code>):

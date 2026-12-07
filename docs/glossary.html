@@ -51,6 +51,8 @@
 <dd>A well-known node address (<code>PEERS</code>) that a new node dials first, to learn the rest of the network from it by peer exchange. <a href="07-p2p-network.html#finding-peers">Ch. 7</a></dd>
 <dt>Browser wallet</dt>
 <dd>The wallet page every node serves at <code>/wallet/</code>. The seed, keys and signing stay in the browser; the node receives only signed transactions (<code>POST /transaction</code>). <a href="05-wallet.html#a-wallet-in-the-browser">Ch. 5</a></dd>
+<dt>Checksummed address</dt>
+<dd>An address shown with a checksum in the case of its letters (as Ethereum's EIP-55): a mixed-case address whose case doesn't match is refused, so a typo can't send coins to nobody. The chain only ever sees the lowercase hex. <a href="05-wallet.html#sending">Ch. 5</a></dd>
 <dt>Child seed</dt>
 <dd>The seed of the wallet's address number <em>i</em>: the wallet seed itself for 0, otherwise <code>SHA3-256(seed ‖ "naivecoin-pq-address" ‖ i)</code>. One wallet seed gives any number of addresses. <a href="05-wallet.html#fresh-addresses">Ch. 5</a></dd>
 <dt>Coinbase</dt>

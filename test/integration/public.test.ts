@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addressFromSeed, newSeed } from '../../src/crypto.js';
+import { addressFromSeed, checksumAddress, newSeed } from '../../src/crypto.js';
 import { UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
 import { alive, bytes, get, getRaw, makeNode, post, startNode, stopNode, TestNode, waitFor } from './helpers.js';
@@ -33,6 +33,7 @@ test('the public API serves chain reads, the wallet and transaction submission',
     assert.equal((await getRaw(P, '/wallet/crypto.js')).status, 200);
     assert.equal((await get(P, `/block/${genesis}`)).index, 0);
     const utxos: UnspentTxOut[] = (await get(P, `/address/${mine}`)).unspentTxOuts;
+    assert.deepEqual((await get(P, `/address/${checksumAddress(mine)}`)).unspentTxOuts, utxos, 'checksummed, as a wallet shows it');
     assert.deepEqual(utxos.map((u) => u.amount), [20]);
     assert.deepEqual(await get(P, '/transactionPool'), []);
 
