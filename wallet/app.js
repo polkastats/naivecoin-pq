@@ -25,7 +25,6 @@ let unlocked = null;  // { data: {seed, accounts, contacts}, key, kdf } while un
 let pending = null;   // a wallet being created or imported: { seed, phrase: whether to show and check the phrase, migrate, discover }
 let current = 0;      // the account on screen
 const derivedFor = new Map(); // per account: its addresses so far, { hot: [], cold: [] }, by index
-let derived = { hot: [], cold: [] }; // the current account's
 let wallet = null;    // { hot, cold }: per address, in index order, { address, index, used, unspentTxOuts }
 let plan = null;      // a payment chosen and on review, not signed yet
 const payments = [];  // this session's payments: { id, amount, to, state: 'waiting' | 'confirmed' | 'dropped' }
@@ -213,13 +212,14 @@ const lock = (message = '') => {
   setSendForm(true);
   current = 0;
   derivedFor.clear();
-  derived = { hot: [], cold: [] };
   $('account').replaceChildren();
   wallet = null;
   delete document.body.dataset.ready;
   for (const id of ['hot-address', 'cold-address', 'hot-balance', 'cold-balance']) { $(id).textContent = '–'; }
   $('settings-words').replaceChildren();
   $('settings-words').hidden = true;
+  $('contacts').replaceChildren();
+  resetContactForm();
   $('reauth-form').hidden = true;
   $('send').reset();
   setStatus(message);
@@ -306,10 +306,9 @@ const renderAccounts = () => {
 
 const useAccount = async (index) => {
   current = index;
-  if (!derivedFor.has(index)) { derivedFor.set(index, { hot: [], cold: [] }); }
-  derived = derivedFor.get(index);
   wallet = null;
   renderAccounts();
+  renderPicker();
   for (const id of ['hot-address', 'cold-address']) { $(id).textContent = 'finding…'; }
   for (const id of ['hot-balance', 'cold-balance']) { $(id).textContent = '–'; }
   await paint();
@@ -340,18 +339,20 @@ $('rename-account').addEventListener('click', async () => {
   unlocked.data.accounts.find((a) => a.index === current).name = name;
   await save();
   renderAccounts();
+  renderPicker();
 });
 
 // ---- the unlocked wallet ---------------------------------------------------------------------------------------------
 
-const addressAt = async (kind, index) => {
-  const list = derived[kind];
+const addressAt = async (kind, index, account = current) => {
+  if (!derivedFor.has(account)) { derivedFor.set(account, { hot: [], cold: [] }); }
+  const list = derivedFor.get(account)[kind];
   while (list.length <= index) {
     if (kind === 'cold') { await paint(); } // SLH-DSA key generation: about 0.3 s per address
     // Another scan may have derived more while this one waited: number the next address only now, so no index is
     // derived twice.
     if (list.length > index) { break; }
-    const child = childSeed(seed(), list.length);
+    const child = childSeed(accountSeed(walletSeed(), account), list.length);
     list.push(kind === 'hot' ? addressFromSeed(child) : coldAddressFromSeed(child));
   }
   return list[index];
@@ -359,11 +360,11 @@ const addressAt = async (kind, index) => {
 
 // Ask the node about this wallet's addresses until GAP in a row were never paid. Each round derives only as many as
 // could still complete that run: cold addresses are slow to derive.
-const scan = async (kind) => {
+const scan = async (kind, account = current) => {
   const found = [];
   for (let unpaid = 0; unpaid < GAP;) {
     const batch = [];
-    for (let i = 0; i < GAP - unpaid; i++) { batch.push(await addressAt(kind, found.length + i)); }
+    for (let i = 0; i < GAP - unpaid; i++) { batch.push(await addressAt(kind, found.length + i, account)); }
     for (const a of (await api('/addresses', { addresses: batch })).addresses) {
       found.push({ ...a, index: found.length });
       unpaid = a.used ? 0 : unpaid + 1;
@@ -394,6 +395,7 @@ const openMain = async (u) => {
   lastActivity = Date.now();
   show('wallet-ui');
   await useAccount(0);
+  await renderContacts();
   document.body.dataset.ready = 'true';
   // Default the fee to what testnet miners ask (1), or more if this node asks more. A node that relays fee-0
   // payments may still find no miner that takes them; such a payment waits an hour in the pools, then is dropped.
@@ -478,7 +480,8 @@ const showReview = async (p) => {
   const mine = whose(p.receiver);
   const rows = [
     ['From', `${accountName(p.account)}, ${p.kind}`],
-    ['To', checksumAddress(p.receiver) + (mine === null ? '' : ` (your account "${accountName(mine)}")`)],
+    ['To', (contactFor(p.receiver) ? `${contactFor(p.receiver).name}: ` : '') + checksumAddress(p.receiver)
+      + (mine === null ? '' : ` (your account "${accountName(mine)}")`)],
     ['Amount', String(p.amount)],
     ['Fee', String(p.fee)],
     ['Total', String(p.amount + p.fee)],
@@ -488,8 +491,10 @@ const showReview = async (p) => {
     [Object.assign(document.createElement('dt'), { textContent: k }), Object.assign(document.createElement('dd'), { textContent: v })]));
   const warnings = [];
   if (info.used && mine === null) {
-    warnings.push('This address was already paid. Wallets hand out a new address for every payment: ask the receiver for a fresh ' +
-      'one. Paying an address again links your payments, and if its owner has spent from it, its keys are already public.');
+    const contact = contactFor(p.receiver);
+    warnings.push('This address was already paid. Wallets hand out a new address for every payment: ask ' +
+      (contact ? `${contact.name} for a fresh one, and update the contact` : 'the receiver for a fresh one') +
+      '. Paying an address again links your payments, and if its owner has spent from it, its keys are already public.');
   }
   if (mine === p.account) { warnings.push('This address belongs to this same account: you would pay yourself, and only the fee would leave.'); }
   if (p.fee > p.amount) { warnings.push('The fee is more than the amount.'); }
@@ -522,6 +527,130 @@ $('send').addEventListener('submit', async (event) => {
     setStatus(e.message, 'bad');
   }
 });
+
+// ---- contacts -----------------------------------------------------------------------------------------------------------
+// Kept in the wallet file, encrypted (they say who you pay). A contact's address is the last one that person gave: the
+// list marks those already paid, so the next payment asks them for a fresh one.
+
+const contactFor = (address) => unlocked?.data.contacts.find((c) => c.address === address) ?? null;
+let editing = null; // the contact being edited, or null when adding
+
+const renderContacts = async () => {
+  const contacts = unlocked.data.contacts.slice().sort((a, b) => a.name.localeCompare(b.name));
+  $('no-contacts').hidden = contacts.length > 0;
+  const paid = contacts.length === 0 ? new Set()
+    : new Set((await api('/addresses', { addresses: contacts.map((c) => c.address) })).addresses.filter((a) => a.used).map((a) => a.address));
+  if (!unlocked) { return; }
+  $('contacts').replaceChildren(...contacts.map((c) => {
+    const li = document.createElement('li');
+    li.dataset.name = c.name;
+    const left = document.createElement('div');
+    left.append(Object.assign(document.createElement('div'), { className: 'who', textContent: c.name }),
+      Object.assign(document.createElement('code'), { textContent: checksumAddress(c.address) }));
+    if (c.note) { left.append(Object.assign(document.createElement('div'), { className: 'muted', textContent: c.note })); }
+    if (paid.has(c.address)) {
+      left.append(Object.assign(document.createElement('div'), { className: 'stale', textContent: 'Already paid: ask for a fresh address' }));
+    }
+    const buttons = document.createElement('div');
+    buttons.className = 'row';
+    const button = (label, action) => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', textContent: label });
+      b.addEventListener('click', action);
+      return b;
+    };
+    buttons.append(button('Pay', () => payTo(c.address)), button('Edit', () => editContact(c)), button('Remove', () => removeContact(c)));
+    li.append(left, buttons);
+    return li;
+  }));
+  renderPicker();
+};
+
+// The "To" picker: contacts, then this wallet's other accounts.
+const renderPicker = () => {
+  const keep = $('to-pick').value;
+  const first = $('to-pick').options[0];
+  const group = (label, options) => {
+    const g = Object.assign(document.createElement('optgroup'), { label });
+    g.append(...options);
+    return g;
+  };
+  const contacts = unlocked.data.contacts.slice().sort((a, b) => a.name.localeCompare(b.name))
+    .map((c) => Object.assign(document.createElement('option'), { value: `contact:${c.address}`, textContent: c.name }));
+  const accounts = unlocked.data.accounts.filter((a) => a.index !== current).sort((a, b) => a.index - b.index)
+    .map((a) => Object.assign(document.createElement('option'), { value: `account:${a.index}`, textContent: a.name }));
+  $('to-pick').replaceChildren(first, ...(contacts.length ? [group('Contacts', contacts)] : []),
+    ...(accounts.length ? [group('My accounts', accounts)] : []));
+  $('to-pick').value = [...$('to-pick').querySelectorAll('option')].some((o) => o.value === keep) ? keep : '';
+};
+
+const payTo = (address) => {
+  $('receiver').value = checksumAddress(address);
+  $('to-pick').value = `contact:${address}`;
+  $('amount').focus();
+};
+
+$('to-pick').addEventListener('change', async () => {
+  const [kind, value] = $('to-pick').value.split(':');
+  if (kind === 'contact') { $('receiver').value = checksumAddress(value); }
+  if (kind === 'account') {
+    // Another account of this wallet: its next fresh hot address.
+    setStatus(`Finding a fresh address of "${accountName(Number(value))}"…`);
+    const found = await scan('hot', Number(value));
+    $('receiver').value = checksumAddress(found.find((a) => !a.used).address);
+    setStatus('');
+  }
+  $('amount').focus();
+});
+$('receiver').addEventListener('input', () => { $('to-pick').value = ''; });
+
+const editContact = (c) => {
+  editing = c;
+  $('contact-form-title').textContent = `Edit ${c.name}`;
+  $('contact-name').value = c.name;
+  $('contact-address').value = checksumAddress(c.address);
+  $('contact-note').value = c.note;
+  $('contact-cancel').hidden = false;
+  $('contact-address').focus();
+};
+
+const resetContactForm = () => {
+  editing = null;
+  $('contact-form').reset();
+  $('contact-form-title').textContent = 'Add a contact';
+  $('contact-cancel').hidden = true;
+};
+$('contact-cancel').addEventListener('click', resetContactForm);
+
+$('contact-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const name = $('contact-name').value.trim().slice(0, 40);
+  const input = $('contact-address').value.trim();
+  const address = parseAddress(input);
+  const note = $('contact-note').value.trim().slice(0, 200);
+  const others = unlocked.data.contacts.filter((c) => c !== editing);
+  if (name === '') { setStatus('A contact needs a name.', 'bad'); return; }
+  if (others.some((c) => c.name.toLowerCase() === name.toLowerCase())) { setStatus(`There is already a contact called ${name}.`, 'bad'); return; }
+  if (address === null) {
+    setStatus(/^0[12][0-9a-fA-F]{64}$/.test(input) ? 'This address has a typo: the case of its letters doesn\'t match its checksum.'
+      : 'The address must be a 01… or 02… address (66 hex characters).', 'bad');
+    return;
+  }
+  if (whose(address) !== null) { setStatus('That address is in this wallet: your accounts are listed already.', 'bad'); return; }
+  const contact = { name, address, note };
+  unlocked.data.contacts = editing ? unlocked.data.contacts.map((c) => (c === editing ? contact : c)) : [...unlocked.data.contacts, contact];
+  await save();
+  setStatus(editing ? `Contact ${name} updated.` : `Contact ${name} saved.`, 'good');
+  resetContactForm();
+  await renderContacts();
+});
+
+const removeContact = async (c) => {
+  if (!confirm(`Remove ${c.name} from your contacts?`)) { return; }
+  unlocked.data.contacts = unlocked.data.contacts.filter((x) => x !== c);
+  await save();
+  setStatus(`Contact ${c.name} removed.`);
+  await renderContacts();
+};
 
 $('review-back').addEventListener('click', () => {
   plan = null;
