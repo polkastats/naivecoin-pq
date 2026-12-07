@@ -57,8 +57,8 @@ const MAX_HEADERS = 2000;
 // The handshake. Both sides send HELLO first and process nothing else until the other's arrives: peers on another
 // protocol version or another chain (genesis) are disconnected instead of misunderstanding each other quietly.
 // 2: blocks and transactions in their binary encoding; 3: proportional difficulty retarget; 4: announcements carry the
-// chain's total work, and the chain with the most work wins; 5: headers-first sync.
-const PROTOCOL_VERSION = 5;
+// chain's total work, and the chain with the most work wins; 5: headers-first sync; 6: slow-block relief (#86).
+const PROTOCOL_VERSION = 6;
 const HELLO_TIMEOUT_MS = 5000;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 const publicUrl: string | undefined = process.env.P2P_URL; // where other nodes can dial us, if anywhere

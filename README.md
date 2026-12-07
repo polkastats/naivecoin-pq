@@ -127,7 +127,8 @@ binary encoding (#66) was such a change: protocol 2 and a new genesis. Addresses
 starts over (an old `blocks.jsonl` is simply ignored). So was the proportional difficulty retarget (#68, protocol 3):
 the old chain breaks the new rule, so nodes set it aside and start again from the same genesis. Protocol 4 (#80:
 announcements carry the chain's total work, and a node syncs from a peer with more work, not more blocks) and protocol 5
-(#74: headers-first sync) changed only messages: the chain carries over, but every node must update.
+(#74: headers-first sync) changed only messages: the chain carries over, but every node must update. Protocol 6 (#86:
+slow-block relief) changed a rule: a stored chain with a 2-minute gap between blocks breaks it and is set aside.
 
 ## Logs
 

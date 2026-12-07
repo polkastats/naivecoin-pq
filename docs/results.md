@@ -127,6 +127,11 @@ Halving the limits would have kept capacity and halved bandwidth and disk instea
   id. A test pins the old genesis id to prove the crypto-js → noble swap is byte-identical.
 - **Coinbase:** keeps its special path. It must have `witness = null` and spend the null outpoint.
 - **Binary encoding:** one canonical byte form for everything hashed or measured; see above.
+- **Slow-block relief** (#86, protocol 6): a block whose timestamp is 2 minutes or more after its parent's needs 1 bit
+  less, one more per doubling of the gap, for that block only (the next one is held to the base again). Simulated
+  (medians of 400 runs): after a 100× drop in hash power the next 10 blocks take 58 min instead of 2.6 h; after a
+  1000× drop, 3.1 h instead of 27 h. A miner can fake at most 60 s of a gap (the future-timestamp limit), so claiming
+  relief takes 60 s of real silence and gains 1 bit on one block.
 - **Difficulty retarget** (#68, protocol 3): every 10 blocks, in proportion to the timing error as in Bitcoin, in whole
   bits (each doubles the work): log2(expected / taken) rounded toward zero, clamped to ±2 (Bitcoin's 4×), never
   below 0. Integer arithmetic only, since `Math.log2` may differ between engines. Upstream moved one bit at most, so a

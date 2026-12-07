@@ -37,7 +37,7 @@ test('a valid HELLO is answered with HELLO, then the usual queries', async () =>
             if (m.type === 7) { resolve(JSON.parse(m.data)); peer.close(); }
         });
     });
-    assert.equal(hello.protocol, 5);
+    assert.equal(hello.protocol, 6);
     assert.equal(hello.genesis, (await get(A, '/blocks'))[0].hash);
     assert.match(hello.nodeId, /^[0-9a-f]{32}$/);
     ws.close();
@@ -50,7 +50,7 @@ test('a valid HELLO is answered with HELLO, then the usual queries', async () =>
 test('another genesis or protocol version, or a malformed HELLO, is disconnected', async () => {
     const cases: [Record<string, unknown>, RegExp][] = [
         [{ genesis: 'ab'.repeat(32) }, /different genesis block/],
-        [{ protocol: 2 }, /protocol version 2, we speak 5/],
+        [{ protocol: 2 }, /protocol version 2, we speak 6/],
         [{ nodeId: 'not hex' }, /malformed node id/],
         [{ url: 'http://example.com' }, /malformed url/],
     ];

@@ -186,6 +186,63 @@ the last, so it spans 9 gaps between blocks, not 10, while the expected time ass
 than the target, around 11 seconds. Bitcoin's 2016-block period has the same off-by-one, at a cost of 0.05%.
 </p>
 
+<h3 id="slow-block-relief">When the hash power leaves: slow-block relief</h3>
+<p>
+A retarget every 10 blocks has a cliff. If a miner with most of the hash power leaves, the blocks up to the next
+retarget still need the old difficulty. At a hundredth of the hash power each one takes a hundred times as long, about
+17 minutes instead of 10 seconds, and the retarget can then only lower difficulty by 2 bits, a factor of 4. A testnet
+with one big miner who switches off for the night would stall for hours.
+</p>
+<p>
+So a block found long after its parent may claim less. Once its timestamp is 2 minutes past its parent's, it needs 1 bit
+less, at 4 minutes 2 bits less, and one bit less for every further doubling, never below 0. It's the block's
+<em>own</em> timestamp that counts, so the chain gets easier while a block is overdue, not only after it finally
+arrives. The miner recomputes the difficulty each time it refreshes the timestamp.
+</p>
+<pre><code>const RELIEF_AFTER_SECONDS = 120;
+
+const reliefBits = (gap: number): number =&gt; {        // 0 below 120 s, then one per doubling: integers only
+    let bits = 0;
+    while (bits &lt; 256 &amp;&amp; gap &gt;= RELIEF_AFTER_SECONDS * 2 ** bits) {
+        bits++;
+    }
+    return bits;
+};
+
+const requiredDifficulty = (timestamp: number, chainBefore: BlockHeader[]): number =&gt;
+    Math.max(0, getDifficulty(chainBefore) - reliefBits(timestamp - chainBefore[chainBefore.length - 1].timestamp));</code></pre>
+<p>
+Relief is for the slow block only. The next block is held to the difficulty from before, which the chain can recover
+without storing anything: a relieved block claims its base minus the relief its gap allowed, so adding the relief back
+gives the base (<code>baseDifficulty</code>). A lasting change still comes only from the retarget, which the slow blocks
+feed with their long times. That matters because relief is the one place where a miner's timestamp lowers the work.
+Timestamps may run up to a minute ahead of the clock (<a href="01-blockchain.html#clock-skew">Chapter 1</a>), so a miner
+can fake at most 60 seconds of a gap. Claiming relief takes at least 60 more seconds in which nobody found a block,
+which at the right difficulty happens before about 0.25% of blocks, and it gains that miner 1 bit on that one block.
+If relief carried forward, those rare blocks would ratchet the difficulty down. The retarget's dead band would never
+undo a single bit.
+</p>
+<p>Simulated (400 runs each, honest miners, the real retarget; medians):</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Hash power drops</th><th class="num">First block</th><th class="num">Next 10 blocks</th><th class="num">Next 30 blocks</th></tr></thead>
+<tbody>
+<tr><td>10&times;, retarget only</td><td class="num">69 s</td><td class="num">16 min</td><td class="num">23 min</td></tr>
+<tr><td>10&times;, with relief</td><td class="num">80 s</td><td class="num">14 min</td><td class="num">21 min</td></tr>
+<tr><td>100&times;, retarget only</td><td class="num">10 min</td><td class="num">2.6 h</td><td class="num">3.5 h</td></tr>
+<tr><td>100&times;, with relief</td><td class="num">6 min</td><td class="num">58 min</td><td class="num">94 min</td></tr>
+<tr><td>1000&times;, retarget only</td><td class="num">117 min</td><td class="num">27 h</td><td class="num">36 h</td></tr>
+<tr><td>1000&times;, with relief</td><td class="num">18 min</td><td class="num">3.1 h</td><td class="num">5.4 h</td></tr>
+</tbody>
+</table>
+</div>
+<p>
+A 10&times; drop is the retarget's job, and relief barely matters there: blocks seldom take 2 minutes. Against the
+cliff, relief turns a day into a few hours. Bitcoin's testnet has a cruder version of the same idea, a minimum-difficulty
+block after 20 minutes. It produced "difficulty storms", because those blocks <em>did</em> carry forward. This is a
+consensus change (protocol 6): a stored chain with a gap of 2 minutes or more under the old rule is set aside on start.
+</p>
+
 <h2>Three ways the work was optional</h2>
 <p>
 Proof of work only protects the chain if every node rejects blocks that didn't do the work. While testing the

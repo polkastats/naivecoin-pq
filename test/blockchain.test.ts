@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
 import {
     Block, calculateHash, findBlock, followsChainRules, getDifficulty, getLatestBlock, isValidChain, isValidNewBlock,
-    medianTimePast, spentOutputs, undoBlock,
+    medianTimePast, reliefBits, requiredDifficulty, spentOutputs, undoBlock,
 } from '../src/blockchain.js';
 import { createTransaction } from '../src/wallet.js';
 import { getAddressFromSeed, getCoinbaseTransaction, isValidAddress, processTransactions, Transaction } from '../src/transaction.js';
@@ -78,8 +78,15 @@ test('difficulty adjusts on the chain it is given (not the node\'s global chain)
 });
 
 // The interval measured is block 1 to block 10 (9 gaps, as upstream and as Bitcoin's off-by-one): 100 s expected.
-const spanning = (seconds: number): Block[] => [genesis].concat(Array.from({ length: 10 }, (_, i) =>
-    new Block(i + 1, 'h', 'p', genesis.timestamp + 1000 + Math.round(seconds * i / 9), [], 10, 0)));
+// Every block at base difficulty 10; a block minutes after its parent claims less, as slow-block relief requires.
+const spanning = (seconds: number): Block[] => {
+    const chain: Block[] = [genesis];
+    for (let i = 0; i < 10; i++) {
+        const ts = genesis.timestamp + 1000 + Math.round(seconds * i / 9);
+        chain.push(new Block(i + 1, 'h', 'p', ts, [], Math.max(0, 10 - reliefBits(ts - chain[i].timestamp)), 0));
+    }
+    return chain;
+};
 
 test('the retarget is proportional to the timing error, in whole doublings, at most 4x either way', () => {
     const cases: [number, number][] = [
@@ -185,5 +192,32 @@ test('validating a whole chain gives the UTXO set that applying its blocks one b
     const replay = { ...chain[4].data[1], txIns: [spent] } as Transaction;
     next([getCoinbaseTransaction(addrB, 5), replay]);
     assert.equal(isValidChain(chain), null);
+});
+
+test('slow-block relief: 1 bit at 2 minutes after the parent, one more per doubling, never below 0', () => {
+    assert.deepEqual([0, 60, 119, 120, 239, 240, 480, 960, 3600, -50].map(reliefBits), [0, 0, 0, 1, 1, 2, 3, 4, 5, 0]);
+    const chain = fakeChain(8, 10); // on target: the next block is held to 8
+    const parent = chain.at(-1)!.timestamp;
+    assert.equal(requiredDifficulty(parent + 10, chain), 8);
+    assert.equal(requiredDifficulty(parent + 119, chain), 8);
+    assert.equal(requiredDifficulty(parent + 120, chain), 7, 'two minutes without a block: 1 bit easier');
+    assert.equal(requiredDifficulty(parent + 300, chain), 6);
+    assert.equal(requiredDifficulty(parent + 100000, chain), 0, 'never below 0');
+    const relieved = new Block(11, 'h', 'p', parent + 300, [], 6, 0);
+    assert.equal(followsChainRules(relieved, chain), true);
+    assert.equal(followsChainRules({ ...relieved, difficulty: 8 }, chain), false, 'the required difficulty is exact');
+});
+
+test('relief is for the slow block only: the next one is held to the difficulty from before', () => {
+    const chain = fakeChain(8, 10);
+    const relieved = new Block(11, 'h', 'p', chain.at(-1)!.timestamp + 300, [], 6, 0);
+    const after = chain.concat(relieved);
+    assert.equal(getDifficulty(after), 8, 'base 6 + 2 bits of relief');
+    assert.equal(requiredDifficulty(relieved.timestamp + 10, after), 8);
+    // At a retarget, the base of the block 10 back counts, not what it claimed.
+    const tenLater = after.concat(Array.from({ length: 9 }, (_, i) =>
+        new Block(12 + i, 'h', 'p', relieved.timestamp + 10 * (i + 1), [], 8, 0)));
+    assert.equal(tenLater.at(-1)!.index, 20);
+    assert.equal(getDifficulty(tenLater), 8, 'block 11 (relieved) to block 20 took 90 s: on target, base 8 stays');
 });
 

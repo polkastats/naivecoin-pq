@@ -87,14 +87,50 @@ const BLOCK_GENERATION_INTERVAL: number = 10;
 // in blocks
 const DIFFICULTY_ADJUSTMENT_INTERVAL: number = 10;
 
+// Slow-block relief (#86). The retarget acts every 10 blocks, so when most of the hash power leaves, the blocks up to
+// the next retarget still need the old difficulty: at a hundredth of the hash power, each takes 100 times as long, and
+// the network could stall for hours. So a block found long after its parent may claim less: 1 bit once its timestamp
+// is RELIEF_AFTER_SECONDS past its parent's, 2 bits at twice that, and one more bit per doubling. It is the block's own
+// timestamp that counts, so the chain gets easier while a block is overdue, not only after one finally arrives.
+//
+// Relief applies to that one block. The next block is held to the difficulty from before (baseDifficulty recovers it),
+// and only the retarget, which the slow blocks feed with their long times, changes difficulty for good. Why 2 minutes:
+// a miner can put its timestamp up to MAX_FUTURE_SECONDS (60 s) ahead, so claiming relief takes at least 60 s in which
+// nobody found a block. At the right difficulty that happens before about 0.25% of blocks (e^-6), and gains a miner
+// 1 bit on that block only.
+const RELIEF_AFTER_SECONDS = 120;
+
+// Whole bits of relief for a block `gap` seconds after its parent: 0 below RELIEF_AFTER_SECONDS, then one per doubling.
+// Integers only, as in the retarget: consensus must not depend on floating point.
+const reliefBits = (gap: number): number => {
+    let bits = 0;
+    while (bits < 256 && gap >= RELIEF_AFTER_SECONDS * 2 ** bits) {
+        bits++;
+    }
+    return bits;
+};
+
+// The difficulty a block was held to before any relief: what the chain carries forward. A relieved block claims its
+// base minus the relief its gap allows, so adding the relief back recovers the base. (At difficulty 0 the two can't be
+// told apart: the base counts as 0, where blocks cost almost nothing either way and the retarget soon raises it.)
+const baseDifficulty = (block: BlockHeader, parent: BlockHeader | undefined): number =>
+    parent === undefined || block.difficulty === 0 ? block.difficulty : block.difficulty + reliefBits(block.timestamp - parent.timestamp);
+
+// The difficulty the next block is held to before its own relief: the retarget every 10 blocks, otherwise the latest
+// block's base. Needs only the last 11 blocks of the chain.
 const getDifficulty = (aBlockchain: BlockHeader[]): number => {
     const latestBlock: BlockHeader = aBlockchain[aBlockchain.length - 1];
     if (latestBlock.index % DIFFICULTY_ADJUSTMENT_INTERVAL === 0 && latestBlock.index !== 0) {
         return getAdjustedDifficulty(latestBlock, aBlockchain);
     } else {
-        return latestBlock.difficulty;
+        return baseDifficulty(latestBlock, aBlockchain[aBlockchain.length - 2]);
     }
 };
+
+// The difficulty a block with this timestamp must claim on top of `chainBefore`: the next difficulty, minus the relief
+// its gap since the latest block allows.
+const requiredDifficulty = (timestamp: number, chainBefore: BlockHeader[]): number =>
+    Math.max(0, getDifficulty(chainBefore) - reliefBits(timestamp - chainBefore[chainBefore.length - 1].timestamp));
 
 // At most a factor of 4 per retarget, either way, as in Bitcoin: 2 bits of difficulty.
 const MAX_ADJUSTMENT_BITS: number = 2;
@@ -119,10 +155,11 @@ const doublingsOff = (timeTaken: number, timeExpected: number): number => {
 // moved one bit at most, so a new chain took ~200 blocks to climb from difficulty 0 to a 10 s block time.)
 const getAdjustedDifficulty = (latestBlock: BlockHeader, aBlockchain: BlockHeader[]) => {
     const prevAdjustmentBlock: BlockHeader = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL];
+    const prevAdjustmentParent: BlockHeader | undefined = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL - 1];
     const timeExpected: number = BLOCK_GENERATION_INTERVAL * DIFFICULTY_ADJUSTMENT_INTERVAL;
     const timeTaken: number = latestBlock.timestamp - prevAdjustmentBlock.timestamp;
     // never below 0: '0'.repeat(-1) throws, which crashed mining after slow blocks at difficulty 0
-    return Math.max(0, prevAdjustmentBlock.difficulty + doublingsOff(timeTaken, timeExpected));
+    return Math.max(0, baseDifficulty(prevAdjustmentBlock, prevAdjustmentParent) + doublingsOff(timeTaken, timeExpected));
 };
 
 const getCurrentTimestamp = (): number => Math.round(new Date().getTime() / 1000);
@@ -131,9 +168,11 @@ const getCurrentTimestamp = (): number => Math.round(new Date().getTime() / 1000
 // first) or the block turned out invalid.
 const generateRawNextBlock = async (blockData: Transaction[]): Promise<Block | null> => {
     const previousBlock: Block = getLatestBlock();
-    const difficulty: number = getDifficulty(getBlockchain());
+    const chainBefore = getBlockchain().slice(-11);
     const started = Date.now();
-    const newBlock = await findBlock(previousBlock.index + 1, previousBlock.hash, blockData, difficulty,
+    // The difficulty depends on the timestamp (slow-block relief): recomputed as the clock moves on.
+    const newBlock = await findBlock(previousBlock.index + 1, previousBlock.hash, blockData,
+        (timestamp) => requiredDifficulty(timestamp, chainBefore),
         () => getLatestBlock().hash !== previousBlock.hash, medianTimePast(getBlockchain())); // a slow clock still mines valid blocks
     if (newBlock === null) {
         minerLog.debug('Mining attempt abandoned: the chain tip changed', {number: previousBlock.index + 1});
@@ -141,7 +180,7 @@ const generateRawNextBlock = async (blockData: Transaction[]): Promise<Block | n
     }
     if (addBlockToChain(newBlock)) {
         minerLog.info('Mined new block', {number: newBlock.index, hash: short(newBlock.hash), txs: newBlock.data.length,
-            bytes: getBlockSize(newBlock), difficulty, elapsed: `${((Date.now() - started) / 1000).toFixed(1)}s`});
+            bytes: getBlockSize(newBlock), difficulty: newBlock.difficulty, elapsed: `${((Date.now() - started) / 1000).toFixed(1)}s`});
         broadcastLatest();
         return newBlock;
     }
@@ -243,7 +282,8 @@ const generatenextBlockWithTransaction = (receiverAddress: string, amount: numbe
 // stale; if so, give up and return null. (A synchronous loop froze the node until it found a block.)
 const MINING_SLICE_MS = 20;
 
-const findBlock = async (index: number, previousHash: string, data: Transaction[], difficulty: number,
+const findBlock = async (index: number, previousHash: string, data: Transaction[],
+                         difficultyAt: number | ((timestamp: number) => number),
                          shouldStop: () => boolean = () => false, minTimestamp: number = 0): Promise<Block | null> => {
     const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
     let nonce = 0;
@@ -252,6 +292,7 @@ const findBlock = async (index: number, previousHash: string, data: Transaction[
             return null;
         }
         const timestamp: number = Math.max(getCurrentTimestamp(), minTimestamp);
+        const difficulty = typeof difficultyAt === 'number' ? difficultyAt : difficultyAt(timestamp);
         const hashWithNonce = blockHasher(index, previousHash, timestamp, dataHash, difficulty);
         const sliceEnd = Date.now() + MINING_SLICE_MS;
         do {
@@ -354,7 +395,7 @@ const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
 // The difficulty a block claims must be the one the chain before it requires; otherwise a miner
 // could claim difficulty 0 and collect a coinbase reward per hash.
 const hasRequiredDifficulty = (newBlock: BlockHeader, chainBefore: BlockHeader[]): boolean => {
-    const required = getDifficulty(chainBefore);
+    const required = requiredDifficulty(newBlock.timestamp, chainBefore);
     if (newBlock.difficulty !== required) {
         log.debug('Invalid block: wrong difficulty', {number: newBlock.index, claims: newBlock.difficulty, required});
         return false;
@@ -655,5 +696,5 @@ export {
     handleReceivedTransaction, getMyUnspentTransactionOutputs, addressUsed, receiveAddress,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,
     undoBlock, isValidNewBlock, isKnownInvalidBlock, hasRequiredDifficulty, followsChainRules, medianTimePast, replaceChain, addBlockToChain,
-    calculateHash, getChainWork, getDifficulty, getOurChainWork, isValidChain, MAX_BLOCK_BYTES
+    calculateHash, getChainWork, getDifficulty, reliefBits, requiredDifficulty, RELIEF_AFTER_SECONDS, getOurChainWork, isValidChain, MAX_BLOCK_BYTES
 };
