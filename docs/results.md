@@ -272,4 +272,6 @@ wallet's addresses needs the seed.
 `@noble/curves` is independently audited (Trail of Bits at 2.3.0, Aug 2026; Cure53 earlier) and so is
 `@noble/hashes` (Cure53 at 1.0.0, Jan 2022, scope includes SHA-2 and SHA-3). **`@noble/post-quantum` has not been independently
 audited** (self-audit at 0.6.1, April 2026, per its README) and does not claim constant-time execution. That's
-acceptable for a learning project, not for real value.
+acceptable for a learning project, not for real value. `@scure/bip39`, for the browser wallet's recovery phrase, was
+audited by Cure53 at 1.0.0 (January 2022) and self-audited at 2.2.0 (April 2026); it depends only on `@noble/hashes`.
+The wallet file uses scrypt from `@noble/hashes` and AES-256-GCM from the browser's WebCrypto.

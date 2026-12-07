@@ -117,6 +117,8 @@
 
 <h2>S–W</h2>
 <dl class="glossary">
+<dt>Recovery phrase</dt>
+<dd>24 BIP39 words that encode a wallet's 32-byte seed, with a checksum: the backup that restores every key and account. <a href="05-wallet.html#the-recovery-phrase">Ch. 5</a></dd>
 <dt>Seed</dt>
 <dd>The wallet's single secret: 32 random bytes from which every address and key pair derives. <a href="05-wallet.html#one-seed-every-key">Ch. 5</a></dd>
 <dt>Shor's algorithm</dt>
@@ -135,6 +137,8 @@
 <dd>For each block, the outputs it spent. With it a node rewinds its UTXO set to a fork point and validates only the blocks after it when it switches chains. <a href="01-blockchain.html#choosing-between-chains">Ch. 1</a></dd>
 <dt>UTXO</dt>
 <dd>Unspent transaction output: coins that belong to an address and haven't been spent yet. A balance is the sum of an address's UTXOs. <a href="03-transactions.html#the-utxo-model">Ch. 3</a></dd>
+<dt>Wallet file</dt>
+<dd>The browser wallet's encrypted JSON: scrypt turns the password into a key, AES-256-GCM encrypts the seed, account names and contacts, and authenticates the header too. Stored in the page and exported as a file. <a href="05-wallet.html#the-wallet-file">Ch. 5</a></dd>
 <dt>Witness</dt>
 <dd>The data that authorizes an input: <code>{ecPub, pqPub, ecSig, pqSig}</code>, 5,358 bytes in the binary encoding, ~10.7&nbsp;KB as hex in JSON. <a href="04-hybrid-signatures.html#the-witness">Ch. 4</a></dd>
 </dl>
