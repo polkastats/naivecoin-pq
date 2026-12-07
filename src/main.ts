@@ -28,6 +28,13 @@ const httpAllowedHosts: string[] = (process.env.HTTP_ALLOWED_HOSTS || 'localhost
 // mines or reconfigures the node. Off unless PUBLIC_HTTP_PORT is set; listens on every interface by default.
 const publicHttpPort: number = parseInt(process.env.PUBLIC_HTTP_PORT) || 0;
 const publicHttpHost: string = process.env.PUBLIC_HTTP_HOST || '0.0.0.0';
+// Behind a reverse proxy (to add HTTPS, say), every request reaches the public API from the proxy. Without this, all
+// clients would share the proxy's address for the rate limit and the faucet, and a proxy on this machine would even
+// make them all loopback, which is exempt from the rate limit. TRUST_PROXY names the proxies whose X-Forwarded-For
+// header to believe, in Express's terms: "loopback", addresses or subnets (comma-separated), or a number of hops.
+// Unset: nobody's, so a client can't pick its own address by sending the header.
+const trustProxy: string | number | undefined = /^\d+$/.test(process.env.TRUST_PROXY ?? '')
+    ? parseInt(process.env.TRUST_PROXY) : (process.env.TRUST_PROXY || undefined);
 const p2pPort: number = parseInt(process.env.P2P_PORT) || 6001;
 const log = logger('http');
 
@@ -283,9 +290,13 @@ const requestedHost = (header: string | undefined): string =>
 // One HTTP server: an optional Host check, an optional per-client rate limit, a JSON body limit, its routers, then
 // plain-text 404s and errors.
 const startHttpServer = (name: string, port: number, host: string, bodyLimit: number, routers: express.Router[],
-                         rateLimit?: {capacity: number, perSecond: number}, allowedHosts?: string[]) => {
+                         rateLimit?: {capacity: number, perSecond: number}, allowedHosts?: string[],
+                         proxies?: string | number) => {
     const app = express();
     app.locals.name = name;
+    if (proxies !== undefined) {
+        app.set('trust proxy', proxies); // req.ip is then the client's address, as the trusted proxies report it
+    }
     if (allowedHosts && !allowedHosts.includes('*')) {
         app.use((req, res, next) => {
             const asked = requestedHost(req.headers.host);
@@ -334,7 +345,7 @@ const startHttpServer = (name: string, port: number, host: string, bodyLimit: nu
         res.status(status).send(status < 500 ? err.message : 'internal error');
     });
     app.listen(port, host, () => {
-        log.info(`HTTP ${name} API listening`, {address: `${host}:${port}`});
+        log.info(`HTTP ${name} API listening`, {address: `${host}:${port}`, ...(proxies !== undefined ? {trustProxy: proxies} : {})});
     });
 };
 
@@ -346,7 +357,8 @@ const publicRouter = publicRoutes();
 // and JSON spells each byte as two hex characters plus field names: allow three times as much.
 startHttpServer('admin', httpPort, httpHost, 3 * MAX_BLOCK_BYTES, [publicRouter, adminRoutes()], undefined, httpAllowedHosts);
 if (publicHttpPort) {
-    startHttpServer('public', publicHttpPort, publicHttpHost, 3 * MAX_TX_BYTES, [publicRouter], {capacity: 60, perSecond: 2});
+    startHttpServer('public', publicHttpPort, publicHttpHost, 3 * MAX_TX_BYTES, [publicRouter], {capacity: 60, perSecond: 2},
+        undefined, trustProxy);
 }
 initP2PServer(p2pPort);
 initWallet();

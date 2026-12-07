@@ -67,6 +67,7 @@ Settings (environment variables):
 | `HTTP_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Host names the admin API answers for; others get 403, so a web page can't reach it by DNS rebinding (`*`: any) |
 | `PUBLIC_HTTP_PORT` | unset | Public API port (wallet, explorer, faucet, reads, transaction submission); off if unset |
 | `PUBLIC_HTTP_HOST` | `0.0.0.0` | Public API interface |
+| `TRUST_PROXY` | unset | Behind a reverse proxy (for HTTPS): the proxies whose `X-Forwarded-For` to believe (`loopback`, `uniquelocal`, addresses, subnets, or a hop count), so rate limits and the faucet see each client's address instead of the proxy's |
 | `P2P_PORT` | `6001` | Port peers connect to (WebSocket) |
 | `P2P_URL` | unset | This node's address as others can dial it, e.g. `ws://node.example.org:6001`; sent in the handshake |
 | `PEERS` | unset | Bootstrap peers, comma-separated `ws://` URLs; learned peers are kept in `DATA_DIR/peers.json` |

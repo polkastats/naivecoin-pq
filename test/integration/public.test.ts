@@ -9,11 +9,11 @@ import { join } from 'node:path';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
-import { alive, get, getRaw, makeNode, post, startNode, stopNode, TestNode } from './helpers.js';
+import { alive, get, getRaw, makeNode, post, startNode, stopNode, TestNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-public-'));
 const A = makeNode('A', 3151, 6151, dir);
-A.env = { PUBLIC_HTTP_PORT: '3152' };
+A.env = { PUBLIC_HTTP_PORT: '3152', TRUST_PROXY: 'loopback' }; // as if behind a reverse proxy on this machine
 const P: TestNode = { ...A, name: 'A (public)', http: 3152 }; // the same node, through its public port
 
 before(() => startNode(A));
@@ -117,3 +117,24 @@ test('blocks come a page at a time, /info sums up the chain, and the explorer is
     assert.match(root.body, /\/explorer\//);
     assert.equal((await getRaw(P, '/explorer/app.js')).status, 200);
 });
+
+// A request through a reverse proxy on this machine: from loopback, naming the client in X-Forwarded-For.
+const viaProxy = (port: number, client: string, path = '/transactionPool'): Promise<number> =>
+    new Promise((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port, path, agent: false, headers: { 'X-Forwarded-For': client } },
+            (res) => { res.resume(); resolve(res.statusCode!); });
+        req.on('error', reject);
+        req.end();
+    });
+
+test('behind a trusted proxy (TRUST_PROXY), each client is rate-limited by its own address, not the proxy\'s', async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < 70; i++) { codes.push(await viaProxy(P.http, '203.0.113.5')); }
+    assert.ok(codes.slice(0, 60).every((c) => c === 200), 'the first 60 are served');
+    assert.ok(codes.includes(429), 'one client over its limit is cut off, though it came from loopback');
+    assert.equal(await viaProxy(P.http, '203.0.113.6'), 200, 'another client behind the same proxy is not');
+    // The admin API trusts no proxy: the header changes nothing there.
+    assert.equal(await viaProxy(A.http, '203.0.113.5'), 200);
+    await waitFor('listening line names the trusted proxies', async () => /HTTP public API listening .*trustProxy=loopback/.test(A.log));
+});
+
