@@ -64,6 +64,7 @@ Settings (environment variables):
 |---|---|---|
 | `HTTP_PORT` | `3001` | Admin API port |
 | `HTTP_HOST` | `127.0.0.1` | Admin API interface. It spends the node's coins: keep it on loopback |
+| `HTTP_ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Host names the admin API answers for; others get 403, so a web page can't reach it by DNS rebinding (`*`: any) |
 | `PUBLIC_HTTP_PORT` | unset | Public API port (wallet, explorer, faucet, reads, transaction submission); off if unset |
 | `PUBLIC_HTTP_HOST` | `0.0.0.0` | Public API interface |
 | `P2P_PORT` | `6001` | Port peers connect to (WebSocket) |

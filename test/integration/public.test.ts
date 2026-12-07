@@ -3,6 +3,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
@@ -70,6 +71,27 @@ test('the public API listens on every interface, the admin API on loopback only'
     const publicRes = await fetch(`http://${lan.address}:${P.http}/transactionPool`);
     assert.equal(publicRes.status, 200);
     await assert.rejects(fetch(`http://${lan.address}:${A.http}/transactionPool`));
+});
+
+// A DNS-rebinding page reaches 127.0.0.1 under its own hostname: the Host header gives it away.
+const withHost = (port: number, host: string, method = 'GET', path = '/balance'): Promise<number> =>
+    new Promise((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port, path, method, agent: false, headers: { Host: host } },
+            (res) => { res.resume(); resolve(res.statusCode!); });
+        req.on('error', reject);
+        req.end();
+    });
+
+test('the admin API answers only for localhost names (no DNS rebinding); the public API for any', async () => {
+    for (const host of ['localhost:3151', '127.0.0.1:3151', '[::1]:3151', 'LOCALHOST']) {
+        assert.equal(await withHost(A.http, host), 200, host);
+    }
+    for (const host of ['evil.example:3151', 'localhost.evil.example', '127.0.0.1.evil.example']) {
+        assert.equal(await withHost(A.http, host), 403, host);
+    }
+    assert.equal(await withHost(A.http, 'evil.example', 'POST', '/stop'), 403);
+    assert.equal(await alive(A), true, 'a rebound POST /stop did nothing');
+    assert.equal(await withHost(P.http, 'naivecoin.example', 'GET', '/transactionPool'), 200);
 });
 
 test('blocks come a page at a time, /info sums up the chain, and the explorer is served', async () => {

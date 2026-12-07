@@ -57,7 +57,9 @@ and when it spends from an address it spends all of that address's coins if they
   itself, so a malicious node operator could serve a page that steals it; use only a node you run.
 - No P2P authentication or encryption; no HTTP API authentication. Operators who serve others use the separate
   public API (`PUBLIC_HTTP_PORT`), which has no route that spends, mines or reconfigures the node. The API listens on `127.0.0.1` by default
-  (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins.
+  (`HTTP_HOST` opts in to other interfaces), so only local users can spend the node's coins, and it answers only
+  requests addressed to `localhost`, `127.0.0.1` or `::1` (`HTTP_ALLOWED_HOSTS`), so a web page can't reach it through
+  DNS rebinding.
 - A payer can still pay an address twice (the wallet then spends both coins together). Restoring a wallet from its
   seed finds addresses only up to a gap of 5 never-paid ones in a row. There is no watch-only derivation from a
   public key (no BIP 32 xpub for ML-DSA or SLH-DSA).
