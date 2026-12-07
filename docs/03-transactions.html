@@ -110,8 +110,9 @@ Every node keeps the set of outputs not yet spent. Your balance is the sum of th
 class TxIn {
     public txOutId: string;     // id of the transaction holding the output being spent
     public txOutIndex: number;  // which of its outputs
-    // Both public keys + both signatures. Absent (null) in the coinbase input.
-    public witness: HybridWitness | null;
+    // The public keys and signatures: both of each for a hybrid (01) address, SLH-DSA's for a cold (02) one
+    // (Chapter 4). Absent (null) in the coinbase input.
+    public witness: HybridWitness | ColdWitness | null;
 }
 
 class Transaction {
@@ -173,12 +174,13 @@ say "same algorithm, same encoding" with confidence.
 <p>
 New coins come from the first transaction of each block, the <strong>coinbase</strong>. It has one input that
 spends nothing (it points at the <em>null outpoint</em>, 32 zero bytes, and its <code>txOutIndex</code> holds the block
-height, so every coinbase has a unique id) and one 50-coin output to the miner:
+height, so every coinbase has a unique id) and one output to the miner: 50 new coins plus the fees of the block's
+other transactions:
 </p>
 <pre><code>// The coinbase input spends no output: it points at the null outpoint, 32 zero bytes (every txOutId is 32 bytes).
 const NULL_TX_ID: string = '0'.repeat(64);
 
-const getCoinbaseTransaction = (address: string, blockIndex: number): Transaction =&gt; {
+const getCoinbaseTransaction = (address: string, blockIndex: number, fees: number = 0): Transaction =&gt; {
     const t = new Transaction();
     const txIn: TxIn = new TxIn();
     txIn.witness = null;
@@ -186,7 +188,7 @@ const getCoinbaseTransaction = (address: string, blockIndex: number): Transactio
     txIn.txOutIndex = blockIndex;
 
     t.txIns = [txIn];
-    t.txOuts = [new TxOut(address, COINBASE_AMOUNT)];
+    t.txOuts = [new TxOut(address, COINBASE_AMOUNT + fees)];
     t.id = getTransactionId(t);
     return t;
 };</code></pre>
@@ -210,7 +212,7 @@ rejected before its signatures are checked.
     if (!isValidTransactionStructure(transaction)) {          // 1. shape, types, amounts, addresses, no input twice
         return false;
     }
-    if (getTxSize(transaction) &gt; MAX_TX_BYTES) {               // 2. at most 64 KiB of JSON
+    if (getTxSize(transaction) &gt; MAX_TX_BYTES) {               // 2. at most 64 KiB, in the binary encoding
         return false;
     }
     if (getTransactionId(transaction) !== transaction.id) {    // 3. id matches contents
@@ -247,8 +249,8 @@ Step 6 is where the post-quantum work lives. <code>validateTxIn</code> finds the
 address, the transaction id and the witness to <code>verifyHybrid</code>, covered in the next chapter:
 </p>
 <pre><code>const validateTxIn = (txIn: TxIn, transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean =&gt; {
-    const referencedUTxOut: UnspentTxOut =
-        aUnspentTxOuts.find((uTxO) =&gt; uTxO.txOutId === txIn.txOutId &amp;&amp; uTxO.txOutIndex === txIn.txOutIndex);
+    // A lookup by outpoint (txOutId:txOutIndex) in an index of the UTXO set, built once per set: not a scan
+    const referencedUTxOut: UnspentTxOut = findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts);
     if (referencedUTxOut == null) {
         return false;
     }

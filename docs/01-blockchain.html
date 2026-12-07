@@ -297,16 +297,27 @@ Once a block passes these checks, its transactions are validated against the cur
 (<a href="03-transactions.html">Chapter 3</a>), and only then is it appended:
 </p>
 <pre><code>const addBlockToChain = (newBlock: Block): boolean =&gt; {
-    if (isValidNewBlock(newBlock, getLatestBlock()) &amp;&amp; hasRequiredDifficulty(newBlock, getBlockchain())) {
+    if (isKnownInvalidBlock(newBlock?.hash)) {
+        return false;                                 // found invalid before: a lookup, not every signature again
+    }
+    // followsChainRules: the required difficulty (Chapter 2) and a timestamp not before the median time past (above)
+    if (isValidNewBlock(newBlock, getLatestBlock()) &amp;&amp; followsChainRules(newBlock, getBlockchain())) {
         const retVal: UnspentTxOut[] = processTransactions(newBlock.data, getUnspentTxOuts(), newBlock.index);
         if (retVal === null) {
+            invalidBlocks.add(newBlock.hash);         // its verdict depends only on the chain before it: final
             return false;
-        } else {
-            blockchain.push(newBlock);
-            setUnspentTxOuts(retVal);
-            updateTransactionPool(unspentTxOuts);
-            return true;
         }
+        try {
+            appendBlock(newBlock);                    // disk first (below): a failed write changes nothing in memory
+        } catch (e) {
+            diskWriteFailed('the new block', e);
+            return false;
+        }
+        undoData.push(spentOutputs(newBlock, getUnspentTxOuts()));   // what it spent, to rewind it in a fork
+        blockchain.push(newBlock);
+        setUnspentTxOuts(retVal);
+        updateTransactionPool(unspentTxOuts);
+        return true;
     }
     return false;
 };</code></pre>
@@ -320,7 +331,7 @@ is <code>2<sup>difficulty</sup></code>, the expected number of hashes needed to 
 <pre><code>const blockWork = (block: Block): bigint =&gt; 1n &lt;&lt; BigInt(block.difficulty);
 const getChainWork = (chain: Block[]): bigint =&gt; chain.reduce((work, block) =&gt; work + blockWork(block), 0n);
 
-const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' =&gt; {
+const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' | 'unsaved' =&gt; {
     if (getChainWork(newBlocks) &lt;= getOurChainWork()) {
         return 'lighter';                              // not heavier: nothing to validate
     }
@@ -331,7 +342,8 @@ const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' =&
     }
     const candidate = blockchain.slice(0, fork + 1).concat(newBlocks.slice(fork + 1));
     const result = validateBlocksFrom(candidate, fork + 1, utxos);   // only the new blocks
-    // ... if valid: switch to the candidate, keep its undo data, save it, update the pool, announce the tip
+    // ... if valid: save it first ('unsaved' if the disk refuses), then switch to it, keep its undo data,
+    // return the abandoned blocks' payments to the pool, and announce the tip
 };</code></pre>
 <p>
 The work is a <code>BigInt</code>, so the comparison is exact at any difficulty (upstream summed floats). The node keeps
@@ -387,14 +399,15 @@ set, in the same order, that applying the blocks one by one gives.
         saveChain(blockchain);                        // first start: write genesis
         return;
     }
-    const storedUnspentTxOuts = stored.length &gt; 0 ? isValidChain(stored as Block[]) : null;
-    if (storedUnspentTxOuts === null) {
+    const validated = validateChain(stored as Block[]);   // like a chain from a peer: a damaged file smuggles nothing in
+    if (validated === null) {
         log.warn('Stored chain is invalid: set aside, starting from genesis', {movedTo: setAsideBlocks()});
         saveChain(blockchain);
         return;
     }
     blockchain = stored as Block[];
-    setUnspentTxOuts(storedUnspentTxOuts);
+    undoData = validated.undo;                        // rebuilt, never stored
+    setUnspentTxOuts(validated.utxos);
     saveChain(blockchain); // rewrite cleanly: a dropped torn record must not stay in front of the next append
 };</code></pre>
 <p>

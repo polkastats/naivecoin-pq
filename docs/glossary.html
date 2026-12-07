@@ -106,7 +106,7 @@
 <dt>Mempool</dt>
 <dd>See <em>transaction pool</em>.</dd>
 <dt>Misbehaviour score</dt>
-<dd>Points a peer collects for invalid data (10 for a malformed message, 50 for an invalid block). At 100 it is disconnected and its IP banned for a while. <a href="07-p2p-network.html#limits-on-misbehaving-peers">Ch. 7</a></dd>
+<dd>Points a peer collects for invalid data (10 for a malformed message, 50 for an invalid block). At 100 it is disconnected and its address group (an IPv4 address, or a whole IPv6 /64) banned for an hour (<code>BAN_SECONDS</code>); a peer on this machine is only disconnected. <a href="07-p2p-network.html#limits-on-misbehaving-peers">Ch. 7</a></dd>
 <dt>ML-DSA</dt>
 <dd>Module-Lattice Digital Signature Algorithm, NIST FIPS 204 (formerly CRYSTALS-Dilithium). ML-DSA-65: 1,952-byte public keys, 3,309-byte signatures. <a href="04-hybrid-signatures.html#meet-ml-dsa">Ch. 4</a></dd>
 <dt>Mutation check</dt>

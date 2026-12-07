@@ -62,7 +62,7 @@ frames</strong>: one byte for the type, then the list in the binary encoding of 
 <table>
 <thead><tr><th>Type</th><th>Name</th><th>Data</th><th>Purpose</th></tr></thead>
 <tbody>
-<tr><td>7</td><td><code>HELLO</code></td><td><code>{"protocol", "genesis", "nodeId", "url"?}</code></td><td>The handshake: first message on every connection, both ways</td></tr>
+<tr><td>7</td><td><code>HELLO</code></td><td><code>{"protocol", "genesis", "nodeId", "time", "url"?}</code></td><td>The handshake: first message on every connection, both ways</td></tr>
 <tr><td>8</td><td><code>QUERY_PEERS</code></td><td>—</td><td>"Which nodes do you know?", sent right after the handshake</td></tr>
 <tr><td>9</td><td><code>RESPONSE_PEERS</code></td><td><code>["ws://…", …]</code></td><td>Up to 32 dialable addresses</td></tr>
 <tr><td>0</td><td><code>QUERY_LATEST</code></td><td>—</td><td>"What's your tip?", sent right after the handshake</td></tr>
@@ -95,8 +95,8 @@ and a peer on an older protocol would misread our messages without either side n
 </p>
 <p>So both sides now send <code>HELLO</code> first, and nothing else is processed until the other's arrives and checks out:</p>
 <pre><code>// 2: binary encoding; 3: proportional difficulty retarget; 4: announcements carry the chain's total work;
-// 5: headers-first sync
-const PROTOCOL_VERSION = 5;
+// 5: headers-first sync; 6: slow-block relief
+const PROTOCOL_VERSION = 6;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 
 // Why this HELLO is unacceptable, or null if it's fine.
@@ -154,8 +154,8 @@ const isValidMessage = (m: any): m is Message =&gt;
     &amp;&amp; Number.isInteger(m.type) &amp;&amp; MessageType[m.type] !== undefined &amp;&amp; !BINARY_MESSAGES.has(m.type)
     &amp;&amp; (m.data === null || typeof m.data === 'string');
 
-// A binary frame: the type byte, then the encoded blocks or transactions. Null unless it decodes exactly; decoding
-// recomputes every tx id and block hash, so what comes out is canonical.
+// A binary frame: the type byte, then the encoded blocks, transactions, headers or announcement. Null unless it
+// decodes exactly; decoding recomputes every tx id and block hash, so what comes out is canonical.
 const parseBinaryMessage = (bytes: Buffer): Message | null =&gt; {
     const type = bytes[0];
     if (!BINARY_MESSAGES.has(type)) {
@@ -163,13 +163,18 @@ const parseBinaryMessage = (bytes: Buffer): Message | null =&gt; {
     }
     try {
         const payload = bytes.subarray(1);
-        return {type, data: type === MessageType.RESPONSE_TRANSACTION_POOL ? decodeTransactions(payload) : decodeBlocks(payload)};
+        const data = type === MessageType.RESPONSE_TRANSACTION_POOL ? decodeTransactions(payload)
+            : type === MessageType.RESPONSE_BLOCKCHAIN ? decodeAnnouncement(payload)   // a tip and the chain's work
+            : type === MessageType.RESPONSE_HEADERS ? decodeHeaders(payload) : decodeBlocks(payload);
+        return {type, data};
     } catch (e) {
+        log.debug('Undecodable message', {type: MessageType[type], reason: e.message});
         return null;
     }
 };</code></pre>
 <p>
-A binary frame either decodes to exactly the blocks or transactions it claims, with nothing left over, or it's dropped.
+A binary frame either decodes to exactly the blocks, transactions, headers or announcement it claims, with nothing left
+over, or it's dropped.
 Its blocks carry no hash: the receiver computes each one from the header, so a peer can't send a block whose hash
 lies about its contents. All it can do is send one without the proof of work, which the per-block checks below catch.
 </p>
@@ -608,9 +613,9 @@ ok 5 - a fresh node syncs a chain larger than MAX_P2P_MESSAGE_BYTES</code></pre>
 <p>
 We checked the test against the old behaviour too: with a batch budget large enough to send the whole chain in one
 message, B's connection is closed and it never syncs. It also checks that B added the blocks as they came
-(<code>mode="extend our chain"</code>), holding none. A second test plays the lying peer. It announces block 1000, then
+(<code>mode="extend our chain"</code>), holding none. A second test (<code>network.test.ts</code>) plays the lying peer. It announces block 1000, then
 answers the locator with headers that start beyond the node's chain, then with a header that doesn't link to the
-claimed fork point, then with a header dated an hour ahead. Each time the node aborts the sync and keeps its chain, and it ignores
+claimed fork point, then with a header that links to the tip but claims difficulty 30 with no work behind it. Each time the node aborts the sync and keeps its chain, and it ignores
 headers nobody asked for. A third (<code>fork.test.ts</code>) offers a node a cheap fork from genesis: 2,100 headers at
 difficulty 0, claiming more work than the node's 50 blocks. The node checks both batches of headers, requests no block,
 and penalizes the peer.

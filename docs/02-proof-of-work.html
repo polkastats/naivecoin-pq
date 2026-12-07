@@ -72,7 +72,8 @@ Mining is a loop: try nonce 0, 1, 2, … until the hash meets the difficulty. Up
 until it found a block. That's invisible at difficulty 4 and fatal on a shared network, where difficulty rises with
 the number of miners. So Naivecoin-PQ mines in slices of about 20&nbsp;ms and yields to the event loop between them:
 </p>
-<pre><code>const findBlock = async (index: number, previousHash: string, data: Transaction[], difficulty: number,
+<pre><code>const findBlock = async (index: number, previousHash: string, data: Transaction[],
+                         difficultyAt: number | ((timestamp: number) =&gt; number),   // slow-block relief: below
                          shouldStop: () =&gt; boolean = () =&gt; false, minTimestamp: number = 0): Promise&lt;Block | null&gt; =&gt; {
     const dataHash: string = hashData(data); // once, not per nonce: blocks can be ~1 MiB
     let nonce = 0;
@@ -81,10 +82,12 @@ the number of miners. So Naivecoin-PQ mines in slices of about 20&nbsp;ms and yi
             return null;                              // a peer's block arrived: this attempt is stale
         }
         const timestamp: number = Math.max(getCurrentTimestamp(), minTimestamp); // minTimestamp: the median time past
+        const difficulty = typeof difficultyAt === 'number' ? difficultyAt : difficultyAt(timestamp);
+        const hashWithNonce = blockHasher(index, previousHash, timestamp, dataHash, difficulty); // all but the nonce
         const sliceEnd = Date.now() + MINING_SLICE_MS;
         do {
             for (let i = 0; i &lt; 256; i++, nonce++) {
-                const hash: string = hashHeader(index, previousHash, timestamp, dataHash, difficulty, nonce);
+                const hash: string = hashWithNonce(nonce);
                 if (hashMatchesDifficulty(hash, difficulty)) {
                     return new Block(index, hash, previousHash, timestamp, data, difficulty, nonce);
                 }
@@ -118,7 +121,8 @@ const getDifficulty = (aBlockchain: Block[]): number =&gt; {
     if (latestBlock.index % DIFFICULTY_ADJUSTMENT_INTERVAL === 0 &amp;&amp; latestBlock.index !== 0) {
         return getAdjustedDifficulty(latestBlock, aBlockchain);
     } else {
-        return latestBlock.difficulty;
+        // the difficulty it was mined against: its claim plus any slow-block relief it took (below)
+        return baseDifficulty(latestBlock, aBlockchain[aBlockchain.length - 2]);
     }
 };
 
@@ -140,10 +144,11 @@ const doublingsOff = (timeTaken: number, timeExpected: number): number =&gt; {
 
 const getAdjustedDifficulty = (latestBlock: Block, aBlockchain: Block[]) =&gt; {
     const prevAdjustmentBlock: Block = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL];
+    const prevAdjustmentParent: Block | undefined = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL - 1];
     const timeExpected: number = BLOCK_GENERATION_INTERVAL * DIFFICULTY_ADJUSTMENT_INTERVAL;
     const timeTaken: number = latestBlock.timestamp - prevAdjustmentBlock.timestamp;
     // never below 0: '0'.repeat(-1) throws, which crashed mining after slow blocks at difficulty 0
-    return Math.max(0, prevAdjustmentBlock.difficulty + doublingsOff(timeTaken, timeExpected));
+    return Math.max(0, baseDifficulty(prevAdjustmentBlock, prevAdjustmentParent) + doublingsOff(timeTaken, timeExpected));
 };</code></pre>
 <div class="table-wrap">
 <table>
@@ -278,7 +283,7 @@ difficulty 0 forever and collect a 50-coin coinbase for every single hash, ignor
 fix compares the claim with what the chain before the block requires:
 </p>
 <pre><code>const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean =&gt; {
-    const required = getDifficulty(chainBefore);
+    const required = requiredDifficulty(newBlock.timestamp, chainBefore); // the next difficulty, less any relief
     if (newBlock.difficulty !== required) {
         log.debug('Invalid block: wrong difficulty', {number: newBlock.index, claims: newBlock.difficulty, required});
         return false;
@@ -304,7 +309,7 @@ returns an empty string, which <em>every</em> hash starts with.
 None of these bugs had anything to do with signatures. They surfaced because migrating forced us to write the
 first tests this codebase ever had, and to read every validation path closely. Budget for it: when you
 migrate a chain's cryptography, you'll find bugs in everything around it. <a href="09-migration-lessons.html#a-migration-is-an-audit">Chapter 9</a>
-lists all seven.
+lists them all.
 </div>
 
 <h2>Proof of work and quantum computers</h2>
@@ -324,17 +329,17 @@ different: Shor's algorithm breaks ECDSA outright, which is what the next chapte
 
 <h2>Try it</h2>
 <p>
-Start a node and mine 15 blocks quickly. The first 10 come in well under 50 seconds, so block 11 must be mined at
-difficulty 1:
+Start a node and mine 15 blocks quickly. The first 10 come in well under 25 seconds, more than 4 times too fast, so
+block 11 must be mined at difficulty 2, the largest step:
 </p>
 <pre><code data-lang="bash">npm start &amp;
 for i in $(seq 1 15); do curl -s -X POST http://localhost:3001/mineBlock &gt; /dev/null; done
 curl -s http://localhost:3001/blocks | node -e \
   'let s="";process.stdin.on("data",d=&gt;s+=d).on("end",()=&gt;console.log(JSON.parse(s).map(b=&gt;b.difficulty).join("")))'
-# 0000000000011111</code></pre>
+# 0000000000022222</code></pre>
 <p>
 A second node that syncs this chain checks every one of those difficulties, and rejects the chain if a single
-block claims 0 where 1 was required.
+block claims 0 where 2 was required.
 </p>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>

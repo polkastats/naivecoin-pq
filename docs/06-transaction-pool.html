@@ -335,8 +335,8 @@ for (const cheapest of [...transactionPool].sort((a, b) =&gt; rate(a) - rate(b))
     poolBytes -= getTxSize(cheapest);
 }</code></pre>
 <p>
-Per byte is the post-quantum twist. A hybrid input is about 43 times bigger than an ECDSA one, so at the same fee rate
-every input costs 43 times more, a strong incentive to consolidate coins. A cold SLH-DSA input costs about half as much
+Per byte is the post-quantum twist. A hybrid input is about 21 times bigger than an ECDSA one (5,395 bytes against 251,
+both in the binary encoding), so at the same fee rate every input costs 21 times more, a strong incentive to consolidate coins. A cold SLH-DSA input costs about half as much
 again. <code>test/integration/mining.test.ts</code> sends a fee-paying payment to a full pool of free ones. It checks that
 cheaper payments are evicted to make room, that the next block includes it first, and that the coinbase claims 50 + 5.
 </p>

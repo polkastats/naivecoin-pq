@@ -307,7 +307,7 @@ and uses it everywhere consensus looks.
 <tr><td>Witness type 2</td><td>slhPub (32) · slhSig (7,856)</td><td class="num">7,888</td></tr>
 <tr><td>Output</td><td>address (33) · amount (8)</td><td class="num">41</td></tr>
 <tr><td>Block</td><td>index (4) · previousHash (32) · timestamp (8) · difficulty (4) · nonce (8) · transaction count (4) · transactions</td><td class="num">60 + …</td></tr>
-<tr><td>Header (hashed, never sent)</td><td>index (4) · previousHash (32) · timestamp (8) · SHA-256 of the transactions (32) · difficulty (4) · nonce (8)</td><td class="num">88</td></tr>
+<tr><td>Header (what the block hash covers; sent alone in headers-first sync)</td><td>index (4) · previousHash (32) · timestamp (8) · SHA-256 of the transactions (32) · difficulty (4) · nonce (8)</td><td class="num">88</td></tr>
 </tbody>
 </table>
 </div>
@@ -351,7 +351,7 @@ and every result either fails to decode or decodes to something that encodes bac
 <tbody>
 <tr><td>Block hash (<a href="01-blockchain.html#hashing-a-block">Chapter 1</a>)</td><td>SHA-256 of the binary header, which holds the SHA-256 of the encoded transactions</td></tr>
 <tr><td>Size limits and fee rates (<a href="06-transaction-pool.html#size-limits">Chapter 6</a>)</td><td>Bytes of the binary encoding</td></tr>
-<tr><td>Blocks and transactions between peers (<a href="07-p2p-network.html">Chapter 7</a>)</td><td>Binary WebSocket frames; small control messages stay JSON</td></tr>
+<tr><td>Blocks, transactions, headers and tip announcements between peers (<a href="07-p2p-network.html">Chapter 7</a>)</td><td>Binary WebSocket frames; small control messages stay JSON</td></tr>
 <tr><td>The chain on disk (<a href="01-blockchain.html#keeping-the-chain-on-disk">Chapter 1</a>)</td><td><code>blocks.bin</code>: length-prefixed binary records</td></tr>
 <tr><td>HTTP API, browser wallet, explorer</td><td>JSON with hex strings, for people and browsers</td></tr>
 </tbody>
@@ -417,7 +417,6 @@ obvious next ones, roughly in order of effort:
 <table>
 <thead><tr><th>Lever</th><th>Effect</th><th>Catch</th></tr></thead>
 <tbody>
-<tr><td>Fresh address per output</td><td>No size change, but keys stay hidden until spent</td><td>HD-style wallet derivation</td></tr>
 <tr><td>Smaller parameter set: ML-DSA-44</td><td>1,312&nbsp;B key, 2,420&nbsp;B signature (~30% smaller)</td><td>NIST category 2 instead of 3</td></tr>
 <tr><td>Falcon-512 (FN-DSA)</td><td>897&nbsp;B key, ~666&nbsp;B signature</td><td>Floating-point Gaussian sampling, hard to implement safely; its NIST standard (FN-DSA) lags ML-DSA</td></tr>
 <tr><td>Keep witnesses out of long-term storage</td><td>Old blocks shrink once deeply buried</td><td>New nodes can't re-verify history themselves</td></tr>
