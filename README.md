@@ -16,7 +16,7 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   `GET /address` and `/balance` report `coldAddress` / `coldBalance` (a fresh cold address, the sum over all of
   them); spend with `"from": "cold"`.
 - **Browser wallet** (encrypted wallet file, password, 24-word recovery phrase, import and export, auto-lock, accounts, contacts, checksummed addresses, a review before signing; a side menu, a drawer on phones; the explorer built in) at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
-  node only receives signed transactions (`POST /transaction`). Plain HTML + one ES module, no build step.
+  node only receives signed transactions (`POST /transaction`). Plain HTML, a stylesheet and two ES modules (the wallet, the explorer), no build step.
 - **Block explorer**, inside the wallet page (latest blocks, blocks, transactions, addresses, search), on the public API
   too, and open without a wallet. Unlocked, it names your own addresses and your contacts', and a transaction shows its
   confirmations. Old `/explorer/` links, and a bare `/`, lead there.
@@ -24,7 +24,7 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   API serves only pages; `&summary=1` for blocks without their transactions). The public `/transactionPool` leaves out
   witnesses.
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
-- **Binary encoding** (`src/encoding.ts`, protocol v2): blocks and transactions are hashed, measured, sent between
+- **Binary encoding** (`src/encoding.ts`, since protocol v2): blocks and transactions are hashed, measured, sent between
   peers and stored in one canonical binary form (fixed-width fields, no hex). The HTTP API stays JSON with hex.
 - **Wallet** = one 32-byte seed (hex) in `node/wallet/seed` (or the path in `SEED_FILE`); every key derives from it.
   **A fresh address for every payment**: address *i* has child seed `SHA3-256(seed ‖ "naivecoin-pq-address" ‖ i)`
@@ -219,5 +219,6 @@ curl http://localhost:3001/peers
 | Max blocks / pool txs per P2P response | 4 MiB (binary) | `MAX_BATCH_BYTES`, `src/p2p.ts` |
 | Max pool size | 4 MiB (binary, ~4 blocks) | `MAX_POOL_BYTES`, `src/transactionPool.ts` |
 
-Chains of any size sync in batches (`QUERY_BLOCKS` / `RESPONSE_BLOCKS`): see
+Chains of any size sync headers first (`QUERY_HEADERS` / `RESPONSE_HEADERS`), then the blocks of the chain with the
+most work in batches (`QUERY_BLOCKS` / `RESPONSE_BLOCKS`): see
 [P2P chain sync](docs/results.md#p2p-chain-sync-paginated).

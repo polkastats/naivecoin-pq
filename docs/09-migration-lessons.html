@@ -30,8 +30,8 @@
 <p class="eyebrow">Chapter 9</p>
 <h1>Migration lessons</h1>
 <p class="lede">
-The cryptography took one 60-line file. Everything else in this tutorial is what the migration dragged along with it:
-a toolchain upgrade, new limits, a new sync protocol, and seven inherited bugs. These are the lessons we'd take to any
+The cryptography took one file. Everything else in this tutorial is what the migration dragged along with it:
+a toolchain upgrade, new limits, a new sync protocol, and fifteen inherited bugs. These are the lessons we'd take to any
 chain, toy or not.
 </p>
 
@@ -134,7 +134,7 @@ only one (<a href="04-hybrid-signatures.html#why-hybrid-and-why-and">Chapter 4</
 <h2 id="hash-the-keys">6. Hash the keys, and reveal them only to spend</h2>
 <p>
 Changing the signature scheme without changing the address format leaves the biggest exposure in place. Hashed
-addresses (<code>SHA3-256(ecPub ‖ pqPub)</code>) shrink the window for a quantum attack on the ECDSA half from "since
+addresses (<code>01 ‖ SHA3-256(01 ‖ ecPub ‖ pqPub)</code>) shrink the window for a quantum attack on the ECDSA half from "since
 the coins arrived" to "between broadcast and confirmation". It changes the transaction format, since inputs must carry
 the keys, and the genesis block. It also makes address reuse a security question for wallets: this one ended up
 paying every address only once, which in turn needs the chain's history, not just its unspent outputs, to know which
@@ -171,7 +171,7 @@ limit, it took a hard fork. Choosing a canonical binary form at the start would 
 <thead><tr><th>Assumption</th><th>What happened</th><th>Fix</th></tr></thead>
 <tbody>
 <tr><td>The whole chain fits in one P2P message</td><td>Sync failed after ~17 full blocks (16&nbsp;MiB)</td><td>Paginated sync (<a href="07-p2p-network.html#paginated-sync">Chapter 7</a>)</td></tr>
-<tr><td>The whole pool fits in one message</td><td>~1,500 transactions would exceed it</td><td>Pool responses capped at 4&nbsp;MiB</td></tr>
+<tr><td>The whole pool fits in one message</td><td>About 1,000 one-input payments exceed a 5&nbsp;MiB message</td><td>Pool responses capped at 4&nbsp;MiB</td></tr>
 <tr><td>The whole pool fits in one block</td><td>From ~95 waiting payments on, every mined block was too big: mining stopped</td><td>Fill blocks within <code>MAX_BLOCK_BYTES</code>; cap the pool at 4&nbsp;MiB (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>)</td></tr>
 <tr><td>Re-broadcasting the pool is cheap</td><td>Once per accepted transaction: ~1.5&nbsp;GB per peer for a full pool</td><td>Once per received batch</td></tr>
 <tr><td>Request bodies are small</td><td>Express's default 100&nbsp;KB limit would block a block</td><td>Limit raised to three times <code>MAX_BLOCK_BYTES</code> (JSON spells each byte as two hex characters)</td></tr>
@@ -221,7 +221,7 @@ and checked that the tests failed:
 <ul>
 <li>Verify only ECDSA → two unit tests and two integration tests fail.</li>
 <li>Restore the old <code>splice</code> line → the oversized-message test fails (honest peer dropped).</li>
-<li>Send the whole chain in one batch → the 18&nbsp;MB sync test fails.</li>
+<li>Send the whole chain in one batch → the sync test (a chain bigger than one 5&nbsp;MiB message) fails.</li>
 <li>Every upstream bug fix started as a test that failed on the old code.</li>
 </ul>
 <p>

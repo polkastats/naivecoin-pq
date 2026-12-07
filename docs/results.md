@@ -59,7 +59,7 @@ doesn't depend on the encoding: it's signature checks, about 11 ms per input (12
 ## Binary encoding (#66)
 
 `src/encoding.ts` is the one canonical form of transactions and blocks: block hashes commit to it, size limits and
-fee rates count it, P2P messages 2, 4 and 6 carry it (binary WebSocket frames; small control messages stay JSON), and
+fee rates count it, P2P messages 2, 4, 6 and 11 carry it (binary WebSocket frames; small control messages stay JSON), and
 the chain file `blocks.bin` stores it. The HTTP API stays JSON with hex; a JSON transaction is encoded and decoded
 before it enters the pool, so fields the encoding lacks are dropped.
 
@@ -112,8 +112,8 @@ Halving the limits would have kept capacity and halved bandwidth and disk instea
 - **Address = version ‖ SHA3-256(version ‖ ecPub ‖ pqPub).** Outputs reveal no public key, so Shor has nothing to
   work on until the owner spends. Inputs carry both keys (like Bitcoin's P2PKH), and the verifier checks that they
   hash to the address before checking signatures.
-- **Version byte** (`01` = hybrid). It picks the verifier (`verifyWitness`), so a second scheme can be added later
-  without moving old coins. It is hashed as well as prefixed (domain separation). Outputs to unknown versions are
+- **Version byte** (`01` = hybrid, `02` = SLH-DSA cold, below). It picks the verifier
+  (`verifyWitness`), so a scheme can be added without moving old coins. It is hashed as well as prefixed (domain separation). Outputs to unknown versions are
   refused, so they can't burn coins; the price is that adding a version is a hard fork.
 - **One 32-byte seed** derives both key pairs: a single secret to back up.
 - **Fees** (#42): outputs may pay less than inputs; the coinbase claims exactly reward + fees. Pool policy: a minimum
@@ -172,23 +172,26 @@ sync (issue #1), described next.
 
 | Message | Data | Purpose |
 |---|---|---|
-| `HELLO` (7) | `{protocol, genesis, nodeId, url?}` | Handshake, first in both directions; nothing else is processed before it. Wrong protocol or genesis, or our own node id: disconnect (#35) |
+| `HELLO` (7) | `{protocol, genesis, nodeId, time, url?}` | Handshake, first in both directions; nothing else is processed before it. Wrong protocol or genesis, or our own node id: disconnect (#35) |
 | `QUERY_PEERS` (8) / `RESPONSE_PEERS` (9) | — / `string[]` | Peer exchange: up to 32 dialable `ws://` URLs (#36) |
 | `QUERY_LATEST` (0) | — | Ask for the peer's tip |
-| `RESPONSE_BLOCKCHAIN` (2) | binary: `[latestBlock]` | Announce a tip (exactly one block) |
+| `RESPONSE_BLOCKCHAIN` (2) | binary: our chain's total work, then `[latestBlock]` | Announce a tip and the work behind it (#80) |
+| `QUERY_HEADERS` (10) | `{"from": n}` or `{"locator": [{index, hash}, …]}` | Ask for headers from index `n`, or from just after the last block in common (#74) |
+| `RESPONSE_HEADERS` (11) | binary: up to 2,000 88-byte headers | Headers only, checked before any block is asked for |
 | `QUERY_BLOCKS` (5) | `{"from": n}` or `{"locator": [{index, hash}, …]}` | Ask for blocks from index `n`, or from just after the last block in common (#27) |
 | `RESPONSE_BLOCKS` (6) | binary: `[block n, n+1, …]` | As many blocks as fit in `MAX_BATCH_BYTES`, at least one; empty if nothing to send |
 | `QUERY_TRANSACTION_POOL` (3) / `RESPONSE_TRANSACTION_POOL` (4) | — / binary: `Transaction[]` | Pool gossip, capped at `MAX_BATCH_BYTES` |
 
 Type 1 (`QUERY_ALL`, whole chain) is gone, and receivers drop it as unknown. "Binary" messages are binary WebSocket
-frames: the type byte, then a u32 count and the encoded blocks or transactions. The others are JSON text frames.
+frames: the type byte, then a u32 count and the encoded blocks, transactions or headers (an announcement: the work,
+then one block). The others are JSON text frames.
 
-When a peer announces a tip that doesn't extend ours, the node downloads that peer's chain batch by batch,
+When a peer announces more total work than our chain has, the node downloads that peer's chain, headers first,
 starting at the fork point:
 
-0. The first `QUERY_BLOCKS` carries a **block locator**: our blocks from the tip backwards, the last 10 one by
+0. The first `QUERY_HEADERS` carries a **block locator**: our blocks from the tip backwards, the last 10 one by
    one, then exponentially sparser, ending at genesis (about 10 + log₂(height) entries, at most 128 accepted). The
-   peer answers from just after the first entry it also holds. Our own blocks up to there become the prefix of
+   peer answers from just after the first entry it also holds; the blocks are then asked for by index (`QUERY_BLOCKS`). Our own blocks up to there become the prefix of
    the download. A fresh node's locator is just genesis.
 
 1. Each block is checked **as it arrives** against the downloaded prefix: contiguous index, linked
@@ -244,9 +247,10 @@ would sink the whole chain anyway.
 ## Browser wallet
 
 Served by the node at `/wallet/` (same origin as the API, so the API needs no CORS and no other site can drive it).
-The page imports the node's compiled `crypto.ts` and `encoding.ts` (to measure a payment in binary bytes) and the
-noble libraries through an import map, with no bundler. It
-keeps the seed in local storage, builds and signs transactions itself, and posts only the signed transaction
+The page imports the node's compiled `crypto.ts`, `encoding.ts` (to measure a payment in binary bytes) and `keystore.ts`
+(the wallet file), and the noble and `@scure/bip39` libraries through an import map, with no bundler. It keeps an
+encrypted wallet file in local storage (scrypt N=2^17 + AES-256-GCM, a password of at least 12 characters, a 24-word
+recovery phrase, auto-lock after 10 minutes; #108–#112), builds and signs transactions itself, and posts only the signed transaction
 (`POST /transaction`). `getTransactionId` moved into `crypto.ts` so both sides share one id rule. Inputs at one
 address share one signature, which matters for cold payments (one SLH-DSA signature per address, not per input).
 

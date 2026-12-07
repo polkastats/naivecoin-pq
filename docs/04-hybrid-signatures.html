@@ -32,7 +32,7 @@
 <p class="lede">
 This is the heart of the migration. Every input is now authorized by two signatures, classical ECDSA <em>and</em>
 post-quantum ML-DSA, and both must verify. The public keys hide behind a hash until the moment they're used. All of
-it fits in one 60-line file.
+it lives in one file, <code>src/crypto.ts</code>.
 </p>
 
 <div class="learn">
@@ -187,7 +187,7 @@ if (!verifyWitness(referencedUTxOut.address,
 Nothing in a bare hash says which scheme protects the coins behind it. That's fine while there's only one scheme, but
 this migration won't be the last (<a href="09-migration-lessons.html#plan-the-next-migration">Chapter 9</a>). So every
 address starts with a <strong>version byte</strong>. <code>01</code> means hybrid secp256k1 ECDSA + ML-DSA-65, the
-only version so far. A second scheme gets the next number and lives side by side with the first, and old coins
+first version (<code>02</code>, for cold storage, came <a href="#cold-addresses">later</a>). A new scheme gets the next number and lives side by side with the first, and old coins
 never have to move. Being able to change cryptography without a flag day is called <em>crypto-agility</em>.
 </p>
 <p>Three details make the version byte work:</p>
@@ -296,7 +296,7 @@ nothing on the wire.
 
 <h2>Walking through crypto.ts</h2>
 <p>
-The whole scheme lives in one file, the only new abstraction the migration added. It uses three of Paul Miller's
+The whole scheme lives in one file, the only new abstraction the signature migration added. It uses three of Paul Miller's
 noble libraries: <code>@noble/curves</code> for secp256k1, <code>@noble/post-quantum</code> for ML-DSA, and
 <code>@noble/hashes</code> for SHA3. Strings are hex at the boundary; inside, everything is <code>Uint8Array</code>.
 </p>

@@ -107,7 +107,7 @@ A node logs one line per event, in the style of geth and Substrate nodes: time, 
 words, then <code>key=value</code> details. At the default level, <code>info</code>, a mining node looks like this:
 </p>
 <pre><code data-lang="text">2026-12-06 12:03:29.061  INFO node    Starting Naivecoin-PQ node           nodejs=v22.14.0
-2026-12-06 12:03:29.083  INFO p2p     P2P listening                        port=6001 node=4903421b protocol=3 genesis=0c818e5f…79ffa9
+2026-12-06 12:03:29.083  INFO p2p     P2P listening                        port=6001 node=4903421b protocol=6 genesis=0c818e5f…79ffa9
 2026-12-06 12:03:29.449  INFO wallet  Wallet ready                         receive=0197… cold=025d… balance=0 coldBalance=0
 2026-12-06 12:03:29.455  INFO http    HTTP admin API listening             address=127.0.0.1:3001
 2026-12-06 12:03:30.112  INFO p2p     Peer connected                       peer=ws://node2:6001 node=a1b2c3d4 inbound=true peers=1
@@ -177,7 +177,6 @@ they need, and fields like <code>number=215 peer=…</code> keep the lines short
 <tr><td>GET</td><td><code>/faucet</code></td><td>The faucet's payout and interval, or 404 if this node has none</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/faucet</code></td><td><code>{"address"}</code>: send it test coins (<a href="#a-faucet">below</a>)</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/transaction</code></td><td>A transaction signed elsewhere (the browser wallet): validate, add to the pool, gossip</td><td>yes</td></tr>
-<tr><td>GET</td><td><code>/wallet/</code></td><td>The browser wallet (<a href="05-wallet.html#a-wallet-in-the-browser">Chapter 5</a>)</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/mineBlock</code></td><td>Mine a block: the coinbase plus as much of the pool as fits, highest fee per byte first</td><td></td></tr>
 <tr><td>POST</td><td><code>/sendTransaction</code></td><td><code>{"address", "amount", "from"?, "fee"?}</code>: sign, add to the pool, gossip. <code>"from": "cold"</code> spends cold coins. Change goes to a fresh address</td><td></td></tr>
 <tr><td>POST</td><td><code>/mineTransaction</code></td><td><code>{"address", "amount"}</code>: sign and mine immediately</td><td></td></tr>
@@ -191,7 +190,7 @@ they need, and fields like <code>number=215 peer=…</code> keep the lines short
 <p>
 Errors come back as plain text with a meaningful status. A 400 means invalid input: malformed JSON, an invalid
 address or amount, <code>data</code> that isn't an array, a peer that isn't a <code>ws://</code> or <code>wss://</code> URL,
-or not enough coins. A 404 means an unknown block or transaction, and a 413 means a body over 1&nbsp;MiB. Upstream
+or not enough coins. A 404 means an unknown block or transaction, and a 413 means a body over 3&nbsp;MiB (192&nbsp;KiB on the public API). Upstream
 answered 200 with an empty body for things that don't exist, and 500 with an HTML stack trace for a bad peer URL.
 </p>
 <h3 id="public-and-admin-apis">Public and admin APIs</h3>
@@ -199,10 +198,10 @@ answered 200 with an empty body for things that don't exist, and 500 with an HTM
 The table above is the <strong>admin</strong> API: every route, on <code>127.0.0.1</code>. Set
 <code>PUBLIC_HTTP_PORT</code> and the node also serves a <strong>public</strong> API, on every interface by default
 (<code>PUBLIC_HTTP_HOST</code>). It has only the routes marked "Public": blocks a page at a time, single blocks and
-transactions, an address's coins, the pool, transaction submission, the faucet, the browser wallet and the explorer. Nothing on it spends the node's coins, mines, lists
+transactions, an address's coins, the pool, transaction submission, the faucet, and the browser wallet with its explorer. Nothing on it spends the node's coins, mines, lists
 the whole chain or UTXO set, adds peers or stops the node. Those answer 404 there. It accepts bodies of at most
-192&nbsp;KiB, room for one transaction in JSON (three times <code>MAX_TX_BYTES</code>, since hex doubles every byte), and each client IP gets 60 API requests at once, refilled at 2 per second;
-beyond that it answers 429. The wallet's and explorer's files don't count (one wallet page alone is over 20 module
+192&nbsp;KiB, room for one transaction in JSON (three times <code>MAX_TX_BYTES</code>, since hex doubles every byte), and each client (an IPv4 address, or an IPv6 /64) gets 60 API requests at once, refilled at 2 per second;
+beyond that it answers 429. The wallet's files don't count (one wallet page alone is over 20 module
 files), and loopback clients are exempt. Behind Docker Desktop's port mapping every visitor arrives from the same
 gateway address and shares one budget. A testnet node can serve its wallet to everyone while its operator keeps the
 admin API to themselves.
@@ -210,9 +209,13 @@ admin API to themselves.
 <pre><code data-lang="bash">PUBLIC_HTTP_PORT=8080 npm start     # http://&lt;host&gt;:8080/wallet/ for everyone, admin API still on 127.0.0.1:3001</code></pre>
 <p>Both servers share one set of public routes, so they can't drift apart:</p>
 <pre><code>const publicRouter = publicRoutes();
-startHttpServer('admin', httpPort, httpHost, MAX_BLOCK_BYTES, [publicRouter, adminRoutes()]);
+// Bodies: a whole block (/mineRawBlock) on the admin API, one transaction on the public one; three times the binary
+// limit, since JSON spells each byte as two hex characters. The admin API checks the Host header; the public API
+// limits each client, and may trust a reverse proxy (below).
+startHttpServer('admin', httpPort, httpHost, 3 * MAX_BLOCK_BYTES, [publicRouter, adminRoutes()], undefined, httpAllowedHosts);
 if (publicHttpPort) {
-    startHttpServer('public', publicHttpPort, publicHttpHost, 128 * 1024, [publicRouter]);
+    startHttpServer('public', publicHttpPort, publicHttpHost, 3 * MAX_TX_BYTES, [publicRouter], {capacity: 60, perSecond: 2},
+        undefined, trustProxy);
 }</code></pre>
 <h4 id="behind-a-reverse-proxy">Behind a reverse proxy</h4>
 <p>
@@ -313,15 +316,18 @@ check: it has nothing to spend, and anyone may call it under any name.
 <tr><td><code>src/blockchain.ts</code></td><td>Blocks, hashing, PoW, difficulty, chain selection</td><td><a href="01-blockchain.html">1</a>, <a href="02-proof-of-work.html">2</a></td></tr>
 <tr><td><code>src/transaction.ts</code></td><td>Transactions, ids, validation, UTXO updates</td><td><a href="03-transactions.html">3</a></td></tr>
 <tr><td><code>src/wallet.ts</code></td><td>Seed file, coin selection, signing</td><td><a href="05-wallet.html">5</a></td></tr>
+<tr><td><code>src/keystore.ts</code></td><td>The browser wallet's encrypted wallet file and recovery phrase (also served to the page)</td><td><a href="05-wallet.html#the-wallet-file">5</a></td></tr>
+<tr><td><code>src/faucet.ts</code></td><td>The testnet faucet</td><td><a href="#a-faucet">10</a></td></tr>
+<tr><td><code>src/util.ts</code></td><td>Small helpers: address groups, private hosts, token buckets, send limits, CSP hashes</td><td>—</td></tr>
 <tr><td><code>src/transactionPool.ts</code></td><td>The mempool</td><td><a href="06-transaction-pool.html">6</a></td></tr>
 <tr><td><code>src/encoding.ts</code></td><td>The binary encoding of transactions and blocks; block header hashing</td><td><a href="08-costs.html#binary-encoding">8</a></td></tr>
 <tr><td><code>src/log.ts</code></td><td>Leveled logging and <code>LOG_LEVEL</code></td><td><a href="#reading-the-logs">10</a></td></tr>
 <tr><td><code>src/storage.ts</code></td><td>The chain on disk</td><td><a href="01-blockchain.html#keeping-the-chain-on-disk">1</a></td></tr>
-<tr><td><code>src/p2p.ts</code></td><td>WebSocket protocol, paginated sync</td><td><a href="07-p2p-network.html">7</a></td></tr>
+<tr><td><code>src/p2p.ts</code></td><td>WebSocket protocol, headers-first sync, peer limits</td><td><a href="07-p2p-network.html">7</a></td></tr>
 <tr><td><code>src/main.ts</code></td><td>HTTP API, serves the browser wallet</td><td>10</td></tr>
 <tr><td><code>wallet/</code></td><td>Browser wallet: <code>index.html</code>, <code>app.js</code>, <code>wallet.css</code>; the explorer, <code>explorer.js</code></td><td><a href="05-wallet.html#a-wallet-in-the-browser">5</a>, <a href="#the-explorer">10</a></td></tr>
 <tr><td><code>test/</code></td><td>Unit tests; <code>test/integration/</code> spawns real nodes; <code>test/browser/</code> drives the wallet page</td><td>10</td></tr>
-<tr><td><code>scripts/</code></td><td><code>measure.ts</code> (<a href="08-costs.html">Chapter 8</a>), <code>genesis.ts</code></td><td>8</td></tr>
+<tr><td><code>scripts/</code></td><td><code>measure.ts</code> (<a href="08-costs.html">Chapter 8</a>), <code>genesis.ts</code>, <code>check-docs.mjs</code> (this tutorial's links: <code>npm run check:docs</code>)</td><td>8</td></tr>
 <tr><td><code>docs/</code></td><td>This tutorial, the threat model, measured results</td><td>—</td></tr>
 </tbody>
 </table>
@@ -412,7 +418,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/faucet.test.ts</code></td><td>A whole IPv6 <code>/64</code> is one client, an IPv4 client the same with or without <code>::ffff:</code>; the budget bounds all clients together, and refills with the next interval</td></tr>
 <tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed; replacement by fee (a forged replacement replaces nothing, the next one must pay more, refused unverified); expiry after an hour</td></tr>
 <tr><td><code>test/keystore.test.ts</code></td><td>The wallet file: opens with its password and only with it, nothing in the clear; a changed data byte, nonce, salt or scrypt setting is detected; hostile files get a reason, never a crash; a new nonce per save; the recovery phrase (BIP39 test vector, checksum, case and spacing)</td></tr>
-<tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read, address groups (IPv6 by <code>/64</code>), private hosts</td></tr>
+<tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, the pool refusing input-less transactions, filling a byte budget, dropping a peer that doesn't read, address groups (IPv6 by <code>/64</code>), private hosts, an inline script's CSP hash (line endings as a browser sees them)</td></tr>
 </tbody>
 </table>
 </div>
@@ -477,7 +483,8 @@ spend the genesis coins.
 
 <h2>Towards a public testnet</h2>
 <p>
-Every stretch goal in the project plan is done, and so is the road to a small public testnet that anyone can join and
+Every stretch goal in the project plan is done but one, authentication on the HTTP API (the admin API listens on
+<code>127.0.0.1</code> only and checks the <code>Host</code> header), and so is the road to a small public testnet that anyone can join and
 play with (<a href="#running-a-public-testnet">above</a>). It took these steps, in this order (tracked in <a href="https://github.com/polkastats/naivecoin-pq/issues/46">#46</a>):
 </p>
 <ol>
@@ -492,7 +499,7 @@ play with (<a href="#running-a-public-testnet">above</a>). It took these steps, 
 <li><strong>Abandoned transactions back to the pool</strong> (done): a payment on the losing fork of a race isn’t silently dropped. <a href="https://github.com/polkastats/naivecoin-pq/issues/41">#41</a></li>
 <li><strong>Fees and fee-based eviction</strong> (done): so a full pool ranks transactions instead of refusing them (<a href="06-transaction-pool.html#a-pool-bigger-than-a-block">Chapter 6</a>). <a href="https://github.com/polkastats/naivecoin-pq/issues/42">#42</a></li>
 <li><strong>Tighter timestamp rules</strong> (done): median time past, so miners can’t skew difficulty. <a href="https://github.com/polkastats/naivecoin-pq/issues/43">#43</a></li>
-<li><strong>Paginated blocks and an explorer</strong> (done): <code>/blocks</code> pages instead of the whole chain, and a page to look around. <a href="https://github.com/polkastats/naivecoin-pq/issues/44">#44</a></li>
+<li><strong>Paginated blocks and an explorer</strong> (done): <code>/blocks</code> pages instead of the whole chain, and a page to look around (now the explorer in the wallet). <a href="https://github.com/polkastats/naivecoin-pq/issues/44">#44</a></li>
 <li><strong>Deployment and a "Join the testnet" guide</strong> (done, <a href="#running-a-public-testnet">above</a>): a Docker image, a local 3-node setup, every setting in one table, a policy for consensus changes. <a href="https://github.com/polkastats/naivecoin-pq/issues/45">#45</a></li>
 </ol>
 <p>
