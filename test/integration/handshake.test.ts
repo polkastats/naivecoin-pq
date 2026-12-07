@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { get, makeNode, post, RawPeer, rawPeer, RESPONSE_BLOCKCHAIN, sendBlocks, startNode, stopNode, waitFor } from './helpers.js';
+import { get, makeNode, post, RawPeer, rawPeer, announce, startNode, stopNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-hello-'));
 const A = makeNode('A', 3131, 6131, dir);
@@ -33,7 +33,7 @@ test('a valid HELLO is answered with HELLO, then the usual queries', async () =>
             if (m.type === 7) { resolve(JSON.parse(m.data)); peer.close(); }
         });
     });
-    assert.equal(hello.protocol, 3);
+    assert.equal(hello.protocol, 4);
     assert.equal(hello.genesis, (await get(A, '/blocks'))[0].hash);
     assert.match(hello.nodeId, /^[0-9a-f]{32}$/);
     ws.close();
@@ -46,7 +46,7 @@ test('a valid HELLO is answered with HELLO, then the usual queries', async () =>
 test('another genesis or protocol version, or a malformed HELLO, is disconnected', async () => {
     const cases: [Record<string, unknown>, RegExp][] = [
         [{ genesis: 'ab'.repeat(32) }, /different genesis block/],
-        [{ protocol: 2 }, /protocol version 2, we speak 3/],
+        [{ protocol: 2 }, /protocol version 2, we speak 4/],
         [{ nodeId: 'not hex' }, /malformed node id/],
         [{ url: 'http://example.com' }, /malformed url/],
     ];
@@ -62,7 +62,7 @@ test('another genesis or protocol version, or a malformed HELLO, is disconnected
 test('messages before HELLO are ignored, and a silent peer is dropped after 5 s', async () => {
     const ws = await rawPeer(A, null);
     // An announcement of a taller chain would normally start a sync (QUERY_BLOCKS, type 5).
-    sendBlocks(ws, RESPONSE_BLOCKCHAIN, [{ index: 99, previousHash: 'cd'.repeat(32), timestamp: 1, data: [], difficulty: 0, nonce: 0 }]);
+    announce(ws, { index: 99, previousHash: 'cd'.repeat(32), timestamp: 1, data: [], difficulty: 0, nonce: 0 });
     await waitFor('ignored', async () => /Ignored message before handshake .*type=RESPONSE_BLOCKCHAIN/.test(A.log));
     const t0 = Date.now();
     await closed(ws);

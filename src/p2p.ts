@@ -1,10 +1,14 @@
 import {randomBytes} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {
-    addBlockToChain, Block, followsChainRules, getBlockchain, getLatestBlock, handleReceivedTransaction,
+    addBlockToChain, Block, followsChainRules, getBlockchain, getChainWork, getLatestBlock, getOurChainWork,
+    handleReceivedTransaction,
     isKnownInvalidBlock, isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
-import {decodeBlocks, decodeTransactions, encodeBlock, encodeBlocks, encodeTransactions} from './encoding.js';
+import {
+    Announcement, decodeAnnouncement, decodeBlocks, decodeTransactions, encodeAnnouncement, encodeBlock, encodeBlocks,
+    encodeTransactions
+} from './encoding.js';
 import {logger, short} from './log.js';
 import {getTxSize, Transaction} from './transaction.js';
 import {loadPeers, savePeers} from './storage.js';
@@ -35,7 +39,7 @@ const MAX_SEND_BUFFER_BYTES: number = 2 * MAX_BATCH_BYTES;
 enum MessageType {
     QUERY_LATEST = 0,               // -> RESPONSE_BLOCKCHAIN
     // 1 was QUERY_ALL (whole chain in one message): removed, use QUERY_BLOCKS
-    RESPONSE_BLOCKCHAIN = 2,        // binary: [latestBlock] (an announcement)
+    RESPONSE_BLOCKCHAIN = 2,        // binary: our chain's total work, then [latestBlock] (an announcement)
     QUERY_TRANSACTION_POOL = 3,     // -> RESPONSE_TRANSACTION_POOL
     RESPONSE_TRANSACTION_POOL = 4,  // binary: Transaction[] (up to MAX_BATCH_BYTES)
     QUERY_BLOCKS = 5,               // data: {"from": blockIndex} or {"locator": LocatorEntry[]} -> RESPONSE_BLOCKS
@@ -47,7 +51,9 @@ enum MessageType {
 
 // The handshake. Both sides send HELLO first and process nothing else until the other's arrives: peers on another
 // protocol version or another chain (genesis) are disconnected instead of misunderstanding each other quietly.
-const PROTOCOL_VERSION = 3; // 2: blocks and transactions in their binary encoding; 3: proportional difficulty retarget
+// 2: blocks and transactions in their binary encoding; 3: proportional difficulty retarget; 4: announcements carry the
+// chain's total work, and the chain with the most work wins.
+const PROTOCOL_VERSION = 4;
 const HELLO_TIMEOUT_MS = 5000;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 const publicUrl: string | undefined = process.env.P2P_URL; // where other nodes can dial us, if anywhere
@@ -157,7 +163,8 @@ class Message {
 // received so far, each one checked against the previous (links, hash, PoW, difficulty); full tx validation
 // runs in replaceChain at the end. null until the first batch tells us where the fork point is.
 interface ChainSync {
-    target: number;   // the peer's announced latest index
+    claimed: bigint;  // the total work the peer announced: we download until we have it
+    work: bigint;     // the total work of `blocks`
     blocks: Block[] | null;
 }
 
@@ -370,7 +377,9 @@ const parseBinaryMessage = (bytes: Buffer): Message | null => {
     }
     try {
         const payload = bytes.subarray(1);
-        return {type, data: type === MessageType.RESPONSE_TRANSACTION_POOL ? decodeTransactions(payload) : decodeBlocks(payload)};
+        const data = type === MessageType.RESPONSE_TRANSACTION_POOL ? decodeTransactions(payload)
+            : type === MessageType.RESPONSE_BLOCKCHAIN ? decodeAnnouncement(payload) : decodeBlocks(payload);
+        return {type, data};
     } catch (e) {
         log.debug('Undecodable message', {type: MessageType[type], reason: e.message});
         return null;
@@ -492,7 +501,8 @@ const broadcast = (message: Message | Uint8Array): void => sockets.filter((s) =>
 
 const queryChainLengthMsg = (): Message => ({'type': MessageType.QUERY_LATEST, 'data': null});
 
-const responseLatestMsg = (): Uint8Array => binaryMessage(MessageType.RESPONSE_BLOCKCHAIN, encodeBlocks([getLatestBlock()]));
+const responseLatestMsg = (): Uint8Array =>
+    binaryMessage(MessageType.RESPONSE_BLOCKCHAIN, encodeAnnouncement(getOurChainWork(), [getLatestBlock()]));
 
 const queryBlocksMsg = (from: number): Message => ({
     'type': MessageType.QUERY_BLOCKS,
@@ -576,8 +586,11 @@ const initErrorHandler = (ws: WebSocket) => {
     ws.on('error', () => closeConnection(ws));
 };
 
-// A peer announced its latest block.
-const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
+// A peer announced its latest block and its chain's total work. Only more work than ours is worth anything: the chain
+// with the most work wins, however many blocks it has. (Upstream compared block numbers, so a heavier chain with
+// fewer blocks was never even asked for, and two halves of a network could stay split.)
+const handleBlockchainResponse = (ws: WebSocket, announcement: Announcement) => {
+    const receivedBlocks = announcement.blocks as Block[];
     if (receivedBlocks.length !== 1) {
         log.debug('Invalid block announcement: expected exactly one block', {peer: peerName(ws), blocks: receivedBlocks.length});
         return;
@@ -588,40 +601,41 @@ const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         penalize(ws, 10, 'invalid announced block');
         return;
     }
-    const latestBlockHeld: Block = getLatestBlock();
-    if (latestBlockReceived.index > latestBlockHeld.index) {
-        if (latestBlockHeld.hash === latestBlockReceived.previousHash) {
-            if (addBlockToChain(latestBlockReceived)) {
-                logger('chain').info('Imported new block', {number: latestBlockReceived.index, hash: short(latestBlockReceived.hash),
-                    txs: latestBlockReceived.data.length, peer: peerName(ws)});
-                broadcast(responseLatestMsg());
-            } else {
-                logger('chain').debug('Rejected new block from peer', {number: latestBlockReceived.index,
-                    hash: short(latestBlockReceived.hash), peer: peerName(ws)});
-                // Real proof of work but invalid transactions: no honest node relays that (each validates first).
-                if (isKnownInvalidBlock(latestBlockReceived.hash)) {
-                    penalize(ws, 50, 'invalid block');
-                }
-            }
-        } else {
-            requestChain(ws, latestBlockReceived.index);
-        }
+    if (announcement.work <= getOurChainWork()) {
+        log.trace('Peer announced a chain with no more work than ours', {number: latestBlockReceived.index, peer: peerName(ws)});
+        return;
+    }
+    // It extends our tip: just that block. Otherwise: download the peer's chain from the last block we share.
+    if (getLatestBlock().hash !== latestBlockReceived.previousHash) {
+        requestChain(ws, announcement.work);
+        return;
+    }
+    if (addBlockToChain(latestBlockReceived)) {
+        logger('chain').info('Imported new block', {number: latestBlockReceived.index, hash: short(latestBlockReceived.hash),
+            txs: latestBlockReceived.data.length, peer: peerName(ws)});
+        broadcast(responseLatestMsg());
     } else {
-        log.trace('Peer announced a block we already have or are past', {number: latestBlockReceived.index, peer: peerName(ws)});
+        logger('chain').debug('Rejected new block from peer', {number: latestBlockReceived.index,
+            hash: short(latestBlockReceived.hash), peer: peerName(ws)});
+        // Real proof of work but invalid transactions: no honest node relays that (each validates first).
+        if (isKnownInvalidBlock(latestBlockReceived.hash)) {
+            penalize(ws, 50, 'invalid block');
+        }
     }
 };
 
 // Start (or resume) downloading the peer's chain. The first request carries a locator, so the peer answers from
 // just after our last block in common; later requests continue from the first block we don't have yet.
 // Resuming re-asks for the same batch, so a lost or stalled response heals on the next announcement.
-const requestChain = (ws: WebSocket, peerLatestIndex: number) => {
+const requestChain = (ws: WebSocket, claimedWork: bigint) => {
     let sync = syncs.get(ws);
     if (sync === undefined) {
-        sync = {target: peerLatestIndex, blocks: null};
+        sync = {claimed: claimedWork, work: 0n, blocks: null};
         syncs.set(ws, sync);
-        syncLog.info('Syncing chain from peer', {peer: peerName(ws), ours: getLatestBlock().index, target: peerLatestIndex});
-    } else {
-        sync.target = Math.max(sync.target, peerLatestIndex);
+        syncLog.info('Syncing chain from peer', {peer: peerName(ws), ours: getLatestBlock().index,
+            work: getOurChainWork().toString(), claimed: claimedWork.toString()});
+    } else if (claimedWork > sync.claimed) {
+        sync.claimed = claimedWork;
     }
     write(ws, sync.blocks === null ? queryLocatorMsg() : queryBlocksMsg(sync.blocks.length));
 };
@@ -642,8 +656,8 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         return;
     }
     if (receivedBlocks.length === 0) {
-        syncLog.debug('Sync aborted: the peer has no blocks for us', {peer: peerName(ws)});
-        syncs.delete(ws);
+        syncLog.debug('The peer has no more blocks for us', {peer: peerName(ws)});
+        finishSync(ws, sync);
         return;
     }
     if (sync.blocks === null) {
@@ -658,6 +672,7 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
             return;
         }
         sync.blocks = chain.slice(0, first.index);
+        sync.work = getChainWork(sync.blocks);
         syncLog.debug('Found the last block in common with the peer', {peer: peerName(ws), fork: first.index - 1});
     }
     if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
@@ -673,13 +688,28 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         }
         sync.blocks.push(block);
     }
-    const downloadedTo = sync.blocks.length - 1;
-    syncLog.info('Downloaded blocks', {peer: peerName(ws), from: receivedBlocks[0].index, to: downloadedTo, target: sync.target});
-    if (downloadedTo < sync.target) {
+    sync.work += getChainWork(receivedBlocks);
+    syncLog.info('Downloaded blocks', {peer: peerName(ws), from: receivedBlocks[0].index, to: sync.blocks.length - 1});
+    if (sync.work < sync.claimed) {
         write(ws, queryBlocksMsg(sync.blocks.length));
     } else {
-        syncs.delete(ws);
-        replaceChain(sync.blocks); // full validation (txs, UTXOs) + heaviest-chain rule
+        finishSync(ws, sync);
+    }
+};
+
+// The download is over: the peer's chain reached the work it claimed, or it has no more blocks. Switch if that chain
+// has more work than ours (replaceChain validates it in full). A chain that turns out invalid, or that falls short of
+// the work its peer claimed while that claim beat ours, costs the peer 50 points: an honest peer never claims work it
+// doesn't have. (Our chain may have grown during the download: then the peer's is lighter, and that is no one's fault.)
+const finishSync = (ws: WebSocket, sync: ChainSync): void => {
+    syncs.delete(ws);
+    const outcome = sync.blocks === null ? 'lighter' : replaceChain(sync.blocks); // full validation (txs, UTXOs)
+    if (outcome === 'invalid') {
+        penalize(ws, 50, 'invalid chain');
+    } else if (outcome === 'lighter' && sync.work < sync.claimed && sync.claimed > getOurChainWork()) {
+        syncLog.debug('The peer served less work than it claimed', {peer: peerName(ws), claimed: sync.claimed.toString(),
+            served: sync.work.toString()});
+        penalize(ws, 50, 'served less work than it claimed');
     }
 };
 

@@ -300,16 +300,12 @@ Two miners can find a block at the same time, and the network briefly has two va
 follows the same rule to converge: <strong>keep the chain with the most accumulated work</strong>. Work per block
 is <code>2<sup>difficulty</sup></code>, the expected number of hashes needed to find it:
 </p>
-<pre><code>const getAccumulatedDifficulty = (aBlockchain: Block[]): number =&gt; {
-    return aBlockchain
-        .map((block) =&gt; block.difficulty)
-        .map((difficulty) =&gt; Math.pow(2, difficulty))
-        .reduce((a, b) =&gt; a + b);
-};
+<pre><code>const blockWork = (block: Block): bigint =&gt; 1n &lt;&lt; BigInt(block.difficulty);
+const getChainWork = (chain: Block[]): bigint =&gt; chain.reduce((work, block) =&gt; work + blockWork(block), 0n);
 
-const replaceChain = (newBlocks: Block[]) =&gt; {
-    if (getAccumulatedDifficulty(newBlocks) &lt;= getAccumulatedDifficulty(getBlockchain())) {
-        return;                                        // not heavier: nothing to validate
+const replaceChain = (newBlocks: Block[]): 'switched' | 'lighter' | 'invalid' =&gt; {
+    if (getChainWork(newBlocks) &lt;= getOurChainWork()) {
+        return 'lighter';                              // not heavier: nothing to validate
     }
     // ... find the fork point: the last block both chains share
     let utxos = getUnspentTxOuts();
@@ -320,6 +316,12 @@ const replaceChain = (newBlocks: Block[]) =&gt; {
     const result = validateBlocksFrom(candidate, fork + 1, utxos);   // only the new blocks
     // ... if valid: switch to the candidate, keep its undo data, save it, update the pool, announce the tip
 };</code></pre>
+<p>
+The work is a <code>BigInt</code>, so the comparison is exact at any difficulty (upstream summed floats). The node keeps
+its own chain's work up to date block by block (<code>getOurChainWork</code>), because every announcement it sends
+carries that number (<a href="07-p2p-network.html#announcing-blocks">Chapter 7</a>). <code>replaceChain</code> says
+what happened, so the sync code can tell a lighter chain (no one's fault) from an invalid one (the peer's).
+</p>
 <p>
 Upstream replayed the whole candidate chain from genesis: every block against its parent and the required
 difficulty, every transaction against the unspent outputs. That costs about a second per full hybrid block, so on a long

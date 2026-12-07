@@ -147,6 +147,7 @@ These came from the original naivecoin, not from the post-quantum change. Each f
 | `getDifficulty` indexed its argument with the global chain length | Wrong difficulty for any chain but the node's own (needed by the fix above) | Use the argument's length |
 | Non-coinbase txs with no inputs were valid | Unlimited free junk txs in every pool and block | At least one input required |
 | `/mineBlock` took the whole pool; the pool had no limit | With hybrid txs and `MAX_BLOCK_BYTES`, a pool of ~95 payments made every mined block invalid: mining stopped, and the pool never drained | Fill blocks within `MAX_BLOCK_BYTES`; `MAX_POOL_BYTES` |
+| Sync started only for a higher block number, though the heaviest chain wins | A heavier chain with fewer blocks was never requested: partitions could stay split | Announcements carry the chain's total work; sync when it beats ours (#80, protocol 4) |
 | Each accepted gossip tx re-broadcast the whole pool | Quadratic traffic: ~1.5 GB per peer for a full pool | Relay only the transactions new to us (#78) |
 | `getUnspentTxOuts()` deep-copied the UTXO set; inputs were found by scanning it | Every relayed tx cost a copy: 73 ms at 20,000 unspent outputs, 323 ms at 100,000 | Hand out the set itself (frozen: it is never changed in place); an outpoint index per set (#78) |
 | Timestamps only had to be within 60 s of the parent | A miner could drift timestamps backwards block by block and skew difficulty | Median time past of 11 blocks (#43) |
@@ -188,7 +189,8 @@ starting at the fork point:
    `previousHash`, size, timestamp, hash matches contents, PoW meets the difficulty the prefix requires. These
    checks are cheap. They stop a peer from streaming endless junk: every block costs real work, and timestamps
    can't run ahead of the clock.
-2. When the download reaches the announced height, `replaceChain` checks the candidate is heavier, rewinds our UTXO
+2. When the download reaches the work the peer announced (protocol 4, #80; or the peer has no more blocks),
+   `replaceChain` checks the candidate is heavier, rewinds our UTXO
    set to the fork point with per-block undo data (the outputs each block spent), and fully validates only the blocks
    after the fork (#40).
 3. An invalid block aborts the sync with that peer. Unsolicited, stale or out-of-order batches are ignored. A new

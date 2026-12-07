@@ -334,7 +334,8 @@ was the first such change on the testnet: protocol 2 and a new genesis. The prop
 (<a href="https://github.com/polkastats/naivecoin-pq/issues/68">#68</a>, protocol 3) was the second: same genesis, but
 the old chain breaks the new rule, so every node sets it aside on start. Seeds and addresses carried over; the chain
 started again (with Docker, <code>docker compose down -v</code> also clears the old volumes, though a node simply
-ignores an old <code>blocks.jsonl</code>).
+ignores an old <code>blocks.jsonl</code>). Protocol 4 (<a href="https://github.com/polkastats/naivecoin-pq/issues/80">#80</a>,
+announcements carry the chain's work) changed only messages: the chain carried over, but old and new nodes don't talk.
 </p>
 <p>
 Two mechanisms make that safe. Nodes on the old version disconnect from new ones with a clear log line, instead of
@@ -391,6 +392,7 @@ ones.
 <tr><td>Browser wallet support</td><td>The page and every module it imports load through the import map; traversal is refused; <code>POST /transaction</code> takes a transaction signed with a seed the node has never seen, drops fields the encoding doesn't have, rejects tampered ones</td></tr>
 <tr><td>Cold storage</td><td>A node pays its own cold address, then spends from it: SLH-DSA witness, cold change at a fresh cold address, balances right</td></tr>
 <tr><td>Fresh addresses</td><td>Every mined block and payment takes a fresh address; an address paid once is never handed out again, even empty, even after a restart; the address cache, and one written for another seed; the seed alone finds the wallet again on another node; <code>POST /addresses</code></td></tr>
+<tr><td>Most work wins</td><td>A node on a 14-block chain switches to a 12-block chain with more work; a longer but lighter chain is not even requested; a peer claiming more work than it serves loses 50 points</td></tr>
 <tr><td>Fork near the tip</td><td>A peer serves a fork 2 blocks below the tip: the node asks with a locator, downloads and validates only the blocks after the fork point, undoes the payment in its abandoned block, returns it to the pool and confirms it on the new chain, switches to the heavier chain, and after a restart (full validation) has the same UTXO set</td></tr>
 <tr><td>A pool bigger than a block</td><td>800 payments (4.4&nbsp;MB) sent over P2P: the pool stops at 4&nbsp;MiB and is broadcast once per batch; a fee-paying payment evicts cheaper ones, is mined first, and the coinbase claims its fee; mining drains the pool in blocks of at most 1&nbsp;MiB; refused payments are accepted later</td></tr>
 <tr><td>Large-chain sync</td><td>A fresh node syncs a 6.5&nbsp;MB, 42-block chain, more than one message may hold, in batches</td></tr>

@@ -117,7 +117,9 @@ restarts. Nodes on the old version disconnect from new ones with a clear log lin
 whose stored chain no longer validates sets it aside (`blocks.bin.invalid-*`) and starts again from genesis. The
 binary encoding (#66) was such a change: protocol 2 and a new genesis. Addresses and seeds stay the same; only the chain
 starts over (an old `blocks.jsonl` is simply ignored). So was the proportional difficulty retarget (#68, protocol 3):
-the old chain breaks the new rule, so nodes set it aside and start again from the same genesis.
+the old chain breaks the new rule, so nodes set it aside and start again from the same genesis. Protocol 4 (#80:
+announcements carry the chain's total work, and a node syncs from a peer with more work, not more blocks) changed only
+messages: the chain carries over, but every node must update.
 
 ## Logs
 

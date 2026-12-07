@@ -11,7 +11,7 @@ import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction } from '../../src/transaction.js';
 import { hexToBinary } from '../../src/util.js';
 import {
-    get, makeNode, RawPeer, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, sleep, startNode, stopNode, waitFor,
+    announce, get, makeNode, RawPeer, rawPeer, RESPONSE_BLOCKS, sendBlocks, sleep, startNode, stopNode, waitFor,
 } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-misbehaviour-'));
@@ -71,7 +71,7 @@ test('a peer serving invalid blocks during sync is banned', async (t) => {
     // (A hash in the message couldn't lie: blocks travel without one, the receiver computes it.)
     const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, timestamp: now + 3600 }; // an hour ahead
     for (let round = 1; round <= 2; round++) {
-        sendBlocks(ws, RESPONSE_BLOCKCHAIN, [fake]); // "I'm at block 1000"
+        announce(ws, fake); // "I'm at block 1000"
         await waitFor(`query ${round}`, async () => queries === round);
         sendBlocks(ws, RESPONSE_BLOCKS, [forged]);
     }
@@ -93,9 +93,9 @@ test('a block with real proof of work but invalid transactions costs its sender 
 
     const ws = await rawPeer(A, {}, lan);
     await greeted(ws);
-    sendBlocks(ws, RESPONSE_BLOCKCHAIN, [block]);
+    announce(ws, block);
     await waitFor('penalty logged', async () => /Peer misbehaved .*reason="invalid block" points=50 score=50/.test(A.log));
-    sendBlocks(ws, RESPONSE_BLOCKCHAIN, [block]); // the same block again: a lookup, then the ban
+    announce(ws, block); // the same block again: a lookup, then the ban
     await closed(ws);
     assert.match(A.log, /Rejected block: already known to be invalid/);
     assert.equal((await get(A, '/blocks')).length, chain.length);

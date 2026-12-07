@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
 import { join } from 'node:path';
 import { addressFromSeed, childSeed, newSeed } from '../../src/crypto.js';
-import { encodeBlock, encodeBlocks, encodeTransaction, encodeTransactions } from '../../src/encoding.js';
+import { encodeAnnouncement, encodeBlock, encodeBlocks, encodeTransaction, encodeTransactions } from '../../src/encoding.js';
 import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } from '../../src/transaction.js';
 
 export interface TestNode {
@@ -60,6 +60,9 @@ export const bytes = (x: any): number =>
 export const RESPONSE_BLOCKCHAIN = 2, RESPONSE_TRANSACTION_POOL = 4, RESPONSE_BLOCKS = 6;
 export const sendBlocks = (ws: WebSocket, type: number, blocks: unknown[]): void =>
     ws.send(Buffer.concat([Buffer.of(type), encodeBlocks(blocks)]));
+// Announce `block` as our tip, claiming a chain with `work` in total (by default far more than any test chain has).
+export const announce = (ws: WebSocket, block: unknown, work: bigint = 1n << 200n): void =>
+    ws.send(Buffer.concat([Buffer.of(RESPONSE_BLOCKCHAIN), encodeAnnouncement(work, [block])]));
 export const sendTransactions = (ws: WebSocket, txs: unknown[]): void =>
     ws.send(Buffer.concat([Buffer.of(RESPONSE_TRANSACTION_POOL), encodeTransactions(txs)]));
 
@@ -155,7 +158,7 @@ export const rawPeer = async (n: TestNode, hello: Record<string, unknown> | null
     ws.on('error', () => { /* expected when the node closes us */ });
     await new Promise((resolve) => ws.once('open', resolve));
     if (hello !== null) {
-        const data = { protocol: 3, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
+        const data = { protocol: 4, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
         ws.send(JSON.stringify({ type: 7, data: JSON.stringify(data) }));
     }
     return ws;
