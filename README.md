@@ -77,7 +77,8 @@ Settings (environment variables):
 | `MINE` | unset | `1`: mine continuously |
 | `MIN_RELAY_FEE` | `0` | Smallest fee the pool accepts; the node's own payments pay at least this |
 | `FAUCET_AMOUNT` | unset | Run a faucet paying this many coins |
-| `FAUCET_INTERVAL` | `3600` | Seconds between payouts to one address, or to one client |
+| `FAUCET_INTERVAL` | `3600` | Seconds between payouts to one address, or to one client (an IPv4 address or an IPv6 /64) |
+| `FAUCET_BUDGET` | `100` | Payouts per `FAUCET_INTERVAL` for all clients together |
 | `BAN_SECONDS` | `3600` | How long a misbehaving peer's IP stays banned |
 
 A second local node:
@@ -150,7 +151,7 @@ adds a **public** API for everyone: `/block/:hash`, `/transaction/:id`, `/addres
 wallet, nothing that spends, mines or reconfigures the node.
 `MIN_RELAY_FEE` (default 0) is the smallest fee the pool accepts; `/sendTransaction` takes an optional `"fee"`, and the
 pool evicts, and miners prefer, the highest fee per byte. `FAUCET_AMOUNT` turns on a testnet faucet (`POST /faucet {"address"}`, one payout per address and per client every
-`FAUCET_INTERVAL` seconds, default 3600); the browser wallet then shows a "Get test coins" button.
+`FAUCET_INTERVAL` seconds, default 3600, and `FAUCET_BUDGET` payouts in all, default 100); the browser wallet then shows a "Get test coins" button.
 
 ##### Get blockchain
 ```

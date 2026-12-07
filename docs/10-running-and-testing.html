@@ -69,7 +69,8 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>PUBLIC_HTTP_HOST</code></td><td><code>0.0.0.0</code></td><td>Interface the public API listens on</td></tr>
 <tr><td><code>TRUST_PROXY</code></td><td>unset</td><td>The reverse proxies in front of the public API whose <code>X-Forwarded-For</code> to believe: <code>loopback</code>, <code>uniquelocal</code>, addresses or subnets, or a number of hops (<a href="#behind-a-reverse-proxy">below</a>)</td></tr>
 <tr><td><code>FAUCET_AMOUNT</code></td><td>unset</td><td>Run a faucet paying this many coins (<a href="#a-faucet">below</a>)</td></tr>
-<tr><td><code>FAUCET_INTERVAL</code></td><td>3600</td><td>Seconds between payouts to one address, or to one client</td></tr>
+<tr><td><code>FAUCET_INTERVAL</code></td><td>3600</td><td>Seconds between payouts to one address, or to one client (an IPv4 address or an IPv6 <code>/64</code>)</td></tr>
+<tr><td><code>FAUCET_BUDGET</code></td><td>100</td><td>Payouts per <code>FAUCET_INTERVAL</code> for all clients together</td></tr>
 <tr><td><code>MIN_RELAY_FEE</code></td><td>0</td><td>Smallest fee the pool accepts; the node's own payments pay at least this (<a href="06-transaction-pool.html#fees-and-a-full-pool">Chapter 6</a>)</td></tr>
 <tr><td><code>BAN_SECONDS</code></td><td>3600</td><td>How long a misbehaving peer's IP stays banned (<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>)</td></tr>
 <tr><td><code>PEERS</code></td><td>unset</td><td>Bootstrap peers to dial on start, comma-separated <code>ws://</code> URLs (<a href="07-p2p-network.html#finding-peers">Chapter 7</a>)</td></tr>
@@ -225,8 +226,12 @@ docker run ... -e PUBLIC_HTTP_PORT=8080 -e TRUST_PROXY=uniquelocal naivecoin-pq<
 <p>
 Newcomers to a testnet need coins before they can try anything. With <code>FAUCET_AMOUNT</code> set, a node pays that
 many coins from its own hot wallet to any address that asks (<code>POST /faucet</code>), and the browser wallet shows a
-"Get test coins" button. Each address, and each client IP, gets at most one payout per <code>FAUCET_INTERVAL</code>
-seconds (default an hour). A faucet node should also mine (<code>MINE=1</code>). A payout spends a confirmed output, and
+"Get test coins" button. Each address, and each client, gets at most one payout per <code>FAUCET_INTERVAL</code>
+seconds (default an hour), and all clients together get at most <code>FAUCET_BUDGET</code> payouts (default 100).
+A client is an IPv4 address or a whole IPv6 <code>/64</code>: one subscriber usually has a <code>/64</code> to itself,
+and counted address by address it could ask 2<sup>64</sup> times. The per-address limit is only a first filter, since
+wallets take a fresh address for every payment. The budget is the real bound: however many IPv4 addresses someone
+controls, the faucet pays out at most <code>FAUCET_BUDGET</code> &times; <code>FAUCET_AMOUNT</code> per interval. A faucet node should also mine (<code>MINE=1</code>). A payout spends a confirmed output, and
 the change can't be spent until a block confirms it, so every block adds one more payout's worth of free coins. When
 none are free, the faucet answers 503 and asks to try again after the next block.
 </p>
@@ -374,6 +379,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change to a fresh cold address</td></tr>
 <tr><td><code>test/encoding.test.ts</code></td><td>Binary encoding: exact round trips (ids and block hashes recomputed), sizes from the layout, every malformed field refused with its name, truncated data, trailing bytes, unknown witness types, unsafe amounts, random corruption never yields a second encoding; 88-byte headers whose hash is the block hash; the chain work in announcements, one encoding per value</td></tr>
 <tr><td><code>test/log.test.ts</code></td><td>The logger: level specs (global and per module, unknown values refused), filtering, the line format, field quoting and truncation</td></tr>
+<tr><td><code>test/faucet.test.ts</code></td><td>A whole IPv6 <code>/64</code> is one client, an IPv4 client the same with or without <code>::ffff:</code>; the budget bounds all clients together, and refills with the next interval</td></tr>
 <tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed; replacement by fee (a forged replacement replaces nothing, the next one must pay more, refused unverified); expiry after an hour</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read, address groups (IPv6 by <code>/64</code>)</td></tr>
 </tbody>
