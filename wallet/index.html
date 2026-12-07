@@ -22,10 +22,11 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<!-- The menu, once the wallet is unlocked: beside the page on a wide screen, a drawer on a narrow one. -->
-<aside id="sidebar" class="sidebar" hidden>
+<!-- The menu: beside the page on a wide screen, a drawer on a narrow one. The explorer works for anyone; the wallet's
+     views lead to the welcome or unlock screen until the wallet is open. -->
+<aside id="sidebar" class="sidebar">
   <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4z"/><path d="M12 12l8.5-4.6M12 12v9.5M12 12L3.5 7.4"/></svg>Naivecoin-PQ</div>
-  <div class="account-pick">
+  <div id="account-pick" class="account-pick" hidden>
     <label for="account">Account</label>
     <select id="account"></select>
   </div>
@@ -42,9 +43,26 @@
       <li><a href="#accounts" data-view="accounts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M15.5 15h2M6 6l9-3 1.2 3"/></svg>Accounts</a></li>
       <li><a href="#security" data-view="security"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>Backup &amp; security</a></li>
     </ul>
+    <p class="nav-group" id="nav-explorer">Explorer</p>
+    <ul aria-labelledby="nav-explorer">
+      <li><a href="#blocks" data-view="blocks"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Blocks</a></li>
+    </ul>
+    <form id="search" class="search" role="search">
+      <input id="query" placeholder="Block, transaction or address" aria-label="Search the chain" autocomplete="off" spellcheck="false">
+      <button type="submit" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
+    </form>
   </nav>
-  <div class="sidebar-foot">
-    <a href="/explorer/"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Explorer</a>
+  <!-- This node and its view of the chain: whether a balance on screen can be trusted to be current. -->
+  <div id="chain" class="chain">
+    <div class="chain-state"><span id="chain-dot" class="dot"></span><span id="chain-state">Connecting…</span></div>
+    <dl>
+      <dt>Height</dt><dd id="chain-height">–</dd>
+      <dt>Peers</dt><dd id="chain-peers">–</dd>
+      <dt>Pool</dt><dd id="chain-pool">–</dd>
+      <dt>Difficulty</dt><dd id="chain-difficulty">–</dd>
+    </dl>
+  </div>
+  <div class="sidebar-foot" id="sidebar-foot" hidden>
     <button id="lock" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Lock</button>
   </div>
 </aside>
@@ -52,13 +70,10 @@
 
 <div class="page">
 <header class="top">
-  <button id="menu" class="menu-button" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  <button id="menu" class="menu-button" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
   <h1>Naivecoin-PQ wallet</h1>
-  <a id="explorer-link" href="/explorer/">Explorer</a>
 </header>
 <main>
-  <p class="lede">Your keys, your recovery phrase and every signature stay in this page. The node only ever receives signed transactions.</p>
-
   <!-- Plain HTTP from another machine: anyone on the way could change this page and read the wallet. -->
   <section id="insecure" class="screen" hidden>
     <h2>This page isn't secure</h2>
@@ -69,6 +84,7 @@
 
   <section id="welcome" class="screen" hidden>
     <h2>Welcome</h2>
+    <p class="lede">Your keys, your recovery phrase and every signature stay in this page. The node only ever receives signed transactions.</p>
     <p>A wallet holds the keys to your coins. It is encrypted with a password and kept in this browser; a recovery phrase
     of 24 words brings it back anywhere.</p>
     <div class="row">
@@ -178,6 +194,11 @@
         <span class="muted">from this node's faucet, to your hot receive address</span>
       </div>
       <div class="card">
+        <h3>Your coins</h3>
+        <p id="no-coins" class="muted">None yet. Coins sent to your Receive addresses show here once a block includes them.</p>
+        <ul id="coins" class="list coins"></ul>
+      </div>
+      <div class="card">
         <h3>Payments sent</h3>
         <p id="no-payments" class="muted">None yet. A payment you send shows here, with its progress, until a block includes it.</p>
         <ul id="payments" class="payments"></ul>
@@ -221,6 +242,8 @@
           <code id="cold-address">deriving…</code>
           <button type="button" data-copy="cold-address">Copy</button>
         </div>
+        <p class="muted"><a id="hot-address-link" href="#receive">The hot address on the chain</a> ·
+        <a id="cold-address-link" href="#receive">The cold address on the chain</a></p>
         <p class="muted">Hot (<code>01</code>): hybrid ECDSA + ML-DSA-65, fast to sign. Cold (<code>02</code>): SLH-DSA, hash-only security, a few seconds to sign.
         Each address is for one payment: once it is paid, the wallet shows a new one, and change goes to a new one too.</p>
       </div>
@@ -290,6 +313,12 @@
       </div>
     </section>
   </div>
+
+  <!-- The explorer: public, so it works whether or not the wallet is unlocked. -->
+  <section id="view-explorer" class="view" hidden>
+    <p id="explorer-error" class="error" role="alert"></p>
+    <div id="explorer"></div>
+  </section>
 </main>
 </div>
 

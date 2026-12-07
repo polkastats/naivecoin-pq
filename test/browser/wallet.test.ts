@@ -146,9 +146,20 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
         await submit('verify-form');
     };
 
+    // 0. No wallet yet: the explorer works anyway (it's public), and the wallet's menu items lead to the welcome screen.
+    const view = (): Promise<string> => page('document.body.dataset.view');
+    await waitFor('welcome shown first', () => shown('welcome'), 20000);
+    await page(`location.hash = '#blocks'`);
+    await waitFor('the explorer, without a wallet', async () => (await view()) === 'blocks', 20000);
+    assert.equal(await page(`document.querySelectorAll('#blocks tbody tr').length`), 1, 'the genesis block');
+    await waitFor('chain status', async () => (await text('chain-height')) === '0' && (await text('chain-state')) !== 'Connecting…');
+    assert.equal(await shown('welcome'), false);
+    await page(`document.querySelector('#sidebar a[data-view="overview"]').click()`);
+    await waitFor('a wallet view leads to the welcome screen', () => shown('welcome'));
+    assert.equal(await shown('account-pick'), false, 'no account picker while locked');
+
     // 1. An old wallet: its plaintext seed is in local storage. The page asks for a password, shows the recovery
     // phrase, checks it, encrypts the wallet and deletes the plain copy. Same seed, same addresses.
-    await waitFor('welcome shown', () => shown('welcome'), 20000);
     assert.equal(await shown('insecure'), false, 'http://127.0.0.1 is a secure context');
     const seed = newSeed();
     await page(`localStorage.setItem('naivecoin-pq-seed', '${seed}'); location.reload()`);
@@ -185,7 +196,6 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     const wide = async () => (await style('menu', 'display')) === 'none' && (await style('sidebar', 'visibility')) === 'visible';
     await viewport(1280);
     await waitFor('wide layout', wide);
-    const view = (): Promise<string> => page('document.body.dataset.view');
     const visibleViews = (): Promise<string[]> => page(`[...document.querySelectorAll('.view')].filter((v) => !v.hidden).map((v) => v.id)`);
     const menuItem = (name: string) => page(`document.querySelector('#sidebar a[data-view="${name}"]').click()`);
     const current = (): Promise<string> => page(`document.querySelector('#sidebar [aria-current="page"]').dataset.view`);
@@ -239,6 +249,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     assert.equal(await paymentState(), 'waiting');
     const pool: Transaction[] = await get(A, '/transactionPool');
     assert.equal(pool.length, 1);
+    const firstPayment = pool[0].id;
     assert.equal(typeof (pool[0].txIns[0].witness as any).pqSig, 'string');
     assert.deepEqual(pool[0].txOuts.map((o) => [o.address, o.amount]), [[payee, 7], [hotAt(1), 22]], 'change to a fresh address');
     await waitFor('the change took address 1', async () => (await addr('hot-address')) === hotAt(2));
@@ -430,20 +441,40 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     assert.equal(headers.get('x-content-type-options'), 'nosniff');
     assert.deepEqual(pageErrors, [], 'no errors and no policy violations in the wallet');
 
-    // 12. The explorer: latest blocks, a block's transactions, an address found by search.
-    await page(`location.href = '/explorer/'`);
-    await waitFor('explorer shows the latest blocks', async () => (await page('document.body.dataset.view').catch(() => null)) === 'blocks', 20000);
+    // 12. The explorer, inside the wallet: the latest blocks, a block's transactions, an address found by search.
+    await page(`location.hash = '#blocks'`);
+    await waitFor('the latest blocks', async () => (await view()) === 'blocks', 20000);
     const chain = await get(A, '/blocks');
-    assert.equal(await text('height'), String(chain.length - 1));
+    await waitFor('chain status', async () => (await text('chain-height')) === String(chain.length - 1));
+    assert.equal(await text('chain-state'), 'No peers: may be behind', 'a lone node');
     assert.equal(await page(`document.querySelectorAll('#blocks tbody tr').length`), Math.min(20, chain.length));
+    const heading = () => page(`document.querySelector('#explorer h2').textContent`);
     await page(`document.querySelector('#blocks tbody tr a').click()`); // the newest block
-    await waitFor('block view', async () => (await page('document.body.dataset.view')) === 'block');
-    assert.match(await text('block'), new RegExp(`Block ${chain.length - 1}`));
-    await page(`(() => { document.getElementById('query').value = '${payee}';
+    await waitFor('block view', async () => (await view()) === 'block');
+    assert.equal(await heading(), `Block ${chain.length - 1}`);
+    await page(`(() => { document.getElementById('query').value = '${checksumAddress(payee)}';
         document.querySelector('#search button').click(); })()`);
-    await waitFor('address view', async () => (await page('document.body.dataset.view')) === 'address');
+    await waitFor('address view', async () => (await view()) === 'address');
     assert.equal(await text('balance'), '11', 'the payee received 7 and 4');
 
+    // With the wallet's context: the first payment is confirmed, sent from this wallet, its change back to it.
+    await page(`location.hash = '#tx/${firstPayment}'`);
+    await waitFor('transaction view', async () => (await view()) === 'tx');
+    assert.equal(await page(`document.getElementById('tx-status').dataset.state`), 'confirmed');
+    assert.match(await text('tx-status'), /In block \d+, \d+ confirmations/);
+    const mineBadges = () => page(`[...document.querySelectorAll('#explorer .badge.mine')].map((b) => b.textContent)`);
+    assert.deepEqual(await mineBadges(), ['Account 1 · hot', 'Account 1 · hot'], 'the input it spent and its change');
+    await page(`location.hash = '#address/${hotAt(0)}'`);
+    await waitFor('own address', async () => (await view()) === 'address');
+    assert.match(await text('address'), /Yours.*Account 1 · hot.*all spent/s);
+    assert.deepEqual(pageErrors, [], 'no errors in the explorer');
+
+    // 13. An old explorer link opens the same view in the wallet page: locked now (a new page), so without the names.
+    await page(`location.href = '/explorer/#tx/${firstPayment}'`);
+    await waitFor('redirected', async () => (await page('document.body.dataset.view').catch(() => null)) === 'tx', 20000);
+    assert.equal(await page('location.pathname'), '/wallet/');
+    assert.deepEqual(await mineBadges(), []);
+    assert.equal(await shown('account-pick'), false);
     assert.deepEqual(pageErrors, [], 'no errors in the pages');
     assert.doesNotMatch(A.log, new RegExp(seed), 'the seed never reached the node');
 });

@@ -103,14 +103,17 @@ const publicRoutes = (): express.Router => {
     router.use('/wallet', express.static(here('../wallet')));
     router.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
     router.use('/vendor/@scure', express.static(here('../node_modules/@scure')));
-    router.use('/explorer', express.static(here('../explorer'))); // the block explorer
-    router.get('/', (req, res) => res.redirect('/explorer/'));    // a bare address opens the explorer
+    // The explorer is part of the wallet page now. Old links still work: a browser keeps the #fragment across a
+    // redirect, so /explorer/#tx/<id> opens that transaction there. A bare address opens the wallet too.
+    router.use('/explorer', (req, res) => res.redirect('/wallet/'));
+    router.get('/', (req, res) => res.redirect('/wallet/'));
 
     // A summary of this node's view of the chain.
     router.get('/info', (req, res) => {
         const chain = getBlockchain();
         res.send({'height': chain.length - 1, 'tip': chain[chain.length - 1].hash, 'genesis': chain[0].hash,
-            'difficulty': getDifficulty(chain), 'poolSize': getTransactionPool().length, 'peers': getSockets().length});
+            'difficulty': getDifficulty(chain), 'poolSize': getTransactionPool().length, 'peers': getSockets().length,
+            'syncing': isSyncing()});
     });
 
     // Blocks a page at a time: ?from=<index>&limit=<1..100> (default the latest 20), and &summary=1 for no transactions.
@@ -143,16 +146,24 @@ const publicRoutes = (): express.Router => {
         res.send(block);
     });
 
+    // A transaction, and where it stands: in a block (which, and how many blocks deep: its confirmations), or still
+    // waiting in this node's pool (block null, 0 confirmations). Newest blocks first: a wallet asks about recent ones.
     router.get('/transaction/:id', (req, res) => {
-        const tx = _(getBlockchain())
-            .map((blocks) => blocks.data)
-            .flatten()
-            .find({'id': req.params.id});
-        if (tx === undefined) {
+        const chain = getBlockchain();
+        for (let i = chain.length - 1; i >= 0; i--) {
+            const tx = chain[i].data.find((t) => t.id === req.params.id);
+            if (tx !== undefined) {
+                const block = {'index': chain[i].index, 'hash': chain[i].hash, 'timestamp': chain[i].timestamp};
+                res.send({...tx, block, 'confirmations': chain.length - i});
+                return;
+            }
+        }
+        const pending = getTransactionPool().find((t) => t.id === req.params.id);
+        if (pending === undefined) {
             res.status(404).send('transaction not found');
             return;
         }
-        res.send(tx);
+        res.send({...pending, 'block': null, 'confirmations': 0});
     });
 
     router.get('/address/:address', (req, res) => {

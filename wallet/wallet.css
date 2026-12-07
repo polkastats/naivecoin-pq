@@ -1,13 +1,15 @@
 /* The wallet's styles, in a file: the page's Content-Security-Policy allows no inline styles. */
 :root {
   --bg: #f6f7f9; --fg: #1d1d1f; --muted: #636370; --card: #fff; --line: #e2e2e6; --side: #fff; --hover: #eef1f6;
-  --accent: #1f6feb; --accent-soft: #e7f0fe; --bad: #c62828; --good: #2e7d32; --shadow: 0 8px 24px rgba(0, 0, 0, .14);
+  --accent: #1f6feb; --accent-soft: #e7f0fe; --bad: #c62828; --good: #2e7d32; --warn: #9a6700; --shadow: 0 8px 24px rgba(0, 0, 0, .14);
+  --hot: #9a6700; --cold: #6f42c1;
   --side-width: 240px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #16171a; --fg: #e8e8ea; --muted: #a0a0a8; --card: #1f2024; --line: #33343a; --side: #1b1c20; --hover: #26282e;
-    --accent: #58a6ff; --accent-soft: #1d2b40; --bad: #ef5350; --good: #66bb6a; --shadow: 0 8px 24px rgba(0, 0, 0, .5);
+    --accent: #58a6ff; --accent-soft: #1d2b40; --bad: #ef5350; --good: #66bb6a; --warn: #d29922; --shadow: 0 8px 24px rgba(0, 0, 0, .5);
+    --hot: #d29922; --cold: #a371f7;
   }
 }
 * { box-sizing: border-box; }
@@ -23,15 +25,12 @@ code, .mono { font: 12.5px/1.4 ui-monospace, "Cascadia Code", Consolas, monospac
 .muted { color: var(--muted); font-size: 13px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ---- the page: before unlocking, one centered column; after, beside the menu ---- */
-.page { max-width: 760px; margin: 0 auto; padding: 24px 16px 96px; }
-.top { display: flex; align-items: center; gap: 12px; margin: 0 0 4px; }
+/* ---- the page, beside the menu ---- */
+.page { margin: 0 0 0 var(--side-width); padding: 32px 40px 96px; }
+main { max-width: 860px; }
+.top { display: none; align-items: center; gap: 12px; }
 .top h1 { flex: 1; }
-.lede { color: var(--muted); margin: 0 0 20px; }
-body.unlocked .lede, body.unlocked #explorer-link { display: none; }
-body.unlocked .page { max-width: none; margin: 0 0 0 var(--side-width); padding: 32px 40px 96px; }
-body.unlocked main { max-width: 780px; }
-body.unlocked .top { display: none; }
+.lede { color: var(--muted); }
 
 /* ---- the menu ---- */
 .sidebar {
@@ -52,19 +51,31 @@ body.unlocked .top { display: none; }
 .sidebar nav a:hover, .sidebar-foot a:hover, .sidebar-foot button:hover { background: var(--hover); }
 .sidebar nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .sidebar-foot { border-top: 1px solid var(--line); padding-top: 12px; }
+.search { display: flex; gap: 4px; margin: 4px 0 0; }
+.search input { font-size: 13px; padding: 6px 8px; }
+.search button { padding: 6px 8px; }
+.chain { margin: 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.chain-state { display: flex; align-items: center; gap: 8px; font-weight: 600; margin: 0 0 6px; }
+.chain dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
+.chain dt { color: var(--muted); }
+.chain dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.good { background: var(--good); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--bad); }
 .backdrop { position: fixed; inset: 0; z-index: 15; background: rgba(0, 0, 0, .4); }
 .menu-button { display: none; padding: 6px; border: 0; background: none; }
 .menu-button svg { width: 24px; height: 24px; }
 
 /* A narrow screen: the menu is a drawer, opened by the menu button, out of the tab order while closed. */
 @media (max-width: 859px) {
-  body.unlocked .page { margin: 0; padding: 0 16px 96px; }
-  body.unlocked .top {
+  .page { margin: 0; padding: 0 16px 96px; }
+  .top {
     display: flex; position: sticky; top: 0; z-index: 10; margin: 0 -16px 16px; padding: 10px 12px;
     background: var(--bg); border-bottom: 1px solid var(--line);
   }
-  body.unlocked .top h1 { font-size: 17px; }
-  body.unlocked .menu-button { display: inline-flex; }
+  .top h1 { font-size: 17px; }
+  .menu-button { display: inline-flex; }
   .sidebar { visibility: hidden; transform: translateX(-100%); transition: transform .2s, visibility 0s .2s; box-shadow: var(--shadow); }
   body.menu-open .sidebar { visibility: visible; transform: none; transition: transform .2s; }
 }
@@ -110,6 +121,33 @@ summary { cursor: pointer; font-size: 14px; }
 .addr .kind { font-weight: 600; }
 @media (max-width: 600px) { .addr { grid-template-columns: 1fr auto; } .addr code { grid-column: 1 / -1; grid-row: 2; } }
 
+.coins li { font-size: 14px; padding: 6px 0; }
+
+/* ---- the explorer ---- */
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+td.num, th.num { text-align: right; }
+#explorer dl { display: grid; grid-template-columns: 130px 1fr; gap: 6px 12px; margin: 0; font-size: 14px; }
+#explorer dt { color: var(--muted); }
+#explorer dd { margin: 0; }
+#explorer a { text-decoration: none; }
+#explorer a:hover { text-decoration: underline; }
+.tag { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; }
+.hot { color: var(--hot); }
+.cold { color: var(--cold); }
+.badge.mine { background: var(--good); color: #fff; }
+.pager { display: flex; justify-content: space-between; margin-top: 12px; }
+.error { color: var(--bad); }
+.error:empty { display: none; }
+#explorer > h2 { font-size: 22px; margin: 0 0 16px; }
+#blocks td:nth-child(2) { white-space: nowrap; }
+@media (max-width: 600px) {
+  #explorer dl { grid-template-columns: 1fr; }
+  #blocks th:nth-child(n+5), #blocks td:nth-child(n+5) { display: none; } /* a phone: height, time, txs, bytes */
+}
+
 /* ---- send: the review ---- */
 .review { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0; }
 .review dt { color: var(--muted); }
@@ -136,7 +174,7 @@ summary { cursor: pointer; font-size: 14px; }
   background: var(--card); box-shadow: var(--shadow); cursor: pointer; transition: opacity .3s, visibility 0s;
 }
 .toast.faded { opacity: 0; visibility: hidden; transition: opacity .3s, visibility 0s .3s; }
-@media (min-width: 860px) { body.unlocked .toast { left: calc(50% + var(--side-width) / 2); } }
+@media (min-width: 860px) { .toast { left: calc(50% + var(--side-width) / 2); } }
 #status { margin: 0; }
 #status.bad { color: var(--bad); }
 #status.good { color: var(--good); }

@@ -43,6 +43,19 @@ test('the public API serves chain reads, the wallet and transaction submission',
     const [waiting] = await get(P, '/transactionPool');
     assert.deepEqual(waiting.txIns, tx.txIns.map((i) => ({ txOutId: i.txOutId, txOutIndex: i.txOutIndex })), 'public: no witnesses');
     assert.ok((await get(A, '/transactionPool'))[0].txIns[0].witness, 'admin: the whole transaction');
+
+    // A transaction says where it stands: waiting in the pool, then in a block, so many blocks deep.
+    const pending = await get(P, `/transaction/${tx.id}`);
+    assert.equal(pending.id, tx.id);
+    assert.deepEqual([pending.block, pending.confirmations], [null, 0]);
+    assert.ok(pending.txIns[0].witness, 'the whole transaction');
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    const tip = (await get(P, '/info')).tip;
+    const mined = await get(P, `/transaction/${tx.id}`);
+    assert.deepEqual([mined.block.hash, mined.confirmations], [tip, 1]);
+    assert.equal(mined.block.index, (await get(P, `/block/${tip}`)).index);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    assert.equal((await get(P, `/transaction/${tx.id}`)).confirmations, 2);
 });
 
 test('the public API refuses every route that spends, mines, lists everything or reconfigures', async () => {
@@ -97,7 +110,7 @@ test('the admin API answers only for localhost names (no DNS rebinding); the pub
     assert.equal(await withHost(P.http, 'naivecoin.example', 'GET', '/transactionPool'), 200);
 });
 
-test('blocks come a page at a time, /info sums up the chain, and the explorer is served', async () => {
+test('blocks come a page at a time, /info sums up the chain, and old explorer links lead to the wallet', async () => {
     for (let i = 0; i < 3; i++) { assert.equal((await post(A, '/mineBlock')).status, 200); }
     const chain = await get(A, '/blocks'); // the admin API still has the whole chain
     const info = await get(P, '/info');
@@ -105,6 +118,7 @@ test('blocks come a page at a time, /info sums up the chain, and the explorer is
     assert.equal(info.tip, chain.at(-1).hash);
     assert.equal(info.genesis, chain[0].hash);
     assert.equal(typeof info.difficulty, 'number');
+    assert.equal(info.syncing, false);
 
     assert.deepEqual((await get(P, '/blocks?from=0&limit=2')).map((b: { index: number }) => b.index), [0, 1]);
     assert.deepEqual((await get(A, '/blocks?from=1&limit=1')).map((b: { index: number }) => b.index), [1]);
@@ -118,11 +132,14 @@ test('blocks come a page at a time, /info sums up the chain, and the explorer is
     const summaries = await get(P, '/blocks?from=0&limit=3&summary=1');
     assert.deepEqual(summaries, chain.slice(0, 3).map((b: any) => ({ index: b.index, hash: b.hash, previousHash: b.previousHash,
         timestamp: b.timestamp, difficulty: b.difficulty, nonce: b.nonce, txs: b.data.length, bytes: bytes(b) })));
-    assert.equal((await getRaw(P, '/explorer/')).status, 200);
-    const root = await getRaw(P, '/');
-    assert.equal(root.status, 302, 'a bare address redirects');
-    assert.match(root.body, /\/explorer\//);
-    assert.equal((await getRaw(P, '/explorer/app.js')).status, 200);
+    // The explorer is part of the wallet page: its old address, and a bare one, lead there (a browser keeps the
+    // #fragment across the redirect, so /explorer/#tx/<id> still opens that transaction).
+    for (const path of ['/', '/explorer/', '/explorer/app.js']) {
+        const res = await getRaw(P, path);
+        assert.equal(res.status, 302, path);
+        assert.match(res.body, /\/wallet\//, path);
+    }
+    assert.equal((await getRaw(P, '/wallet/explorer.js')).status, 200);
 });
 
 // A request through a reverse proxy on this machine: from loopback, naming the client in X-Forwarded-For.

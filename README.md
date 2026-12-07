@@ -15,9 +15,11 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
   signature: hash-only security for coins that rarely move (7,856-byte signatures, ~1–2 s to sign).
   `GET /address` and `/balance` report `coldAddress` / `coldBalance` (a fresh cold address, the sum over all of
   them); spend with `"from": "cold"`.
-- **Browser wallet** (encrypted wallet file, password, 24-word recovery phrase, import and export, auto-lock, accounts, contacts, checksummed addresses, a review before signing; a side menu, a drawer on phones) at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
+- **Browser wallet** (encrypted wallet file, password, 24-word recovery phrase, import and export, auto-lock, accounts, contacts, checksummed addresses, a review before signing; a side menu, a drawer on phones; the explorer built in) at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
   node only receives signed transactions (`POST /transaction`). Plain HTML + one ES module, no build step.
-- **Block explorer** at `/explorer/` (latest blocks, blocks, transactions, addresses, search), on the public API too.
+- **Block explorer**, inside the wallet page (latest blocks, blocks, transactions, addresses, search), on the public API
+  too, and open without a wallet. Unlocked, it names your own addresses and your contacts', and a transaction shows its
+  confirmations. Old `/explorer/` links, and a bare `/`, lead there.
   `GET /info` sums up the chain; `GET /blocks?from=&limit=` pages through it (at most 100 blocks and 4 MiB; the public
   API serves only pages; `&summary=1` for blocks without their transactions). The public `/transactionPool` leaves out
   witnesses.
@@ -98,7 +100,7 @@ listens on 6001 and the public API on `PUBLIC_HTTP_PORT`; the admin API stays on
 ```
 docker build -t naivecoin-pq .
 
-# Join: dial a bootstrap node, tell others where to find you, serve the wallet and explorer on :8080.
+# Join: dial a bootstrap node, tell others where to find you, serve the wallet (and its explorer) on :8080.
 docker run -d --name naivecoin -v naivecoin:/data -p 6001:6001 -p 8080:8080 --log-opt max-size=10m --log-opt max-file=3 \
   -e PEERS=ws://<bootstrap-host>:6001 -e P2P_URL=ws://<your-host>:6001 -e PUBLIC_HTTP_PORT=8080 \
   -e MIN_RELAY_FEE=1 naivecoin-pq
@@ -116,10 +118,9 @@ clock is off by a minute can't follow the chain, or has its blocks refused. Dock
 the machine sleeps. The node warns when its clock differs from a peer's by more than 30 s, and when it refuses an early
 block.
 
-Then open `http://<host>:8080/wallet/` and `http://<host>:8080/explorer/` (a bare `http://<host>:8080/` leads to the
-explorer). `docker compose up --build` starts a local three-node testnet (`docker-compose.yml`): node1 bootstraps,
-mines and runs a faucet. Open `http://localhost:8081/wallet/` and `http://localhost:8081/explorer/` (8082 and 8083 for
-the other two nodes).
+Then open `http://<host>:8080/wallet/` (a bare `http://<host>:8080/` leads there too): the wallet, with the explorer in
+its menu. `docker compose up --build` starts a local three-node testnet (`docker-compose.yml`): node1 bootstraps,
+mines and runs a faucet. Open `http://localhost:8081/wallet/` (8082 and 8083 for the other two nodes).
 
 **Consensus changes** (new rules, a new genesis) are coordinated, not negotiated: the change bumps the handshake's
 protocol version or the genesis block, it is announced (an issue in this repository), and every operator updates and

@@ -144,6 +144,21 @@ export function signCold(seedHex: string, txId: string): ColdWitness {
   return { slhPub: bytesToHex(k.publicKey), slhSig: bytesToHex(slh_dsa_sha2_128s.sign(msgFor(txId), k.secretKey)) };
 }
 
+// The address an input spends from, as its witness spells it: the hash of the public keys it carries (an explorer shows
+// who paid). Not a check: only verifyWitness says the keys are that address's and the signatures good. Null for a
+// coinbase (no witness) or keys of the wrong size. Never throws.
+export function addressOfWitness(witness: unknown): string | null {
+  try {
+    const w = witness as Partial<HybridWitness & ColdWitness>;
+    if (typeof w?.slhPub === 'string') {
+      const slhPub = hexToBytes(w.slhPub);
+      return slhPub.length === COLD_SIZES.slhPub ? versionedAddress(V_COLD, slhPub) : null;
+    }
+    const ecPub = hexToBytes(w.ecPub as string), pqPub = hexToBytes(w.pqPub as string);
+    return ecPub.length === SIZES.ecPub && pqPub.length === SIZES.pqPub ? addressOf(ecPub, pqPub) : null;
+  } catch { return null; }
+}
+
 // Spending: the version of the address being spent picks the verifier. Unknown version: invalid.
 // Never throws.
 export function verifyWitness(address: string, txId: string, witness: unknown): boolean {
