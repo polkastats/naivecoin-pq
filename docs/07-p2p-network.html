@@ -227,6 +227,27 @@ first. An address that turns out to be the node itself is never dialled again. <
 that C finds B through A, that both redial A after it restarts, and that C, restarted without <code>PEERS</code>,
 reconnects from its address book.
 </p>
+<p id="addresses-from-strangers">
+An address learned from another peer is only a proposal, and two kinds of proposal used to be dangerous:
+</p>
+<ul>
+<li><strong>Private addresses.</strong> A node dialled whatever it was told, so any peer could make it knock on hosts
+inside its own network: <code>ws://10.0.0.5:6379</code>, <code>ws://localhost:3001</code>, or a cloud metadata service at
+<code>169.254.169.254</code>. The node never saw an answer, but the request went out. Now addresses from
+<code>HELLO</code>, from peer lists and from the saved <code>peers.json</code> are dropped if they are private:
+loopback, private and link-local ranges, unique-local IPv6, and names that only resolve inside a network
+(<code>localhost</code>, <code>*.local</code>, <code>*.internal</code>, and single-label names like Docker's service
+names). The exception is a node that is itself on a private network, because its own <code>P2P_URL</code>, a bootstrap
+peer or a peer added with <code>/addPeer</code> is private: a local testnet, Docker Compose and the tests all work that
+way. Addresses the operator gives always count. The check reads the address only: a public name that resolves to a
+private address isn't caught.</li>
+<li><strong>A full address book.</strong> Its 256 entries were first come, first served, and a full book refused
+everything new. One peer sending lists of its own addresses could fill it for good, which is a step towards
+<em>eclipsing</em> a node: surrounding it with the attacker's peers only. Now each connection may propose at most 32
+addresses, and a newcomer to a full book replaces a random address the node has never connected to. Addresses that
+worked, because the node dialled them and they completed the handshake, are never pushed out. That's a much smaller
+version of the "tried" table in Bitcoin's address manager.</li>
+</ul>
 
 <h3 id="limits-on-misbehaving-peers">Limits on misbehaving peers</h3>
 <p>

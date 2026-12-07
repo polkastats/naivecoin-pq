@@ -13,7 +13,7 @@ import {logger, short} from './log.js';
 import {getTxSize, Transaction} from './transaction.js';
 import {loadPeers, savePeers} from './storage.js';
 import {getTransactionPool} from './transactionPool.js';
-import {ipGroup, isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket} from './util.js';
+import {ipGroup, isLoopback, isPrivateHost, normalizeIp, sendWithin, takeWithinBudget, tokenBucket} from './util.js';
 
 const log = logger('p2p');
 const syncLog = logger('sync');
@@ -96,13 +96,58 @@ const inbound = new Set<WebSocket>();
 const isValidPeerUrl = (url: unknown): url is string =>
     typeof url === 'string' && url.length <= 200 && /^wss?:\/\/\S+$/.test(url);
 
-const rememberPeer = (url: string): void => {
-    if (!isValidPeerUrl(url) || url === publicUrl || selfUrls.has(url) || knownPeers.has(url)
-            || knownPeers.size >= MAX_KNOWN_PEERS) {
+const hostOf = (url: string): string => {
+    try {
+        return new URL(url).hostname;
+    } catch {
+        return '';
+    }
+};
+
+// Addresses learned from other peers (HELLO, RESPONSE_PEERS, the saved peers.json) are only proposals. Dialing a
+// private one would let any peer make this node knock on hosts inside its own network, cloud metadata services
+// included, so they are dropped, unless this node is itself on a private network (its own address or a bootstrap peer
+// is private, or the operator added a private peer: a local testnet, Docker Compose, the tests). Addresses the operator
+// gives (PEERS, /addPeer) always count.
+let onPrivateNetwork: boolean = [publicUrl, ...bootstrapPeers].some((u) => u !== undefined && isPrivateHost(hostOf(u)));
+const isLearnable = (url: unknown): url is string =>
+    isValidPeerUrl(url) && url !== publicUrl && !selfUrls.has(url) && !knownPeers.has(url)
+    && (onPrivateNetwork || !isPrivateHost(hostOf(url)));
+
+// The address book is MAX_KNOWN_PEERS entries. A full book used to refuse everything new, so whoever filled it first
+// (one peer's list of its own addresses) kept it. Now a newcomer replaces a random address we never managed to connect
+// to: addresses that worked (`tried`) stay, so a flood of proposals can't push out the peers that are known to work.
+// And each connection may propose at most MAX_LEARNED_PER_PEER addresses.
+const MAX_LEARNED_PER_PEER = 32;
+const tried = new Set<string>();
+const learnedFrom = new Map<WebSocket, number>();
+
+const rememberPeer = (url: string, fromOperator = false): void => {
+    if (!(fromOperator ? isValidPeerUrl(url) && !knownPeers.has(url) : isLearnable(url))) {
+        if (isValidPeerUrl(url) && !fromOperator && !onPrivateNetwork && isPrivateHost(hostOf(url))) {
+            log.debug('Ignored a private peer address learned from the network', {url: url.slice(0, 100)});
+        }
         return;
+    }
+    if (knownPeers.size >= MAX_KNOWN_PEERS) {
+        const untried = [...knownPeers].filter((u) => !tried.has(u) && !bootstrapPeers.includes(u));
+        if (untried.length === 0) {
+            return;
+        }
+        knownPeers.delete(untried[Math.floor(Math.random() * untried.length)]);
     }
     knownPeers.add(url);
     savePeers([...knownPeers]);
+};
+
+// What a connection proposes: up to its remaining share of MAX_LEARNED_PER_PEER new, learnable addresses.
+const learnPeers = (ws: WebSocket, urls: unknown[]): void => {
+    const used = learnedFrom.get(ws) ?? 0;
+    const fresh = urls.filter(isLearnable).slice(0, Math.max(0, MAX_LEARNED_PER_PEER - used));
+    learnedFrom.set(ws, used + fresh.length);
+    fresh.forEach((url) => rememberPeer(url));
+    urls.filter((u) => isValidPeerUrl(u) && !isLearnable(u) && !onPrivateNetwork && isPrivateHost(hostOf(u)))
+        .forEach((u) => log.debug('Ignored a private peer address learned from the network', {url: (u as string).slice(0, 100)}));
 };
 
 const forgetPeer = (url: string): void => {
@@ -304,7 +349,7 @@ const initP2PServer = (p2pPort: number) => {
     });
     log.info('P2P listening', {port: p2pPort, node: nodeId.slice(0, 8), protocol: PROTOCOL_VERSION,
         genesis: short(getBlockchain()[0].hash), url: publicUrl});
-    loadPeers().forEach(rememberPeer);
+    loadPeers().forEach((url) => rememberPeer(url)); // learned earlier: no more trusted than when it was learned
     dialMore();
 };
 
@@ -396,7 +441,10 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
         if (!peerUrls.has(ws)) {
             peerUrls.set(ws, hello.url);         // an inbound peer: now we know where it can be dialled
         }
-        rememberPeer(hello.url);
+        learnPeers(ws, [hello.url]);
+    }
+    if (outbound.get(peerUrls.get(ws)) === ws) {
+        tried.add(peerUrls.get(ws)); // we dialed it and it answered: an address that works
     }
     log.info('Peer connected', {peer: peerName(ws), node: hello.nodeId.slice(0, 8), inbound: inbound.has(ws),
         peers: ready.size});
@@ -550,7 +598,7 @@ const initMessageHandler = (ws: WebSocket) => {
                         penalize(ws, 10, 'invalid RESPONSE_PEERS');
                         break;
                     }
-                    urls.filter(isValidPeerUrl).forEach(rememberPeer);
+                    learnPeers(ws, urls);
                     dialMore();
                     break;
                 }
@@ -679,6 +727,7 @@ const initErrorHandler = (ws: WebSocket) => {
         limits.delete(myWs);
         connectedAt.delete(myWs);
         lastUseful.delete(myWs);
+        learnedFrom.delete(myWs);
         ready.delete(myWs);
         peerNodeIds.delete(myWs);
         if (!outbound.has(peerUrls.get(myWs))) {
@@ -942,7 +991,8 @@ const broadcastLatest = (): void => {
 
 // /addPeer: remember the address and dial it now.
 const connectToPeers = (newPeer: string): void => {
-    rememberPeer(newPeer);
+    onPrivateNetwork ||= isPrivateHost(hostOf(newPeer));
+    rememberPeer(newPeer, true);
     dial(newPeer);
 };
 
