@@ -331,15 +331,15 @@ The node then only ever sees the signed result. Every node serves such a wallet 
 </svg>
 <figcaption id="bw-cap">The browser wallet reads public data from the node and sends it nothing but signed transactions.</figcaption>
 </figure>
-<p>A few decisions keep it small and safe:</p>
+<p>A few decisions keep it small and safe (and the wallet file, <a href="#the-wallet-file">below</a>, keeps its keys):</p>
 <ul>
 <li><strong>Served by the node, same origin as the API.</strong> Hosting the page somewhere else, such as GitHub Pages,
 would need CORS headers on the node. With those, <em>any</em> website could call this node's API from a visitor's browser,
 including <code>/sendTransaction</code>, which spends the node's own coins. On the same origin, no CORS is needed and no
 other site gets in.</li>
-<li><strong>No build step.</strong> The page is plain HTML and one ES module, <code>wallet/app.js</code>. An import map
-points <code>@noble/…</code> at <code>/vendor/@noble/…</code>, which the node serves straight from
-<code>node_modules</code>.</li>
+<li><strong>No build step.</strong> The page is plain HTML, a stylesheet and one ES module, <code>wallet/app.js</code>. An
+import map points <code>@noble/…</code> and <code>@scure/bip39</code> at <code>/vendor/…</code>, which the node serves
+straight from <code>node_modules</code>.</li>
 <li><strong>The node's own crypto.</strong> <code>/wallet/crypto.js</code> is the compiled <code>src/crypto.ts</code>, so
 the page derives addresses, computes transaction ids and signs with exactly the code that verifies them. That's why
 <code>getTransactionId</code> moved into <code>crypto.ts</code>
@@ -374,29 +374,58 @@ it searches, so opening a wallet takes a second or two longer than before.
 If the node runs a faucet (<a href="10-running-and-testing.html#a-faucet">Chapter 10</a>), the page offers a "Get test
 coins" button that asks it to pay the fresh hot address.
 </p>
-<div class="callout note"><span class="callout-title">Still a toy: the seed sits in local storage</span>
-The page keeps the seed unencrypted in the browser's local storage. Any script running on that origin could read it.
-Real browser wallets encrypt the seed under a password, or keep keys in an extension or a hardware device.
-</div>
 <p id="where-the-page-comes-from">
 The page is only as trustworthy as the way it reached you. Over plain HTTP from another machine, anyone on the network
-in between (the café's Wi-Fi, a compromised router) can change the page on its way, and a changed page reads the seed
-like the real one does. So the page checks <code>window.isSecureContext</code>, which is true only for HTTPS and for
-localhost, and shows a warning otherwise: use it on your own machine, or behind HTTPS
-(<a href="10-running-and-testing.html#behind-a-reverse-proxy">Chapter 10</a>). Two smaller things change on plain HTTP
-too:
+in between (the café's Wi-Fi, a compromised router) can change the page on its way, and a changed page reads the wallet
+like the real one does. So the page works only in a <em>secure context</em>: HTTPS, or your own machine
+(<code>localhost</code>). Anywhere else it explains why and does nothing else. To serve it to others, put the node behind
+HTTPS (<a href="10-running-and-testing.html#behind-a-reverse-proxy">Chapter 10</a>).
+</p>
+<h3 id="opening-the-wallet">Opening the wallet</h3>
+<p>
+The page keeps the <a href="#the-wallet-file">wallet file</a> in the browser's local storage, encrypted. The seed exists
+in clear only in memory, and only while the wallet is unlocked:
 </p>
 <ul>
-<li>Browsers offer the clipboard API only to secure pages, so the Copy buttons fall back to selecting the address for
-a Ctrl+C.</li>
-<li>Local storage belongs to one origin: scheme, host name and port. The same node opened as
-<code>http://192.168.1.5:8080</code> instead of <code>http://mynode:8080</code> shows another, empty wallet. The seed
-section names the origin; import the seed to use it under another one.</li>
+<li><strong>Create</strong>: choose a password (at least 12 characters), write down the 24-word recovery phrase, and type
+three of its words back. A phrase that was never checked is a phrase that may be wrong when it's needed.</li>
+<li><strong>Import</strong>: a wallet file and its password; a recovery phrase and a new password; or the 64-character hex
+seed of an older wallet or a node, which then shows its recovery phrase to write down.</li>
+<li><strong>From the old page</strong>: a plaintext seed left in local storage by the previous version is offered the same
+steps, and deleted once the wallet is encrypted. Its coins and addresses don't change.</li>
+<li><strong>Unlock and lock</strong>: the password opens the wallet; <em>Lock</em>, or 10 minutes without activity, forgets
+the seed and wipes the screen. Showing the recovery phrase or changing the password asks for the password again, so a
+page left unlocked doesn't give either away.</li>
+<li><strong>Export</strong> downloads the wallet file as it is stored: encrypted with the password. With the file and the
+password, or with the recovery phrase alone, the wallet comes back in any browser.</li>
 </ul>
 <p>
+Local storage belongs to one origin: scheme, host name and port. The same node opened under another name shows no
+wallet; import it there. The page names its origin in the wallet section.
+</p>
+<h3 id="the-pages-own-defenses">The page's own defenses</h3>
+<p>
+A wallet page holds keys, so it gets the strictest headers a page can have (<code>src/main.ts</code>):
+</p>
+<ul>
+<li><strong>Content-Security-Policy</strong>: scripts only from the node, and no inline script but the import map, which
+is allowed by its hash; styles only from <code>wallet.css</code>; requests only to the node; never inside a frame, so no
+other site can lay invisible buttons over it (clickjacking). If a script ever got in, it could neither run nor send the
+wallet anywhere. The hash is computed from the page when the node starts, so editing the import map can't break it.</li>
+<li><strong>Referrer-Policy</strong> <code>no-referrer</code>, <code>X-Content-Type-Options: nosniff</code>,
+<code>Cross-Origin-Opener-Policy: same-origin</code> (a page that opened the wallet can't reach into it), and
+<code>Cache-Control: no-store</code>.</li>
+</ul>
+<p>
+The browser test checks that the page ran its whole flow without a single policy violation: the browser reports each
+one in its log, and the test fails on any.
+</p>
+<p>
 <code>test/browser/wallet.test.ts</code> drives the real page in headless Chrome or Edge over the DevTools protocol. It
-creates a wallet, receives coins from the node, pays with hot coins, moves coins to a cold address and pays from
-there with an SLH-DSA signature made in the browser. Along the way it checks that each payment received moves the page
+moves an old plaintext seed into an encrypted wallet (password, phrase, check), receives coins from the node, pays with
+hot coins, moves coins to a cold address and pays from there with an SLH-DSA signature made in the browser. Then it
+locks and unlocks, shows the phrase and changes the password, exports the file, and imports it again, and from the
+phrase. Along the way it checks that each payment received moves the page
 to a fresh address, and that change goes to a fresh address of the kind spent. It also checks that the seed never shows
 up in the node's log.
 </p>

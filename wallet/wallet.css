@@ -1,0 +1,38 @@
+/* The wallet's styles, in a file: the page's Content-Security-Policy allows no inline styles. */
+:root { --bg: #fafafa; --fg: #1d1d1f; --muted: #666; --card: #fff; --line: #e2e2e6; --accent: #1f6feb; --bad: #c62828; --good: #2e7d32; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #16171a; --fg: #e8e8ea; --muted: #a0a0a8; --card: #1f2024; --line: #33343a; --accent: #58a6ff; --bad: #ef5350; --good: #66bb6a; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+h3 { font-size: 14px; margin: 16px 0 6px; }
+.lede { color: var(--muted); margin: 0 0 20px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin: 0 0 16px; }
+.addr { display: grid; grid-template-columns: 70px 1fr auto; gap: 8px 12px; align-items: center; margin: 0 0 10px; }
+.addr .kind { font-weight: 600; }
+code, .mono { font: 12.5px/1.4 ui-monospace, "Cascadia Code", Consolas, monospace; word-break: break-all; }
+.balance { font-size: 20px; font-weight: 600; }
+.balances { gap: 32px; }
+.muted { color: var(--muted); font-size: 13px; }
+button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: var(--bad); border-color: var(--bad); }
+button.link { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; font-size: inherit; }
+button:disabled { opacity: .6; cursor: wait; }
+input, select, textarea { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
+input[type="file"] { padding: 4px 0; border: 0; background: none; }
+label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+details { margin: 16px 0 0; }
+summary { cursor: pointer; font-size: 14px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.gap { margin-top: 12px; }
+.grid { display: grid; grid-template-columns: 1fr 110px 90px 110px; gap: 0 12px; }
+.words { columns: 4 8em; margin: 12px 0; padding-left: 2.2em; font: 14px/1.8 ui-monospace, "Cascadia Code", Consolas, monospace; }
+#status { margin: 12px 0 0; min-height: 1.5em; }
+#status.bad { color: var(--bad); }
+#status.good { color: var(--good); }
+@media (max-width: 600px) { .grid { grid-template-columns: 1fr; } .addr { grid-template-columns: 1fr; } }

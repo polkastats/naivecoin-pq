@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { addressFromSeed, childSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
+import { seedToPhrase } from '../../src/keystore.js';
 import { Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { get, makeNode, post, sleep, startNode, waitFor } from '../integration/helpers.js';
 
@@ -61,6 +62,8 @@ const openPage = async (url: string) => {
         if (m.id !== undefined) { pending.get(m.id)?.(m); pending.delete(m.id); }
         if (m.method === 'Runtime.exceptionThrown') { pageErrors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text); }
         if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') { pageErrors.push(JSON.stringify(m.params.args)); }
+        // Content-Security-Policy violations are reported here, as browser log entries.
+        if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') { pageErrors.push(`${m.params.entry.text} ${m.params.entry.url ?? ''}`); }
     });
     const send = (method: string, params: object = {}, sessionId?: string): Promise<any> => new Promise((resolve, reject) => {
         const id = ++nextId;
@@ -70,6 +73,7 @@ const openPage = async (url: string) => {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     await send('Runtime.enable', {}, sessionId);
+    await send('Log.enable', {}, sessionId);
     await send('Page.enable', {}, sessionId);
     await send('Page.navigate', { url }, sessionId);
     return async (expression: string): Promise<any> => {
@@ -107,11 +111,55 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
         await waitFor(`balances ${hot}/${cold}`, async () => (await text('hot-balance')) === hot && (await text('cold-balance')) === cold, 30000);
     };
 
-    // 1. Create a wallet: the page derives the same addresses the node's code would.
-    await waitFor('setup shown', async () => (await page(`document.getElementById('setup')?.hidden === false`)) === true, 20000);
-    await page(`document.getElementById('create').click()`);
-    await waitFor('wallet ready', async () => (await page(`document.body.dataset.ready`)) === 'true', 30000);
-    const seed: string = await page(`localStorage.getItem('naivecoin-pq-seed')`);
+    const shown = (id: string) => page(`document.getElementById('${id}').hidden === false`);
+    const status = () => text('status');
+    const ready = () => waitFor('wallet ready', async () => (await page(`document.body.dataset.ready`)) === 'true', 30000);
+    const fill = (values: Record<string, string>) => page(`(() => { for (const [id, v] of Object.entries(${JSON.stringify(values)})) {
+        document.getElementById(id).value = v; } })()`);
+    const submit = (form: string) => page(`document.getElementById('${form}').requestSubmit()`);
+    const PASSWORD = 'correct horse battery staple';
+    const choosePassword = async (password: string, again = password) => {
+        await waitFor('password screen', () => shown('set-password'));
+        await fill({ 'new-password': password, 'new-password-2': again });
+        await submit('password-form');
+    };
+    const words = async (): Promise<string[]> => page(`[...document.querySelectorAll('#phrase-words li')].map((li) => li.textContent)`);
+    const checkPhrase = async (phrase: string[], wrongFirst = false) => {
+        await page(`document.getElementById('phrase-done').click()`);
+        await waitFor('verify screen', () => shown('verify'));
+        const asked: number[] = await page(`[...document.querySelectorAll('#verify-fields input')].map((i) => Number(i.id.slice(7)))`);
+        assert.equal(asked.length, 3);
+        if (wrongFirst) {
+            await fill(Object.fromEntries(asked.map((p) => [`verify-${p}`, 'wrong'])));
+            await submit('verify-form');
+            await waitFor('mismatch', async () => /doesn't match/.test(await status()));
+        }
+        await fill(Object.fromEntries(asked.map((p) => [`verify-${p}`, ` ${phrase[p].toUpperCase()} `])));
+        await submit('verify-form');
+    };
+
+    // 1. An old wallet: its plaintext seed is in local storage. The page asks for a password, shows the recovery
+    // phrase, checks it, encrypts the wallet and deletes the plain copy. Same seed, same addresses.
+    await waitFor('welcome shown', () => shown('welcome'), 20000);
+    assert.equal(await shown('insecure'), false, 'http://127.0.0.1 is a secure context');
+    const seed = newSeed();
+    await page(`localStorage.setItem('naivecoin-pq-seed', '${seed}'); location.reload()`);
+    await waitFor('migration offered', () => shown('migrate'), 20000);
+    await page(`document.getElementById('go-migrate').click()`);
+    await choosePassword('too short');
+    await waitFor('too short refused', async () => /at least 12/.test(await status()));
+    await choosePassword(PASSWORD, PASSWORD + '!');
+    await waitFor('mismatch refused', async () => /differ/.test(await status()));
+    await choosePassword(PASSWORD);
+    await waitFor('phrase shown', () => shown('phrase'));
+    const phrase = await words();
+    assert.deepEqual(phrase, seedToPhrase(seed).split(' '), '24 words that spell the seed');
+    await checkPhrase(phrase, true);
+    await ready();
+    assert.equal(await page(`localStorage.getItem('naivecoin-pq-seed')`), null, 'the plain copy is gone');
+    const stored: string = await page(`localStorage.getItem('naivecoin-pq-wallet')`);
+    assert.equal(JSON.parse(stored).type, 'naivecoin-pq-wallet');
+    assert.ok(!stored.includes(seed) && !stored.includes(phrase[0] + ' ' + phrase[1]), 'nothing in the clear');
     const hot: string = await text('hot-address'), cold: string = await text('cold-address');
     assert.equal(hot, addressFromSeed(seed));
     assert.equal(cold, coldAddressFromSeed(seed));
@@ -168,7 +216,69 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await refresh('22', '6');
     assert.deepEqual(await amounts(hotAt(3)), [10], 'the faucet paid the fresh address');
 
-    // 7. The explorer: latest blocks, a block's transactions, an address found by search.
+    // 7. Lock and unlock: a wrong password is refused, the right one opens the same wallet.
+    await page(`document.getElementById('lock').click()`);
+    await waitFor('locked', () => shown('unlock'));
+    assert.equal(await text('hot-balance'), '–', 'nothing left on screen');
+    await fill({ password: 'not the password' });
+    await submit('unlock-form');
+    await waitFor('wrong password', async () => (await status()) === 'Wrong password.');
+    await fill({ password: PASSWORD });
+    await submit('unlock-form');
+    await ready();
+    assert.equal(await text('hot-balance'), '22');
+
+    // 8. Showing the recovery phrase, and changing the password, ask for the password again.
+    await page(`document.getElementById('show-phrase').click()`);
+    await fill({ 'reauth-password': PASSWORD });
+    await submit('reauth-form');
+    await waitFor('phrase in settings', async () => (await page(`document.getElementById('settings-words').hidden`)) === false);
+    assert.deepEqual(await page(`[...document.querySelectorAll('#settings-words li')].map((li) => li.textContent)`), phrase);
+    const NEW_PASSWORD = 'another long passphrase here';
+    await page(`(() => { const answers = ['${NEW_PASSWORD}', '${NEW_PASSWORD}']; window.prompt = () => answers.shift(); })()`);
+    await page(`document.getElementById('change-password').click()`);
+    await fill({ 'reauth-password': PASSWORD });
+    await submit('reauth-form');
+    await waitFor('password changed', async () => /Password changed/.test(await status()), 20000);
+
+    // 9. Export, remove, and import the file again; then remove, and import from the recovery phrase.
+    const exported: string = await page(`localStorage.getItem('naivecoin-pq-wallet')`);
+    await page(`window.confirm = () => true; document.getElementById('forget').click()`);
+    await waitFor('removed', () => shown('welcome'));
+    assert.equal(await page(`localStorage.getItem('naivecoin-pq-wallet')`), null);
+    await page(`document.getElementById('go-import').click()`);
+    await page(`(() => { const dt = new DataTransfer(); dt.items.add(new File([${JSON.stringify(exported)}], 'naivecoin-pq-wallet.json'));
+        document.getElementById('import-file').files = dt.files; })()`);
+    await fill({ 'import-file-password': PASSWORD });
+    await submit('import-file-form');
+    await waitFor('old password refused', async () => /Can't open it: wrong password/.test(await status()), 20000);
+    await fill({ 'import-file-password': NEW_PASSWORD });
+    await submit('import-file-form');
+    await ready();
+    assert.equal(await text('hot-balance'), '22');
+
+    await page(`window.confirm = () => true; document.getElementById('forget').click()`);
+    await waitFor('removed again', () => shown('welcome'));
+    await page(`document.getElementById('go-import').click()`);
+    await fill({ 'import-phrase': phrase.join('  ') });
+    await submit('import-phrase-form');
+    await choosePassword(PASSWORD);
+    await ready(); // no phrase step: it came as one
+    assert.equal(await text('hot-balance'), '22');
+    assert.equal(await text('hot-address'), hotAt(4), 'the same wallet, found again from its phrase alone');
+
+    // 10. The page's headers: the strictest policy, and the page above ran without a single violation of it.
+    const headers = (await fetch(`http://127.0.0.1:${A.http}/wallet/`)).headers;
+    const csp = headers.get('content-security-policy') ?? '';
+    for (const rule of ["default-src 'none'", "frame-ancestors 'none'", "connect-src 'self'", "style-src 'self'"]) {
+        assert.ok(csp.includes(rule), `${rule} in ${csp}`);
+    }
+    assert.match(csp, /script-src 'self' 'sha256-[A-Za-z0-9+/]+=*'/, 'only this node\'s scripts, and the import map by hash');
+    assert.equal(headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(pageErrors, [], 'no errors and no policy violations in the wallet');
+
+    // 11. The explorer: latest blocks, a block's transactions, an address found by search.
     await page(`location.href = '/explorer/'`);
     await waitFor('explorer shows the latest blocks', async () => (await page('document.body.dataset.view').catch(() => null)) === 'blocks', 20000);
     const chain = await get(A, '/blocks');

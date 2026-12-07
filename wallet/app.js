@@ -1,22 +1,28 @@
-// Naivecoin-PQ browser wallet. The seed, the keys and the signing stay in this page: it reads public data from the
-// node's API and sends the node nothing but signed transactions. crypto.js is the node's own compiled src/crypto.ts,
-// so addresses, transaction ids and signatures are computed by exactly the code the node verifies with. encoding.js
-// (src/encoding.ts) measures a transaction the way the node does: in bytes of its binary encoding.
+// Naivecoin-PQ browser wallet. The keys, the recovery phrase and the signing stay in this page: it reads public data
+// from the node's API and sends the node nothing but signed transactions. crypto.js is the node's own compiled
+// src/crypto.ts, so addresses, transaction ids and signatures are computed by exactly the code the node verifies with;
+// keystore.js (src/keystore.ts) is the encrypted wallet file; encoding.js (src/encoding.ts) measures a transaction the
+// way the node does.
 //
-// Like the node's wallet (src/wallet.ts), it pays each address once: many addresses from one seed (childSeed), and every
-// payment received and every change output goes to a fresh one, never paid before.
+// The wallet is stored encrypted (the wallet file, under WALLET_KEY): the seed exists in clear only in memory, while
+// unlocked. Like the node's wallet (src/wallet.ts), it pays each address once: every payment received and every
+// change output goes to a fresh one.
 import { addressFromSeed, childSeed, coldAddressFromSeed, getTransactionId, newSeed, signCold, signHybrid } from './crypto.js';
 import { encodeTransaction } from './encoding.js';
+import { createWallet, openWallet, passwordProblem, phraseToSeed, sealWallet, seedToPhrase } from './keystore.js';
 
-const STORAGE_KEY = 'naivecoin-pq-seed';
+const WALLET_KEY = 'naivecoin-pq-wallet';  // the encrypted wallet file, as JSON
+const LEGACY_KEY = 'naivecoin-pq-seed';    // a plaintext seed left by the old page: migrated, then deleted
+const AUTO_LOCK_MS = 10 * 60 * 1000;       // lock after 10 minutes without activity
 const MAX_TX_BYTES = 64 * 1024; // the node's limit in binary bytes (src/transaction.ts)
 const MAX_INPUTS = { hot: 12, cold: 8 }; // as many as fit in MAX_TX_BYTES
 const GAP = 5; // unpaid addresses in a row that end the search for more, as in src/wallet.ts
 const $ = (id) => document.getElementById(id);
 
-let seed = localStorage.getItem(STORAGE_KEY);
+let unlocked = null;  // { data: {seed, accounts, contacts}, key, kdf } while unlocked; null when locked
+let pending = null;   // a wallet being created or imported: { seed, phrase: whether to show and check the phrase, migrate }
 let derived = { hot: [], cold: [] }; // the open seed's addresses, by index
-let wallet = null; // { hot, cold }: per address, in index order, { address, index, used, unspentTxOuts }
+let wallet = null;    // { hot, cold }: per address, in index order, { address, index, used, unspentTxOuts }
 
 const api = async (path, body) => {
   const res = await fetch(path, body === undefined ? undefined
@@ -28,6 +34,237 @@ const api = async (path, body) => {
 
 const setStatus = (message, kind = '') => { $('status').textContent = message; $('status').className = kind; };
 const paint = () => new Promise((resolve) => setTimeout(resolve, 30)); // let the page update before slow crypto
+const seed = () => unlocked.data.seed;
+
+// One screen at a time; the unlocked wallet is its own.
+const SCREENS = ['insecure', 'welcome', 'migrate', 'set-password', 'phrase', 'verify', 'import', 'unlock', 'wallet-ui'];
+const show = (id) => {
+  for (const s of SCREENS) { $(s).hidden = s !== id; }
+  $('lock').hidden = id !== 'wallet-ui';
+};
+
+// ---- storage ---------------------------------------------------------------------------------------------------------
+
+const storedFile = () => { try { return JSON.parse(localStorage.getItem(WALLET_KEY)); } catch { return null; } };
+const save = async () => localStorage.setItem(WALLET_KEY, JSON.stringify(await sealWallet(unlocked.data, unlocked.key, unlocked.kdf)));
+
+// ---- creating, importing, migrating ------------------------------------------------------------------------------------
+
+// A new or imported seed: choose a password, then (unless it came as a phrase) write down and check the phrase.
+const startNew = (seedHex, { phrase = true, migrate = false } = {}) => {
+  pending = { seed: seedHex, phrase, migrate };
+  $('password-form').reset();
+  passwordHint();
+  show('set-password');
+  $('new-password').focus();
+};
+
+const passwordHint = () => {
+  const n = [...$('new-password').value].length;
+  $('password-hint').textContent = n >= 12 ? `${n} characters: good.` : `${n} of at least 12 characters. A few unrelated words make a good password.`;
+};
+
+const wordList = (words) => words.map((w) => Object.assign(document.createElement('li'), { textContent: w }));
+
+const showPhrase = () => {
+  $('phrase-words').replaceChildren(...wordList(seedToPhrase(pending.seed).split(' ')));
+  show('phrase');
+};
+
+// Three words, in random positions, typed back from the paper.
+const showVerify = () => {
+  const positions = [];
+  while (positions.length < 3) {
+    const p = crypto.getRandomValues(new Uint32Array(1))[0] % 24;
+    if (!positions.includes(p)) { positions.push(p); }
+  }
+  pending.check = positions.sort((a, b) => a - b);
+  $('verify-fields').replaceChildren(...pending.check.flatMap((p) => {
+    const label = Object.assign(document.createElement('label'), { htmlFor: `verify-${p}`, textContent: `Word ${p + 1}` });
+    const input = Object.assign(document.createElement('input'), { id: `verify-${p}`, autocomplete: 'off', spellcheck: false, required: true });
+    return [label, input];
+  }));
+  show('verify');
+  $(`verify-${pending.check[0]}`).focus();
+};
+
+// Encrypt and store the pending wallet, then open it.
+const finishNew = async () => {
+  setStatus('Encrypting your wallet…');
+  await paint();
+  const { file, unlocked: u } = await createWallet({ seed: pending.seed, accounts: [{ index: 0, name: 'Account 1' }], contacts: [] }, pending.password);
+  localStorage.setItem(WALLET_KEY, JSON.stringify(file));
+  if (pending.migrate) { localStorage.removeItem(LEGACY_KEY); }
+  setStatus(pending.migrate ? 'Your wallet is encrypted now, and the plain copy is gone.' : 'Your wallet is ready.', 'good');
+  pending = null;
+  await openMain(u);
+};
+
+$('go-create').addEventListener('click', () => startNew(newSeed()));
+$('go-import').addEventListener('click', () => { setStatus(''); show('import'); });
+$('go-migrate').addEventListener('click', () => startNew(localStorage.getItem(LEGACY_KEY), { migrate: true }));
+for (const b of document.querySelectorAll('.back')) {
+  b.addEventListener('click', () => { setStatus(''); show(localStorage.getItem(LEGACY_KEY) ? 'migrate' : 'welcome'); });
+}
+$('new-password').addEventListener('input', passwordHint);
+
+$('password-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const password = $('new-password').value;
+  const problem = passwordProblem(password);
+  if (problem) { setStatus(`Password: ${problem}.`, 'bad'); return; }
+  if (password !== $('new-password-2').value) { setStatus('The two passwords differ.', 'bad'); return; }
+  setStatus('');
+  pending.password = password;
+  $('password-form').reset();
+  if (pending.phrase) { showPhrase(); } else { await finishNew(); }
+});
+
+$('phrase-done').addEventListener('click', showVerify);
+$('verify-back').addEventListener('click', showPhrase);
+$('verify-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const words = seedToPhrase(pending.seed).split(' ');
+  const wrong = pending.check.filter((p) => $(`verify-${p}`).value.trim().toLowerCase() !== words[p]);
+  if (wrong.length > 0) { setStatus(`Word ${wrong[0] + 1} doesn't match: check your paper.`, 'bad'); return; }
+  $('phrase-words').replaceChildren();
+  await finishNew();
+});
+
+$('import-file-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  let json;
+  try { json = JSON.parse(await $('import-file').files[0].text()); } catch { setStatus('That isn\'t a wallet file (not JSON).', 'bad'); return; }
+  setStatus('Opening…');
+  await paint();
+  const result = await openWallet(json, $('import-file-password').value);
+  if (!result.ok) { setStatus(`Can't open it: ${result.error}.`, 'bad'); return; }
+  localStorage.setItem(WALLET_KEY, JSON.stringify(json));
+  localStorage.removeItem(LEGACY_KEY);
+  $('import-file-form').reset();
+  setStatus('Wallet imported.', 'good');
+  await openMain(result.unlocked);
+});
+
+$('import-phrase-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const s = phraseToSeed($('import-phrase').value);
+  if (s === null) { setStatus('That isn\'t a valid 24-word recovery phrase: check each word and the order.', 'bad'); return; }
+  $('import-phrase-form').reset();
+  setStatus('');
+  startNew(s, { phrase: false }); // they have the phrase already
+});
+
+$('import-seed-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const hex = $('import-seed').value.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(hex)) { setStatus('A seed is exactly 64 hex characters.', 'bad'); return; }
+  $('import-seed-form').reset();
+  setStatus('');
+  startNew(hex); // and write down its recovery phrase
+});
+
+// ---- unlocking and locking -------------------------------------------------------------------------------------------
+
+$('unlock-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  setStatus('Unlocking…');
+  await paint();
+  const result = await openWallet(storedFile(), $('password').value);
+  $('password').value = '';
+  if (!result.ok) {
+    setStatus(result.error === 'wrong password, or the file was changed' ? 'Wrong password.' : `Can't open the wallet: ${result.error}.`, 'bad');
+    return;
+  }
+  setStatus('');
+  await openMain(result.unlocked);
+});
+
+// Forget everything held in memory and on screen; the encrypted file stays.
+const lock = (message = '') => {
+  unlocked = null;
+  derived = { hot: [], cold: [] };
+  wallet = null;
+  delete document.body.dataset.ready;
+  for (const id of ['hot-address', 'cold-address', 'hot-balance', 'cold-balance']) { $(id).textContent = '–'; }
+  $('settings-words').replaceChildren();
+  $('settings-words').hidden = true;
+  $('reauth-form').hidden = true;
+  $('send').reset();
+  setStatus(message);
+  show('unlock');
+  $('password').focus();
+};
+$('lock').addEventListener('click', () => lock('Locked.'));
+
+let lastActivity = Date.now();
+for (const e of ['pointerdown', 'keydown']) { document.addEventListener(e, () => { lastActivity = Date.now(); }, true); }
+setInterval(() => {
+  if (unlocked && Date.now() - lastActivity > AUTO_LOCK_MS) { lock('Locked after 10 minutes without activity.'); }
+}, 15 * 1000);
+
+const forget = () => {
+  if (!confirm('Remove this wallet from this browser? Without your recovery phrase or an exported wallet file, its coins are lost for good.')) { return; }
+  localStorage.removeItem(WALLET_KEY);
+  localStorage.removeItem(LEGACY_KEY);
+  lock();
+  setStatus('The wallet was removed from this browser.');
+  show('welcome');
+};
+$('forget').addEventListener('click', forget);
+$('forget-locked').addEventListener('click', forget);
+
+// ---- settings: export, recovery phrase, password ----------------------------------------------------------------------
+
+$('export').addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([localStorage.getItem(WALLET_KEY)], { type: 'application/json' }));
+  Object.assign(document.createElement('a'), { href: url, download: 'naivecoin-pq-wallet.json' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setStatus('Wallet file exported. It is encrypted with your password: keep both safe.', 'good');
+});
+
+// Showing the phrase or changing the password asks for the password again: an unlocked page left alone shouldn't give
+// either away.
+let afterReauth = null;
+const reauth = (then) => {
+  afterReauth = then;
+  $('reauth-form').reset();
+  $('reauth-form').hidden = false;
+  $('reauth-password').focus();
+};
+$('reauth-cancel').addEventListener('click', () => { $('reauth-form').hidden = true; setStatus(''); });
+$('reauth-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  setStatus('Checking…');
+  await paint();
+  const result = await openWallet(storedFile(), $('reauth-password').value);
+  $('reauth-password').value = '';
+  if (!result.ok) { setStatus('Wrong password.', 'bad'); return; }
+  $('reauth-form').hidden = true;
+  setStatus('');
+  await afterReauth();
+});
+
+$('show-phrase').addEventListener('click', () => reauth(async () => {
+  $('settings-words').replaceChildren(...wordList(seedToPhrase(seed()).split(' ')));
+  $('settings-words').hidden = false;
+  setStatus('Your recovery phrase is on screen: make sure nobody else can see it. It hides when the wallet locks.');
+}));
+
+$('change-password').addEventListener('click', () => reauth(async () => {
+  const password = prompt('New password (at least 12 characters):') ?? '';
+  const problem = passwordProblem(password);
+  if (problem) { setStatus(`Password not changed: ${problem}.`, 'bad'); return; }
+  if (prompt('The same password again:') !== password) { setStatus('Password not changed: the two differ.', 'bad'); return; }
+  setStatus('Encrypting with the new password…');
+  await paint();
+  const { file, unlocked: u } = await createWallet(unlocked.data, password);
+  localStorage.setItem(WALLET_KEY, JSON.stringify(file));
+  unlocked = u;
+  setStatus('Password changed. Wallet files exported before still open with the old one.', 'good');
+}));
+
+// ---- the unlocked wallet ---------------------------------------------------------------------------------------------
 
 const addressAt = async (kind, index) => {
   const list = derived[kind];
@@ -36,7 +273,7 @@ const addressAt = async (kind, index) => {
     // Another scan may have derived more while this one waited: number the next address only now, so no index is
     // derived twice.
     if (list.length > index) { break; }
-    const child = childSeed(seed, list.length);
+    const child = childSeed(seed(), list.length);
     list.push(kind === 'hot' ? addressFromSeed(child) : coldAddressFromSeed(child));
   }
   return list[index];
@@ -61,12 +298,35 @@ const scan = async (kind) => {
 const fresh = (kind, avoid = []) => wallet[kind].find((a) => !a.used && !avoid.includes(a.address)).address;
 
 const refresh = async () => {
-  wallet = { hot: await scan('hot'), cold: await scan('cold') };
+  if (!unlocked) { return; }
+  const scanned = { hot: await scan('hot'), cold: await scan('cold') };
+  if (!unlocked) { return; } // locked meanwhile
+  wallet = scanned;
   const sum = (kind) => wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
   $('hot-address').textContent = fresh('hot');
   $('cold-address').textContent = fresh('cold');
   $('hot-balance').textContent = String(sum('hot'));
   $('cold-balance').textContent = String(sum('cold'));
+};
+
+const openMain = async (u) => {
+  unlocked = u;
+  derived = { hot: [], cold: [] };
+  lastActivity = Date.now();
+  show('wallet-ui');
+  $('hot-address').textContent = 'finding…';
+  $('cold-address').textContent = 'deriving…';
+  await paint();
+  await refresh();
+  document.body.dataset.ready = 'true';
+  // Default the fee to what testnet miners ask (1), or more if this node asks more. A node that relays fee-0
+  // payments may still find no miner that takes them; such a payment waits an hour in the pools, then is dropped.
+  const fees = await api('/fees').catch(() => ({ minRelayFee: 0 }));
+  $('fee').value = String(Math.max(1, fees.minRelayFee));
+  // Offer the faucet button if this node runs a faucet (GET /faucet answers 404 otherwise).
+  const faucet = await api('/faucet').catch(() => null);
+  $('faucet-row').hidden = faucet === null;
+  if (faucet !== null) { $('faucet').textContent = `Get ${faucet.amount} test coins`; }
 };
 
 // Build and sign a payment entirely in the page, from the oldest addresses first. Coins already being spent by a pool
@@ -77,13 +337,13 @@ const buildPayment = async (receiver, amount, fromCold, fee) => {
   await refresh(); // the latest coins, and which addresses are still fresh
   const kind = fromCold ? 'cold' : 'hot';
   const pool = await api('/transactionPool');
-  const pending = new Set(pool.flatMap((tx) => tx.txIns.map((txIn) => `${txIn.txOutId}:${txIn.txOutIndex}`)));
+  const spent = new Set(pool.flatMap((tx) => tx.txIns.map((txIn) => `${txIn.txOutId}:${txIn.txOutIndex}`)));
   const need = amount + fee, limit = MAX_INPUTS[kind];
   const picked = [];
   let total = 0;
   for (const a of wallet[kind]) {
     if (total >= need) { break; }
-    const coins = a.unspentTxOuts.filter((u) => !pending.has(`${u.txOutId}:${u.txOutIndex}`));
+    const coins = a.unspentTxOuts.filter((u) => !spent.has(`${u.txOutId}:${u.txOutIndex}`));
     const whole = picked.length + coins.length <= limit;
     for (const u of coins) {
       if (picked.length === limit || (!whole && total >= need)) { break; }
@@ -105,7 +365,7 @@ const buildPayment = async (receiver, amount, fromCold, fee) => {
   for (const [i, u] of picked.entries()) {
     if (!witnesses.has(u.index)) {
       await paint();
-      const child = childSeed(seed, u.index);
+      const child = childSeed(seed(), u.index);
       witnesses.set(u.index, fromCold ? signCold(child, tx.id) : signHybrid(child, tx.id));
     }
     tx.txIns[i].witness = witnesses.get(u.index);
@@ -117,29 +377,6 @@ const buildPayment = async (receiver, amount, fromCold, fee) => {
       'send yourself smaller amounts first to consolidate');
   }
   return { tx, bytes };
-};
-
-const render = async () => {
-  const open = seed !== null;
-  $('setup').hidden = open;
-  for (const id of ['wallet', 'send-section', 'seed-section']) { $(id).hidden = !open; }
-  if (!open) { wallet = null; return; }
-  derived = { hot: [], cold: [] };
-  $('seed-value').hidden = true;
-  $('seed-value').textContent = seed;
-  $('hot-address').textContent = 'finding…';
-  $('cold-address').textContent = 'deriving…';
-  await paint();
-  await refresh();
-  document.body.dataset.ready = 'true';
-  // Default the fee to what testnet miners ask (1), or more if this node asks more. A node that relays fee-0
-  // payments may still find no miner that takes them; such a payment waits an hour in the pools, then is dropped.
-  const fees = await api('/fees').catch(() => ({ minRelayFee: 0 }));
-  $('fee').value = String(Math.max(1, fees.minRelayFee));
-  // Offer the faucet button if this node runs a faucet (GET /faucet answers 404 otherwise).
-  const faucet = await api('/faucet').catch(() => null);
-  $('faucet-row').hidden = faucet === null;
-  if (faucet !== null) { $('faucet').textContent = `Get ${faucet.amount} test coins`; }
 };
 
 $('faucet').addEventListener('click', async () => {
@@ -155,34 +392,9 @@ $('faucet').addEventListener('click', async () => {
   }
 });
 
-const openSeed = (hex) => {
-  seed = hex;
-  localStorage.setItem(STORAGE_KEY, seed);
-  return render();
-};
-
-$('create').addEventListener('click', () => openSeed(newSeed()));
-
-$('import').addEventListener('click', () => {
-  const hex = $('import-seed').value.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(hex)) { alert('A seed is exactly 64 hex characters.'); return; }
-  $('import-seed').value = '';
-  openSeed(hex);
-});
-
-$('forget').addEventListener('click', () => {
-  if (!confirm('Forget this wallet? Without the seed, its coins are lost for good.')) { return; }
-  localStorage.removeItem(STORAGE_KEY);
-  seed = null;
-  delete document.body.dataset.ready;
-  render();
-});
-
-$('reveal').addEventListener('click', () => { $('seed-value').hidden = !$('seed-value').hidden; });
 $('refresh').addEventListener('click', () => refresh().catch((e) => setStatus(e.message, 'bad')));
 
-// Copy to the clipboard. Browsers offer navigator.clipboard only on HTTPS or localhost; elsewhere, select the text so
-// a Ctrl+C copies it.
+// Copy to the clipboard, or (where the page may not use it) select the text so a Ctrl+C copies it.
 const copy = async (id) => {
   try {
     await navigator.clipboard.writeText($(id).textContent);
@@ -198,10 +410,6 @@ const copy = async (id) => {
 for (const button of document.querySelectorAll('[data-copy]')) {
   button.addEventListener('click', () => copy(button.dataset.copy));
 }
-
-// Plain HTTP from another machine: anyone on the way can change this page, and with it read the seed. Say so.
-$('insecure').hidden = window.isSecureContext;
-$('origin').textContent = location.origin;
 
 $('send').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -230,4 +438,15 @@ $('send').addEventListener('submit', async (event) => {
   }
 });
 
-render().catch((e) => setStatus(e.message, 'bad'));
+// ---- start -------------------------------------------------------------------------------------------------------------
+
+$('origin').textContent = location.origin;
+if (!window.isSecureContext) {
+  show('insecure'); // creating or unlocking a wallet here would hand it to anyone on the network path
+} else if (localStorage.getItem(WALLET_KEY)) {
+  show('unlock');
+} else if (localStorage.getItem(LEGACY_KEY)) {
+  show('migrate');
+} else {
+  show('welcome');
+}

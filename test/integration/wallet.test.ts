@@ -24,13 +24,15 @@ after(() => {
 test('the wallet page and its whole module graph load over HTTP, through the import map', async () => {
     const page = await getRaw(A, '/wallet/');
     assert.equal(page.status, 200);
-    assert.match(page.body, /Naivecoin-PQ browser wallet/);
+    assert.match(page.body, /Naivecoin-PQ wallet/);
     const importMap: Record<string, string> = JSON.parse(/<script type="importmap">([\s\S]*?)<\/script>/.exec(page.body)![1]).imports;
 
     // Follow every static import the way a browser would, from app.js down to the last noble file.
     const resolve = (spec: string, from: string): string => {
         if (spec.startsWith('.') || spec.startsWith('/')) { return new URL(spec, base + from).pathname; }
-        const prefix = Object.keys(importMap).find((p) => spec.startsWith(p));
+        // As browsers do: an exact entry for the exact specifier, else the longest entry ending in "/" it starts with.
+        if (importMap[spec] !== undefined) { return importMap[spec]; }
+        const prefix = Object.keys(importMap).filter((p) => p.endsWith('/') && spec.startsWith(p)).sort((a, b) => b.length - a.length)[0];
         assert.ok(prefix, `bare import ${spec} (in ${from}) is not in the import map`);
         return importMap[prefix!] + spec.slice(prefix!.length);
     };
@@ -48,6 +50,8 @@ test('the wallet page and its whole module graph load over HTTP, through the imp
         }
     }
     assert.ok(seen.has('/wallet/crypto.js'), 'the page uses the node\'s own crypto.js');
+    assert.ok(seen.has('/wallet/keystore.js'), 'and its own wallet file code');
+    assert.ok(seen.has('/vendor/@scure/bip39/wordlists/english.js'), 'the recovery phrase word list');
     assert.ok([...seen].some((p) => p.endsWith('/post-quantum/slh-dsa.js')), 'SLH-DSA is loaded for cold addresses');
     assert.ok(seen.size > 10, `module graph has ${seen.size} files`);
 });

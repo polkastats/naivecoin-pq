@@ -1,5 +1,7 @@
 import express from 'express';
 import _ from 'lodash';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {
     addressUsed, Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance,
@@ -67,6 +69,26 @@ const blockSummary = (b: Block) => ({index: b.index, hash: b.hash, previousHash:
 const withoutWitnesses = (tx: Transaction) => ({id: tx.id,
     txIns: tx.txIns.map((txIn) => ({txOutId: txIn.txOutId, txOutIndex: txIn.txOutIndex})), txOuts: tx.txOuts});
 
+// The wallet page holds keys while it is open, so it gets the strictest headers a page can have:
+// - Content-Security-Policy: scripts only from this node (no inline script but the import map, allowed by its hash),
+//   styles only from files, requests only to this node, never inside a frame (clickjacking), no <base> or plugins.
+//   An injected script, if one ever got in, could neither run nor send anything anywhere else.
+// - Referrer-Policy: other sites never learn the wallet's address. nosniff: files are run only as what they are.
+// - Cross-Origin-Opener-Policy: a page that opened the wallet can't reach into its window.
+// - Cache-Control: no-store, so an update to the wallet is never shadowed by a cached copy.
+// The import map's hash is computed from the page itself, so editing it can't break the policy.
+const walletHeaders = (indexHtml: string): express.RequestHandler => {
+    const importMap = /<script type="importmap">([\s\S]*?)<\/script>/.exec(readFileSync(indexHtml, 'utf8'))?.[1] ?? '';
+    const csp = ["default-src 'none'", `script-src 'self' 'sha256-${createHash('sha256').update(importMap).digest('base64')}'`,
+        "style-src 'self'", "connect-src 'self'", "img-src 'self' data:", "form-action 'self'", "frame-ancestors 'none'",
+        "base-uri 'none'"].join('; ');
+    return (req, res, next) => {
+        res.set({'Content-Security-Policy': csp, 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+            'Cross-Origin-Opener-Policy': 'same-origin', 'Cache-Control': 'no-store'});
+        next();
+    };
+};
+
 // Routes safe for anyone: they read public chain data, or accept a transaction signed elsewhere.
 const publicRoutes = (): express.Router => {
     const router = express.Router();
@@ -74,10 +96,13 @@ const publicRoutes = (): express.Router => {
     // The browser wallet (wallet/) and what it imports: this node's own compiled crypto.ts and the noble libraries.
     // Same origin as the API, so the API needs no CORS, and no other website can use it through a visitor's browser.
     const here = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
+    router.use('/wallet', walletHeaders(here('../wallet/index.html')));
     router.get('/wallet/crypto.js', (req, res) => res.sendFile(here('./crypto.js')));
     router.get('/wallet/encoding.js', (req, res) => res.sendFile(here('./encoding.js')));
+    router.get('/wallet/keystore.js', (req, res) => res.sendFile(here('./keystore.js')));
     router.use('/wallet', express.static(here('../wallet')));
     router.use('/vendor/@noble', express.static(here('../node_modules/@noble')));
+    router.use('/vendor/@scure', express.static(here('../node_modules/@scure')));
     router.use('/explorer', express.static(here('../explorer'))); // the block explorer
     router.get('/', (req, res) => res.redirect('/explorer/'));    // a bare address opens the explorer
 
