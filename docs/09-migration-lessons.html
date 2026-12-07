@@ -200,6 +200,7 @@ nothing to do with quantum computers, and some of them were far more urgent:
 <tr><td><code>splice(-1)</code> on double disconnect</td><td>One bad peer dropped an honest one</td><td><a href="07-p2p-network.html#peers-are-hostile">7</a></td></tr>
 <tr><td>HTTP API listened on every interface</td><td>Anyone on the network could spend the node's coins</td><td><a href="10-running-and-testing.html#the-http-api">10</a></td></tr>
 <tr><td>Sync asked for the longest chain; the heaviest one won</td><td>A heavier chain with fewer blocks was never requested: the network could stay split</td><td><a href="07-p2p-network.html#announcing-blocks">7</a></td></tr>
+<tr><td>Chain validation copied the chain and the UTXO set per block</td><td>Quadratic: a restart took 164&nbsp;s at 14,700 blocks</td><td><a href="01-blockchain.html#keeping-the-chain-on-disk">1</a></td></tr>
 <tr><td>Each relayed transaction deep-copied the UTXO set</td><td>73&nbsp;ms per transaction at 20,000 unspent outputs, growing with the chain</td><td><a href="06-transaction-pool.html#gossiping-the-pool">6</a></td></tr>
 <tr><td>Every input verified, even after one failed, and before the amounts</td><td>Rejected transactions and blocks cost every signature check</td><td><a href="03-transactions.html#validating-a-transaction">3</a></td></tr>
 <tr><td>HTTP API ignored the <code>Host</code> header</td><td>Any web page could spend the node's coins (DNS rebinding)</td><td><a href="10-running-and-testing.html#the-http-api">10</a></td></tr>

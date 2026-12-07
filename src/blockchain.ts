@@ -3,8 +3,8 @@ import {blockHasher, encodeBlock, transactionsHash} from './encoding.js';
 import {logger, short} from './log.js';
 import {broadcastLatest, broadcastTransactions} from './p2p.js';
 import {
-    findUnspentTxOut, getCoinbaseTransaction, getTxFee, getTxSize, isValidAddress, processTransactions, Transaction,
-    UnspentTxOut
+    applyTransactions, findUnspentTxOut, getCoinbaseTransaction, getTxFee, getTxSize, isValidAddress, processTransactions,
+    Transaction, UnspentTxOut, utxoView, validateBlockTransactions
 } from './transaction.js';
 import {addToTransactionPool, getTransactionPool, minRelayFee, updateTransactionPool} from './transactionPool.js';
 import {appendBlock, blocksFile, loadBlocks, saveChain, setAsideBlocks} from './storage.js';
@@ -471,23 +471,28 @@ const undoBlock = (block: Block, spent: UnspentTxOut[], utxos: UnspentTxOut[]): 
 };
 
 // Validate blocks[from..] on top of blocks[0..from), whose UTXO set is `utxos`. The UTXO set after the last block and
-// the new blocks' undo data, or null if any of them is invalid.
+// the new blocks' undo data, or null if any of them is invalid. Linear in the chain: the UTXO set is one Map changed in
+// place (transaction.ts, utxoView), and the chain rules see only the 11 blocks before each block, all they need.
+// (A copy of the whole chain before each block, and a new UTXO set and index per block, made a restart take 164 s at
+// 14,700 blocks.)
 const validateBlocksFrom = (blocks: Block[], from: number, utxos: UnspentTxOut[]):
         {utxos: UnspentTxOut[], undo: UnspentTxOut[][]} | null => {
+    const byOutpoint = new Map(utxos.map((u) => [u.txOutId + ':' + u.txOutIndex, u]));
+    const view = utxoView(byOutpoint);
     const undo: UnspentTxOut[][] = [];
     for (let i = from; i < blocks.length; i++) {
-        if (i !== 0 && (!isValidNewBlock(blocks[i], blocks[i - 1]) || !followsChainRules(blocks[i], blocks.slice(0, i)))) {
+        if (i !== 0 && (!isValidNewBlock(blocks[i], blocks[i - 1])
+                || !followsChainRules(blocks[i], blocks.slice(Math.max(0, i - 11), i)))) {
             return null;
         }
-        const next = processTransactions(blocks[i].data, utxos, blocks[i].index);
-        if (next === null) {
+        if (!validateBlockTransactions(blocks[i].data, view, blocks[i].index)) {
             log.debug('Invalid block: bad transactions', {number: i});
             return null;
         }
-        undo.push(spentOutputs(blocks[i], utxos)); // only now: unvalidated block data could be anything
-        utxos = next;
+        undo.push(spentOutputs(blocks[i], view)); // only now: unvalidated block data could be anything
+        applyTransactions(byOutpoint, blocks[i].data);
     }
-    return {utxos, undo};
+    return {utxos: [...byOutpoint.values()], undo};
 };
 
 // Our genesis block, byte for byte (and with the right hash).

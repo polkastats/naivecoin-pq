@@ -234,14 +234,32 @@ const getTxInAmount = (txIn: TxIn, aUnspentTxOuts: UnspentTxOut[]): number => {
 // made, so its index stays right; the set is frozen when indexed, so changing it anyway fails loudly.
 const outpointIndex = new WeakMap<UnspentTxOut[], Map<string, UnspentTxOut>>();
 
+// A UTXO set built block by block, as when validating a whole chain: one Map by outpoint, changed in place
+// (applyTransactions), instead of a new array, and a new index, per block. That was quadratic: 164 s to validate 14,700
+// blocks. The view is an empty array registered with the Map as its index, so findUnspentTxOut, and with it every
+// validation function, looks outputs up in the Map through it. Lookups only: the view itself holds nothing.
+const outpointKey = (txOutId: string, txOutIndex: number): string => txOutId + ':' + txOutIndex;
+const utxoView = (byOutpoint: Map<string, UnspentTxOut>): UnspentTxOut[] => {
+    const view = Object.freeze([]) as unknown as UnspentTxOut[];
+    outpointIndex.set(view, byOutpoint);
+    return view;
+};
+
+// What a block's (already validated) transactions do to the UTXO set: spend their inputs, add their outputs.
+const applyTransactions = (byOutpoint: Map<string, UnspentTxOut>, transactions: Transaction[]): void => {
+    transactions.forEach((tx) => tx.txIns.forEach((txIn) => byOutpoint.delete(outpointKey(txIn.txOutId, txIn.txOutIndex))));
+    transactions.forEach((tx) => tx.txOuts.forEach((txOut, index) =>
+        byOutpoint.set(outpointKey(tx.id, index), new UnspentTxOut(tx.id, index, txOut.address, txOut.amount))));
+};
+
 const findUnspentTxOut = (transactionId: string, index: number, aUnspentTxOuts: UnspentTxOut[]): UnspentTxOut => {
     let byOutpoint = outpointIndex.get(aUnspentTxOuts);
     if (byOutpoint === undefined) {
         Object.freeze(aUnspentTxOuts);
-        byOutpoint = new Map(aUnspentTxOuts.map((u) => [u.txOutId + ':' + u.txOutIndex, u]));
+        byOutpoint = new Map(aUnspentTxOuts.map((u) => [outpointKey(u.txOutId, u.txOutIndex), u]));
         outpointIndex.set(aUnspentTxOuts, byOutpoint);
     }
-    return byOutpoint.get(transactionId + ':' + index);
+    return byOutpoint.get(outpointKey(transactionId, index));
 };
 
 const getCoinbaseTransaction = (address: string, blockIndex: number, fees: number = 0): Transaction => {
@@ -407,6 +425,6 @@ const isValidAddress = (address: string): boolean => {
 
 export {
     processTransactions, signTxIn, getTransactionId, isValidAddress, isValidTransactionStructure, validateTransaction,
-    UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, findUnspentTxOut, getAddressFromSeed, hasDuplicates,
+    UnspentTxOut, TxIn, TxOut, getCoinbaseTransaction, findUnspentTxOut, applyTransactions, utxoView, validateBlockTransactions, getAddressFromSeed, hasDuplicates,
     Transaction, MAX_TX_BYTES, getTxSize, getTxFee, COINBASE_AMOUNT, NULL_TX_ID
 };

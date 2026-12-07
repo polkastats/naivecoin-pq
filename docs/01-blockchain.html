@@ -360,6 +360,23 @@ A node keeps its chain in <code>DATA_DIR/blocks.bin</code> (default <code>node/d
 temporary file and renamed over the old one, so a crash leaves either the old chain or the new one, never a mix.
 </p>
 <p>On start, the stored chain gets no special trust: it's validated exactly like a chain from a peer.</p>
+<div class="callout bug"><span class="callout-title">Inherited bug: validation got slower with every block, squared</span>
+<p>
+Validating a chain (on start, or the blocks of a fork) checked each block against a copy of every block before it
+(<code>blocks.slice(0, i)</code>, for rules that look at 11), made a new array for the UTXO set after each block, and
+indexed that whole set again to record the block's undo data. Each block cost time in proportion to the chain so far, so
+the whole chain cost its length squared. Measured on a chain of coinbase-only blocks: 14&nbsp;s at 4,900 blocks,
+72&nbsp;s at 9,800, <strong>164&nbsp;s at 14,700</strong>. That's a day of a 6-second chain, and a restarting node or a
+newcomer's first sync would sit unresponsive for minutes, getting worse every day.
+</p>
+<p>
+Now the rules get only the 11 blocks before each block, and the UTXO set being built is one <code>Map</code> by
+outpoint, changed in place block by block. Validation looks outputs up in it through a view (an empty array registered
+with the map as its index, <code>utxoView</code>), so the functions that check transactions didn't change. The same chain
+now validates in 0.39&nbsp;s, 0.56&nbsp;s and 0.76&nbsp;s: linear. A unit test checks that the result is the very UTXO
+set, in the same order, that applying the blocks one by one gives.
+</p>
+</div>
 <pre><code>const loadStoredChain = (): void =&gt; {
     const stored = loadBlocks();
     if (stored === null) {
