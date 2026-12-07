@@ -13,7 +13,7 @@ import {logger, short} from './log.js';
 import {getTxSize, Transaction} from './transaction.js';
 import {loadPeers, savePeers} from './storage.js';
 import {getTransactionPool} from './transactionPool.js';
-import {isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket} from './util.js';
+import {ipGroup, isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket} from './util.js';
 
 const log = logger('p2p');
 const syncLog = logger('sync');
@@ -194,17 +194,18 @@ const MAX_LOCATOR_ENTRIES = 128;
 const syncs = new Map<WebSocket, ChainSync>();
 
 // Misbehaving peers. Every connection gets a message rate limit and a budget of transactions it may make us verify,
-// and collects points for invalid data. At MISBEHAVIOUR_LIMIT points it is disconnected and its IP banned for
-// BAN_SECONDS. Transactions earn no points: an honest peer relaying its pool right after a block sends transactions
-// that are double spends for us; the budget bounds the signature checks instead. Loopback peers (this machine) are
-// only disconnected, never banned or capped per IP.
+// and collects points for invalid data. At MISBEHAVIOUR_LIMIT points it is disconnected and its address group (an IPv4
+// address, or an IPv6 /64: util.ts, ipGroup) banned for BAN_SECONDS. Transactions earn no points: an honest peer
+// relaying its pool right after a block sends transactions that are double spends for us; the budget bounds the
+// signature checks instead. Loopback peers (this machine) are only disconnected, never banned or capped per group.
 const MISBEHAVIOUR_LIMIT = 100;
 const banMs: number = (parseInt(process.env.BAN_SECONDS) || 3600) * 1000;
 const MAX_INBOUND_PER_IP = 4;
-const banned = new Map<string, number>(); // IP -> banned until (ms)
+const banned = new Map<string, number>(); // address group -> banned until (ms)
 
 interface PeerLimits {
     ip: string;
+    group: string;            // its address group (ipGroup): what bans apply to
     messages: () => boolean;  // 100 at once, 20 per second
     inputs: (count: number) => boolean;  // transaction inputs whose signatures we check: 500 at once, 50 per second
     score: number;
@@ -213,12 +214,40 @@ const limits = new Map<WebSocket, PeerLimits>();
 
 const remoteIp = (ws: WebSocket): string => normalizeIp((ws as any)._socket?.remoteAddress ?? '');
 
-const isBanned = (ip: string): boolean => {
-    const until = banned.get(ip);
+const isBanned = (group: string): boolean => {
+    const until = banned.get(group);
     if (until !== undefined && Date.now() >= until) {
-        banned.delete(ip);
+        banned.delete(group);
     }
-    return banned.has(ip);
+    return banned.has(group);
+};
+
+// A full node still takes newcomers. With every inbound slot taken, it makes room by dropping one inbound peer, chosen
+// so that whoever fills the slots mostly displaces themselves: never one of the PROTECTED_USEFUL peers that most
+// recently gave us a block or transaction we accepted, nor one of the PROTECTED_OLDEST longest connected; of the rest,
+// the youngest connection from the address group with the most connections. (Bitcoin evicts along the same lines.)
+// Before, 8 IPv4 addresses, or one IPv6 /64, could take all 32 slots and lock every new user out.
+const PROTECTED_USEFUL = 8;
+const PROTECTED_OLDEST = 8;
+const connectedAt = new Map<WebSocket, number>();
+const lastUseful = new Map<WebSocket, number>();
+const markUseful = (ws: WebSocket): void => {
+    lastUseful.set(ws, Date.now());
+};
+
+const evictionCandidate = (): WebSocket | undefined => {
+    const peers = [...inbound].filter((s) => s.readyState === WebSocket.OPEN);
+    const protectedPeers = new Set([
+        ...peers.filter((s) => lastUseful.has(s)).sort((a, b) => lastUseful.get(b) - lastUseful.get(a)).slice(0, PROTECTED_USEFUL),
+        ...[...peers].sort((a, b) => connectedAt.get(a) - connectedAt.get(b)).slice(0, PROTECTED_OLDEST),
+    ]);
+    const byGroup = new Map<string, WebSocket[]>();
+    for (const s of peers.filter((p) => !protectedPeers.has(p))) {
+        const group = ipGroup(remoteIp(s));
+        byGroup.has(group) ? byGroup.get(group).push(s) : byGroup.set(group, [s]);
+    }
+    const largest = [...byGroup.values()].sort((a, b) => b.length - a.length)[0];
+    return largest?.sort((a, b) => connectedAt.get(b) - connectedAt.get(a))[0];
 };
 
 const penalize = (ws: WebSocket, points: number, why: string): void => {
@@ -234,7 +263,7 @@ const penalize = (ws: WebSocket, points: number, why: string): void => {
     if (isLoopback(peer.ip)) {
         log.warn('Disconnected misbehaving peer (loopback peers are never banned)', {peer: peer.ip, score: peer.score});
     } else {
-        banned.set(peer.ip, Date.now() + banMs);
+        banned.set(peer.group, Date.now() + banMs);
         log.warn('Banned misbehaving peer', {peer: peer.ip, score: peer.score, for: `${banMs / 1000}s`});
         if (peerUrls.has(ws)) {
             forgetPeer(peerUrls.get(ws));
@@ -247,21 +276,27 @@ const penalize = (ws: WebSocket, points: number, why: string): void => {
 const initP2PServer = (p2pPort: number) => {
     const server = new WebSocketServer({port: p2pPort, maxPayload: MAX_P2P_MESSAGE_BYTES});
     server.on('connection', (ws: WebSocket, req) => {
-        const ip = normalizeIp(req.socket.remoteAddress ?? '');
-        if (isBanned(ip)) {
+        const ip = normalizeIp(req.socket.remoteAddress ?? ''), group = ipGroup(ip);
+        if (isBanned(group)) {
             log.debug('Refused connection from banned peer', {peer: ip});
             ws.close();
             return;
         }
-        if (!isLoopback(ip) && [...inbound].filter((s) => remoteIp(s) === ip).length >= MAX_INBOUND_PER_IP) {
-            log.debug('Refused connection: too many from one address', {peer: ip, max: MAX_INBOUND_PER_IP});
+        if (!isLoopback(ip) && [...inbound].filter((s) => ipGroup(remoteIp(s)) === group).length >= MAX_INBOUND_PER_IP) {
+            log.debug('Refused connection: too many from one address', {peer: ip, group, max: MAX_INBOUND_PER_IP});
             ws.close();
             return;
         }
         if (inbound.size >= MAX_INBOUND) {
-            log.warn('Refused connection: inbound limit reached', {peer: ip, max: MAX_INBOUND});
-            ws.close();
-            return;
+            const evicted = evictionCandidate();
+            if (evicted === undefined) {
+                log.warn('Refused connection: inbound limit reached', {peer: ip, max: MAX_INBOUND});
+                ws.close();
+                return;
+            }
+            log.info('Inbound slots full: dropped a peer to make room', {dropped: peerName(evicted), for: ip});
+            inbound.delete(evicted);
+            evicted.terminate();
         }
         inbound.add(ws);
         ws.on('close', () => inbound.delete(ws));
@@ -282,7 +317,8 @@ const peerName = (ws: WebSocket): string =>
 const handshakenPeers = (): number => ready.size;
 
 const initConnection = (ws: WebSocket) => {
-    limits.set(ws, {ip: remoteIp(ws), messages: tokenBucket(100, 20), inputs: tokenBucket(500, 50), score: 0});
+    limits.set(ws, {ip: remoteIp(ws), group: ipGroup(remoteIp(ws)), messages: tokenBucket(100, 20), inputs: tokenBucket(500, 50), score: 0});
+    connectedAt.set(ws, Date.now());
     sockets.push(ws);
     initMessageHandler(ws);
     initErrorHandler(ws);
@@ -543,6 +579,9 @@ const initMessageHandler = (ws: WebSocket) => {
                     }
                     // Only what is new to us, once per batch. Sending the whole pool (up to 4 MiB) to every peer after
                     // each addition was quadratic traffic, and every peer had to look through all of it.
+                    if (added.length > 0) {
+                        markUseful(ws);
+                    }
                     broadcastTransactions(added);
                     break;
                 }
@@ -638,6 +677,8 @@ const initErrorHandler = (ws: WebSocket) => {
         }
         syncs.delete(myWs);
         limits.delete(myWs);
+        connectedAt.delete(myWs);
+        lastUseful.delete(myWs);
         ready.delete(myWs);
         peerNodeIds.delete(myWs);
         if (!outbound.has(peerUrls.get(myWs))) {
@@ -677,6 +718,7 @@ const handleBlockchainResponse = (ws: WebSocket, announcement: Announcement) => 
         return;
     }
     if (addBlockToChain(latestBlockReceived)) {
+        markUseful(ws);
         logger('chain').info('Imported new block', {number: latestBlockReceived.index, hash: short(latestBlockReceived.hash),
             txs: latestBlockReceived.data.length, peer: peerName(ws)});
         broadcast(responseLatestMsg());
@@ -876,12 +918,15 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
 const finishSync = (ws: WebSocket, sync: ChainSync): void => {
     syncs.delete(ws);
     if (sync.blocks === null) {
+        markUseful(ws);
         syncLog.info('Synced with peer', {peer: peerName(ws), number: getLatestBlock().index, hash: short(getLatestBlock().hash)});
         broadcast(responseLatestMsg());
         return;
     }
     const outcome = replaceChain(sync.blocks); // full validation (txs, UTXOs) + the most-work rule
-    if (outcome === 'invalid') {
+    if (outcome === 'switched') {
+        markUseful(ws);
+    } else if (outcome === 'invalid') {
         penalize(ws, 50, 'invalid chain');
     } else if (outcome === 'lighter' && getChainWork(sync.blocks) < sync.work && sync.work > getOurChainWork()) {
         syncLog.debug('The peer\'s blocks fall short of its headers', {peer: peerName(ws)});

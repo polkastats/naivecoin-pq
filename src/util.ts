@@ -70,4 +70,18 @@ const normalizeIp = (ip: string): string => ip.startsWith('::ffff:') ? ip.slice(
 
 const isLoopback = (ip: string): boolean => ip === '::1' || ip.startsWith('127.');
 
-export {hexToBinary, isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket};
+// The group an address belongs to, for per-address limits and bans: an IPv4 address itself, an IPv6 address by its /64.
+// One subscriber usually gets a whole /64, 18 quintillion addresses: counted one by one, a single home connection could
+// fill every slot and shrug off every ban. "2001:db8:0:1::5" -> "2001:db8:0:1::/64".
+const ipGroup = (ip: string): string => {
+    if (!ip.includes(':')) {
+        return ip; // IPv4 (normalizeIp has already unwrapped "::ffff:1.2.3.4")
+    }
+    const address = ip.split('%')[0].toLowerCase(); // without a zone id ("fe80::1%eth0")
+    const [head, tail] = address.split('::');
+    const left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
+    const words = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+    return words.slice(0, 4).map((w) => (parseInt(w, 16) || 0).toString(16)).join(':') + '::/64';
+};
+
+export {hexToBinary, ipGroup, isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket};

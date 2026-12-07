@@ -8,7 +8,7 @@ import {
     Transaction, TxIn, TxOut, UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
-import { sendWithin, takeWithinBudget } from '../src/util.js';
+import { ipGroup, sendWithin, takeWithinBudget } from '../src/util.js';
 import { createTransaction } from '../src/wallet.js';
 
 const seedA = newSeed(), addrA = getAddressFromSeed(seedA), addrB = getAddressFromSeed(newSeed());
@@ -91,3 +91,14 @@ test('sendWithin sends while the peer reads, and drops a peer with too much wait
     assert.equal(sendWithin(peer, chunk, 1000), false); // 1200 waiting: it isn't reading
     assert.deepEqual([peer.sent, peer.terminated], [3, true]);
 });
+
+test('ipGroup: an IPv4 address is its own group; an IPv6 address counts by its /64', () => {
+    assert.equal(ipGroup('203.0.113.7'), '203.0.113.7');
+    assert.equal(ipGroup('2001:db8:0:1::5'), '2001:db8:0:1::/64');
+    assert.equal(ipGroup('2001:DB8:0:1:aaaa:bbbb:cccc:dddd'), '2001:db8:0:1::/64', 'same /64, other address');
+    assert.equal(ipGroup('2001:db8:0:0001:ffff::1%eth0'), '2001:db8:0:1::/64', 'leading zeros and zone ids');
+    assert.notEqual(ipGroup('2001:db8:0:2::5'), ipGroup('2001:db8:0:1::5'), 'the next /64 is another group');
+    assert.equal(ipGroup('2001:db8::1'), '2001:db8:0:0::/64');
+    assert.equal(ipGroup('::1'), '0:0:0:0::/64');
+});
+
