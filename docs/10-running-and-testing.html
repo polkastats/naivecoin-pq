@@ -67,6 +67,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing). The addresses derived from it are cached beside it, in <code>&lt;SEED_FILE&gt;.addresses</code></td></tr>
 <tr><td><code>PUBLIC_HTTP_PORT</code></td><td>unset</td><td>Port of the optional public API (<a href="#public-and-admin-apis">below</a>)</td></tr>
 <tr><td><code>PUBLIC_HTTP_HOST</code></td><td><code>0.0.0.0</code></td><td>Interface the public API listens on</td></tr>
+<tr><td><code>TRUST_PROXY</code></td><td>unset</td><td>The reverse proxies in front of the public API whose <code>X-Forwarded-For</code> to believe: <code>loopback</code>, <code>uniquelocal</code>, addresses or subnets, or a number of hops (<a href="#behind-a-reverse-proxy">below</a>)</td></tr>
 <tr><td><code>FAUCET_AMOUNT</code></td><td>unset</td><td>Run a faucet paying this many coins (<a href="#a-faucet">below</a>)</td></tr>
 <tr><td><code>FAUCET_INTERVAL</code></td><td>3600</td><td>Seconds between payouts to one address, or to one client</td></tr>
 <tr><td><code>MIN_RELAY_FEE</code></td><td>0</td><td>Smallest fee the pool accepts; the node's own payments pay at least this (<a href="06-transaction-pool.html#fees-and-a-full-pool">Chapter 6</a>)</td></tr>
@@ -204,6 +205,21 @@ startHttpServer('admin', httpPort, httpHost, MAX_BLOCK_BYTES, [publicRouter, adm
 if (publicHttpPort) {
     startHttpServer('public', publicHttpPort, publicHttpHost, 128 * 1024, [publicRouter]);
 }</code></pre>
+<h4 id="behind-a-reverse-proxy">Behind a reverse proxy</h4>
+<p>
+To serve the wallet over HTTPS, put a reverse proxy in front of the public API. Then every request reaches the node
+from the proxy, and the node sees the proxy's address for every client: one shared budget for the rate limit and the
+faucet. Worse, a proxy on the same machine makes every client a loopback client, and loopback is exempt from the rate
+limit. Set <code>TRUST_PROXY</code> to the proxy's address, and the node takes the client's address from the
+<code>X-Forwarded-For</code> header that the proxy adds. It believes that header only from the proxies named, so a
+client can't pick its own address by sending the header itself. The admin API trusts no proxy.
+</p>
+<pre><code data-lang="bash"># Caddy on the same machine: HTTPS with an automatic certificate, forwarding to the public API.
+caddy reverse-proxy --from naivecoin.example.com --to localhost:8080
+TRUST_PROXY=loopback PUBLIC_HTTP_PORT=8080 npm start
+
+# The proxy in another container on a Docker network: trust the private address ranges.
+docker run ... -e PUBLIC_HTTP_PORT=8080 -e TRUST_PROXY=uniquelocal naivecoin-pq</code></pre>
 
 <h3 id="a-faucet">A faucet</h3>
 <p>
@@ -385,7 +401,7 @@ ones.
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer, a peer serving invalid headers and a peer replaying a mined but invalid block: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick API requests but never for the wallet's and explorer's files (all through the LAN address)</td></tr>
 <tr><td>Full inbound slots</td><td>32 peers take every inbound slot and the youngest brings a block; a 33rd still gets in, and only the youngest peer that brought nothing is dropped</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
-<tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback; the admin API refuses other host names (DNS rebinding), the public API doesn't</td></tr>
+<tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback; the admin API refuses other host names (DNS rebinding), the public API doesn't; behind a trusted proxy each client is rate-limited by its own address</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code>; a peer whose clock is an hour ahead is warned about, and its early blocks, announced or met during a sync, are refused without points</td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>
