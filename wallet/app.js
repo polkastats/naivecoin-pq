@@ -132,9 +132,10 @@ const render = async () => {
   await paint();
   await refresh();
   document.body.dataset.ready = 'true';
-  // Default the fee to the smallest this node accepts.
+  // Default the fee to what testnet miners ask (1), or more if this node asks more. A node that relays fee-0
+  // payments may still find no miner that takes them; such a payment waits an hour in the pools, then is dropped.
   const fees = await api('/fees').catch(() => ({ minRelayFee: 0 }));
-  $('fee').value = String(fees.minRelayFee);
+  $('fee').value = String(Math.max(1, fees.minRelayFee));
   // Offer the faucet button if this node runs a faucet (GET /faucet answers 404 otherwise).
   const faucet = await api('/faucet').catch(() => null);
   $('faucet-row').hidden = faucet === null;

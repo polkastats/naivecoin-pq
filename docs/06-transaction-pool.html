@@ -60,8 +60,9 @@ it the right place to enforce size limits, though not the only one.
     if (!isValidTransactionStructure(tx)) {                     // 2. well-formed
         throw Error('Trying to add invalid tx to pool');
     }
-    if (!isValidTxForPool(tx, transactionPool)) {               // 3. no clash with a waiting transaction
-        throw Error('transaction spends an output another pool transaction already spends');
+    const replaced = conflictsWith(tx, transactionPool);      // 3. no clash with a waiting transaction, unless
+    if (replaced.length &gt; 0 &amp;&amp; !paysEnoughToReplace(tx, replaced)) { //    it pays enough more to replace it (below)
+        throw Error('transaction spends an output another pool transaction already spends; ...');
     }
     if (!mayVerify(tx.txIns.length)) {                          // 4. the sender's verification budget
         throw Error('over the verification budget');
@@ -69,7 +70,7 @@ it the right place to enforce size limits, though not the only one.
     if (!validateTransaction(tx, unspentTxOuts)) {              // 5. the full rules, signatures last
         throw Error('Trying to add invalid tx to pool');
     }
-    // ... fee and pool size (below)
+    // ... fee and pool size (below); the replaced transactions leave the pool
     transactionPool.push(tx);
 };</code></pre>
 <p>
@@ -81,25 +82,42 @@ before it happens: a peer's budget counts inputs that reach their signatures
 (<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>), not duplicates or clashes.
 </p>
 
-<h2>Double spends inside the pool</h2>
+<h2 id="double-spends-inside-the-pool">Double spends inside the pool</h2>
 <p>
 Two transactions can each be valid on their own and still spend the same output. Only one of them can make it into a
-block, so the pool refuses the second:
+block. Upstream refused the second, always. Naivecoin-PQ refuses it unless it pays enough more to <strong>replace</strong>
+the first:
 </p>
-<pre><code>const isValidTxForPool = (tx: Transaction, aTtransactionPool: Transaction[]): boolean =&gt; {
-    const txPoolIns: TxIn[] = getTxPoolIns(aTtransactionPool);
-    const containsTxIn = (txIns: TxIn[], txIn: TxIn) =&gt; {
-        return _.find(txPoolIns, ((txPoolIn) =&gt; {
-            return txIn.txOutIndex === txPoolIn.txOutIndex &amp;&amp; txIn.txOutId === txPoolIn.txOutId;
-        }));
-    };
-    for (const txIn of tx.txIns) {
-        if (containsTxIn(txPoolIns, txIn)) {
-            return false;   // txIn already found in the txPool
-        }
+<pre><code>const replaced = conflictsWith(tx, transactionPool);   // waiting transactions spending one of tx's outputs
+if (replaced.length &gt; 0) {
+    const needed = replaced.reduce((sum, t) =&gt; sum + stats.get(t.id).fee, 0) + Math.max(1, minRelayFee);
+    const offered = feeOf(tx, unspentTxOuts);            // inputs minus outputs: no signature checked
+    if (offered === null || offered &lt; needed) {
+        throw Error(`transaction spends an output another pool transaction already spends; `
+            + `to replace it, pay a fee of at least ${needed}`);
     }
-    return true;
-};</code></pre>
+}
+// ... signatures, then: removeFromPool(replaced)</code></pre>
+<p>
+Replacement by fee is the way out for a payment stuck with too low a fee: spend the same coins again and pay more.
+Without it, a payment that no miner would take waited forever, and so did its coins, because a wallet can't spend coins
+that a waiting transaction already spends. The rule is Bitcoin's (BIP 125), simplified: the replacement pays at least
+everything it replaces, plus a little for the bandwidth of relaying it again. So each replacement costs more than the
+last, and replacing over and over burns real coins. A replacement that doesn't pay enough is refused before its
+signatures are checked, so double spends still cost no CPU
+(<a href="#admitting-a-transaction">above</a>).
+</p>
+<p>
+A payment that nobody replaces doesn't wait forever either. After an hour in the pool (<code>POOL_EXPIRY_MS</code>) it
+is dropped and its coins are free again. Peers that still hold it may offer it again, and each node drops it on its own
+clock.
+</p>
+<p>
+The wallets don't build replacements: they leave coins alone while a waiting transaction spends them, and they don't
+spend unconfirmed change, so a wallet with one coin makes one payment per block. The pool accepts a replacement from any
+wallet that builds one. In the browser wallet the fee field defaults to 1, what testnet miners ask, and an underpaid
+payment frees its coins after an hour.
+</p>
 <p>
 This check is also why the no-input bug from <a href="03-transactions.html#missing-structure-rules">Chapter 3</a>
 mattered so much. A transaction with no inputs never clashes with anything, so before the fix an unlimited number of

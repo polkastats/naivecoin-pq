@@ -397,7 +397,9 @@ curl http://localhost:3001/transactionPool</code></pre>
 The response to <code>sendTransaction</code> is the full transaction, about 11&nbsp;KB of JSON for one input (5.5&nbsp;KB
 in the binary form nodes exchange). Add
 <code>"fee": 1</code> to pay the miner a fee (<a href="03-transactions.html#fees">Chapter 3</a>); without it the node pays
-its own minimum (<code>MIN_RELAY_FEE</code>, 0 by default). The browser wallet has a fee field too.
+its own minimum (<code>MIN_RELAY_FEE</code>, 0 by default). The browser wallet has a fee field too; it starts at 1,
+what testnet miners ask, or the node's minimum if that is higher. A payment no miner takes is dropped from the pools
+after an hour, or can be replaced by one paying more (<a href="06-transaction-pool.html#double-spends-inside-the-pool">Chapter 6</a>).
 </p>
 <p>Or open <code>http://localhost:3001/wallet/</code> for a wallet whose keys live in your browser. Cold storage works the same way, with your <code>coldAddress</code> as receiver, and <code>"from": "cold"</code> to spend:</p>
 <pre><code data-lang="bash">curl -H "Content-Type: application/json" --data '{"address": "&lt;your coldAddress&gt;", "amount": 20}'      http://localhost:3001/sendTransaction     # hot -&gt; cold

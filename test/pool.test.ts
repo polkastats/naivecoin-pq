@@ -6,7 +6,7 @@ import { newSeed } from '../src/crypto.js';
 import {
     findUnspentTxOut, getAddressFromSeed, getCoinbaseTransaction, processTransactions, Transaction, UnspentTxOut,
 } from '../src/transaction.js';
-import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
+import { addToTransactionPool, expireTransactions, getTransactionPool, POOL_EXPIRY_MS } from '../src/transactionPool.js';
 import { tokenBucket } from '../src/util.js';
 import { createTransaction } from '../src/wallet.js';
 
@@ -61,5 +61,29 @@ test('a UTXO set is looked up by outpoint, and frozen once indexed: it must neve
     assert.equal(findUnspentTxOut('00'.repeat(32), 0, set), undefined);
     assert.ok(Object.isFrozen(set));
     assert.throws(() => set.push(coinbase), TypeError);
+});
+
+test('a payment stuck with a low fee is replaced by one spending the same coins and paying more', () => {
+    const stuck = getTransactionPool().find((t) => t.txOuts[0].amount === 10)!; // fee 0, from the first test
+    // A replacement must pay the waiting fees plus 1: 0 + 1. One that pays enough but is forged is still refused.
+    const bump = createTransaction(payee, 10, seed, utxos, [], false, 1);
+    assert.throws(() => addToTransactionPool(tampered(bump), utxos), /invalid tx/);
+    assert.ok(getTransactionPool().some((t) => t.id === stuck.id), 'a forged replacement replaces nothing');
+    addToTransactionPool(bump, utxos);
+    const pool = getTransactionPool();
+    assert.ok(pool.some((t) => t.id === bump.id) && !pool.some((t) => t.id === stuck.id));
+    // The next replacement must pay more again, and is refused before its signatures are checked.
+    const asked: number[] = [];
+    const same = createTransaction(payee, 9, seed, utxos, [], false, 1);
+    assert.throws(() => addToTransactionPool(same, utxos, (n) => { asked.push(n); return true; }), /pay a fee of at least 2/);
+    assert.deepEqual(asked, []);
+});
+
+test('a transaction that waited longer than POOL_EXPIRY_MS is dropped, and its coins are free again', () => {
+    assert.equal(getTransactionPool().length, 2);
+    expireTransactions(Date.now() + POOL_EXPIRY_MS - 1000);
+    assert.equal(getTransactionPool().length, 2, 'not yet');
+    expireTransactions(Date.now() + POOL_EXPIRY_MS + 1000);
+    assert.equal(getTransactionPool().length, 0);
 });
 
