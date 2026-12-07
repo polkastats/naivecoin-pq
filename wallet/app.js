@@ -37,17 +37,68 @@ const api = async (path, body) => {
   return text ? JSON.parse(text) : null;
 };
 
-const setStatus = (message, kind = '') => { $('status').textContent = message; $('status').className = kind; };
+// The status toast: errors stay until the next message (or a click), the rest fade after a few seconds.
+let fadeTimer = null;
+const setStatus = (message, kind = '') => {
+  $('status').textContent = message;
+  $('status').className = kind;
+  $('toast').classList.toggle('faded', message === '');
+  clearTimeout(fadeTimer);
+  if (message !== '' && kind !== 'bad') { fadeTimer = setTimeout(() => $('toast').classList.add('faded'), 6000); }
+};
+$('toast').addEventListener('click', () => $('toast').classList.add('faded'));
 const paint = () => new Promise((resolve) => setTimeout(resolve, 30)); // let the page update before slow crypto
 const walletSeed = () => unlocked.data.seed;                 // what the recovery phrase spells
 const seed = () => accountSeed(walletSeed(), current);       // the current account's: its addresses' parent
 
-// One screen at a time; the unlocked wallet is its own.
+// One screen at a time; the unlocked wallet is its own, with the menu.
 const SCREENS = ['insecure', 'welcome', 'migrate', 'set-password', 'phrase', 'verify', 'import', 'unlock', 'wallet-ui'];
 const show = (id) => {
   for (const s of SCREENS) { $(s).hidden = s !== id; }
-  $('lock').hidden = id !== 'wallet-ui';
+  const open = id === 'wallet-ui';
+  document.body.classList.toggle('unlocked', open);
+  $('sidebar').hidden = !open;
+  $('menu').hidden = !open;
+  if (!open) { setMenu(false); }
 };
+
+// ---- views and the menu ----------------------------------------------------------------------------------------------
+// The unlocked wallet shows one view at a time, named in the URL's fragment (#send, …): links, back and forward work.
+// On a narrow screen the menu is a drawer: it closes on a choice, on Escape and on the backdrop.
+
+const VIEWS = ['overview', 'send', 'receive', 'contacts', 'accounts', 'security'];
+const viewFromHash = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview');
+
+const showView = (view, focus = false) => {
+  for (const v of VIEWS) { $(`view-${v}`).hidden = v !== view; }
+  for (const a of document.querySelectorAll('#sidebar a[data-view]')) {
+    if (a.dataset.view === view) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
+  }
+  document.body.dataset.view = view;
+  setMenu(false);
+  window.scrollTo(0, 0);
+  if (focus) { $(`view-${view}`).querySelector('h2').focus(); } // where a screen reader starts reading
+};
+const go = (view) => {
+  if (location.hash !== `#${view}`) { history.pushState(null, '', `#${view}`); }
+  showView(view);
+};
+addEventListener('hashchange', () => { if (unlocked) { showView(viewFromHash(), true); } });
+
+const setMenu = (open) => {
+  document.body.classList.toggle('menu-open', open);
+  $('menu').setAttribute('aria-expanded', String(open));
+  $('backdrop').hidden = !open;
+};
+$('menu').addEventListener('click', () => {
+  const open = !document.body.classList.contains('menu-open');
+  setMenu(open);
+  if (open) { ($('sidebar').querySelector('[aria-current="page"]') ?? $('account')).focus(); }
+});
+$('backdrop').addEventListener('click', () => setMenu(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && document.body.classList.contains('menu-open')) { setMenu(false); $('menu').focus(); }
+});
 
 // ---- storage ---------------------------------------------------------------------------------------------------------
 
@@ -213,9 +264,11 @@ const lock = (message = '') => {
   current = 0;
   derivedFor.clear();
   $('account').replaceChildren();
+  $('account-list').replaceChildren();
   wallet = null;
   delete document.body.dataset.ready;
   for (const id of ['hot-address', 'cold-address', 'hot-balance', 'cold-balance']) { $(id).textContent = '–'; }
+  setFromBalances(null);
   $('settings-words').replaceChildren();
   $('settings-words').hidden = true;
   $('contacts').replaceChildren();
@@ -261,6 +314,7 @@ const reauth = (then) => {
   afterReauth = then;
   $('reauth-form').reset();
   $('reauth-form').hidden = false;
+  window.scrollTo(0, 0);
   $('reauth-password').focus();
 };
 $('reauth-cancel').addEventListener('click', () => { $('reauth-form').hidden = true; setStatus(''); });
@@ -299,9 +353,24 @@ $('change-password').addEventListener('click', () => reauth(async () => {
 
 const accountName = (index) => unlocked.data.accounts.find((a) => a.index === index)?.name ?? `Account ${index + 1}`;
 
+// The switcher at the top of the menu, the list in the Accounts view, and the overview's title.
 const renderAccounts = () => {
-  $('account').replaceChildren(...unlocked.data.accounts.slice().sort((a, b) => a.index - b.index)
+  const accounts = unlocked.data.accounts.slice().sort((a, b) => a.index - b.index);
+  $('account').replaceChildren(...accounts
     .map((a) => Object.assign(document.createElement('option'), { value: String(a.index), textContent: a.name, selected: a.index === current })));
+  $('account-list').replaceChildren(...accounts.map((a) => {
+    const li = document.createElement('li');
+    li.append(Object.assign(document.createElement('span'), { className: 'who', textContent: a.name }));
+    if (a.index === current) {
+      li.append(Object.assign(document.createElement('span'), { className: 'badge', textContent: 'On screen' }));
+    } else {
+      const open = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Open' });
+      open.addEventListener('click', () => { go('overview'); useAccount(a.index).catch((e) => setStatus(e.message, 'bad')); });
+      li.append(open);
+    }
+    return li;
+  }));
+  $('overview-account').textContent = accountName(current);
 };
 
 const useAccount = async (index) => {
@@ -330,6 +399,7 @@ $('add-account').addEventListener('click', async () => {
   unlocked.data.accounts.push({ index, name });
   await save();
   setStatus(`Account "${name}" created.`, 'good');
+  go('overview');
   await useAccount(index);
 });
 
@@ -387,6 +457,15 @@ const refresh = async () => {
   $('cold-address').textContent = checksumAddress(fresh('cold'));
   $('hot-balance').textContent = String(sum('hot'));
   $('cold-balance').textContent = String(sum('cold'));
+  setFromBalances({ hot: sum('hot'), cold: sum('cold') });
+};
+
+// The send form's "From" choice, with each kind's balance when known.
+const setFromBalances = (balances) => {
+  for (const o of $('from').options) {
+    const name = o.value === 'hot' ? 'Hot' : 'Cold';
+    o.textContent = balances ? `${name}: ${balances[o.value]}` : name;
+  }
 };
 
 const openMain = async (u) => {
@@ -394,6 +473,7 @@ const openMain = async (u) => {
   derivedFor.clear();
   lastActivity = Date.now();
   show('wallet-ui');
+  showView(viewFromHash());
   await useAccount(0);
   await renderContacts();
   document.body.dataset.ready = 'true';
@@ -584,6 +664,7 @@ const renderPicker = () => {
 };
 
 const payTo = (address) => {
+  go('send');
   $('receiver').value = checksumAddress(address);
   $('to-pick').value = `contact:${address}`;
   $('amount').focus();
@@ -674,6 +755,7 @@ $('confirm-send').addEventListener('click', async () => {
     plan = null;
     $('review').hidden = true;
     setSendForm(true);
+    go('overview'); // where the payment's progress shows
     await refresh();
   } catch (e) {
     setStatus(e.message, 'bad');
@@ -702,7 +784,7 @@ $('max').addEventListener('click', async () => {
 // the two questions still reads as confirmed.
 const STATE_TEXT = { waiting: 'waiting to be mined…', confirmed: 'confirmed', dropped: 'dropped, not mined: its coins are free again' };
 const renderPayments = () => {
-  $('payments-title').hidden = payments.length === 0;
+  $('no-payments').hidden = payments.length > 0;
   $('payments').replaceChildren(...payments.map((p) => {
     const li = document.createElement('li');
     const link = Object.assign(document.createElement('a'), { href: `/explorer/#tx/${p.id}`, textContent: p.id.slice(0, 12) + '…' });

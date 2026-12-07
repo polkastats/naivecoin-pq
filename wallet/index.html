@@ -22,11 +22,41 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
+<!-- The menu, once the wallet is unlocked: beside the page on a wide screen, a drawer on a narrow one. -->
+<aside id="sidebar" class="sidebar" hidden>
+  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l8.5 4.9v9.2L12 21.5l-8.5-4.9V7.4z"/><path d="M12 12l8.5-4.6M12 12v9.5M12 12L3.5 7.4"/></svg>Naivecoin-PQ</div>
+  <div class="account-pick">
+    <label for="account">Account</label>
+    <select id="account"></select>
+  </div>
+  <nav aria-label="Wallet">
+    <p class="nav-group" id="nav-money">Money</p>
+    <ul aria-labelledby="nav-money">
+      <li><a href="#overview" data-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10.5L12 3l8.5 7.5V20a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z"/></svg>Overview</a></li>
+      <li><a href="#send" data-view="send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg>Send</a></li>
+      <li><a href="#receive" data-view="receive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7L7 17M16 17H7V8"/></svg>Receive</a></li>
+    </ul>
+    <p class="nav-group" id="nav-manage">Manage</p>
+    <ul aria-labelledby="nav-manage">
+      <li><a href="#contacts" data-view="contacts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.7 3 2.4 3.5 5.2"/></svg>Contacts</a></li>
+      <li><a href="#accounts" data-view="accounts"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M15.5 15h2M6 6l9-3 1.2 3"/></svg>Accounts</a></li>
+      <li><a href="#security" data-view="security"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>Backup &amp; security</a></li>
+    </ul>
+  </nav>
+  <div class="sidebar-foot">
+    <a href="/explorer/"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Explorer</a>
+    <button id="lock" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Lock</button>
+  </div>
+</aside>
+<div id="backdrop" class="backdrop" hidden></div>
+
+<div class="page">
+<header class="top">
+  <button id="menu" class="menu-button" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Menu" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  <h1>Naivecoin-PQ wallet</h1>
+  <a id="explorer-link" href="/explorer/">Explorer</a>
+</header>
 <main>
-  <header class="top">
-    <h1>Naivecoin-PQ wallet</h1>
-    <nav class="row"><a href="/explorer/">Explorer</a><button id="lock" type="button" hidden>Lock</button></nav>
-  </header>
   <p class="lede">Your keys, your recovery phrase and every signature stay in this page. The node only ever receives signed transactions.</p>
 
   <!-- Plain HTTP from another machine: anyone on the way could change this page and read the wallet. -->
@@ -122,69 +152,87 @@
     and import it again from your recovery phrase.</p>
   </section>
 
+  <!-- The unlocked wallet: one view at a time, chosen in the menu and named in the URL's fragment (#send, …). -->
   <div id="wallet-ui" hidden>
-    <section id="accounts">
-      <div class="row">
-        <label for="account" class="inline">Account</label>
-        <select id="account" class="narrow"></select>
-        <button id="add-account" type="button">New account</button>
-        <button id="rename-account" type="button">Rename</button>
+    <section id="view-overview" class="view">
+      <h2 id="overview-account" tabindex="-1">Overview</h2>
+      <div class="stats">
+        <div class="card stat">
+          <div class="stat-label">Hot</div>
+          <div class="balance" id="hot-balance">–</div>
+          <div class="muted">ECDSA + ML-DSA-65: signs in a moment</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">Cold</div>
+          <div class="balance" id="cold-balance">–</div>
+          <div class="muted">SLH-DSA, hash-only security: a few seconds to sign</div>
+        </div>
       </div>
-      <p class="muted">Each account has its own addresses and balance. All of them come from your one recovery phrase.</p>
-    </section>
-    <section id="wallet">
-      <h2>Receive</h2>
-      <div class="addr">
-        <span class="kind">Hot</span>
-        <code id="hot-address"></code>
-        <button type="button" data-copy="hot-address">Copy</button>
-      </div>
-      <div class="addr">
-        <span class="kind">Cold</span>
-        <code id="cold-address">deriving…</code>
-        <button type="button" data-copy="cold-address">Copy</button>
-      </div>
-      <p class="muted">Hot (<code>01</code>): hybrid ECDSA + ML-DSA-65, fast to sign. Cold (<code>02</code>): SLH-DSA, hash-only security, a few seconds to sign.
-      Each address is for one payment: once it is paid, the wallet shows a new one, and change goes to a new one too.</p>
-      <div class="row balances">
-        <div><div class="muted">Hot balance</div><div class="balance" id="hot-balance">–</div></div>
-        <div><div class="muted">Cold balance</div><div class="balance" id="cold-balance">–</div></div>
+      <div class="row actions">
+        <a class="button primary" href="#send">Send</a>
+        <a class="button" href="#receive">Receive</a>
         <button id="refresh" type="button">Refresh</button>
       </div>
-      <div class="row gap" id="faucet-row" hidden>
+      <div class="card row" id="faucet-row" hidden>
         <button id="faucet" type="button">Get test coins</button>
         <span class="muted">from this node's faucet, to your hot receive address</span>
       </div>
-    </section>
-
-    <section id="send-section">
-      <h2>Send</h2>
-      <form id="send">
-        <label for="to-pick">To</label>
-        <select id="to-pick"><option value="">Type an address below, or choose a contact or one of your accounts…</option></select>
-        <div class="grid">
-          <div><label for="receiver">Receiver address</label><input id="receiver" class="mono" required autocomplete="off" spellcheck="false"></div>
-          <div><label for="amount">Amount</label><div class="row nowrap"><input id="amount" type="number" min="1" step="1" required><button id="max" type="button">Max</button></div></div>
-          <div><label for="fee">Fee</label><input id="fee" type="number" min="0" step="1" value="1" required></div>
-          <div><label for="from">From</label><select id="from"><option value="hot">Hot</option><option value="cold">Cold</option></select></div>
-        </div>
-        <div class="row gap"><button id="send-button" class="primary" type="submit">Review payment</button></div>
-      </form>
-      <div id="review" hidden>
-        <h3>Check the payment</h3>
-        <dl id="review-details" class="review"></dl>
-        <ul id="review-warnings" class="warnings"></ul>
-        <div class="row gap"><button id="confirm-send" class="primary" type="button">Sign and send</button><button id="review-back" type="button">Back</button></div>
+      <div class="card">
+        <h3>Payments sent</h3>
+        <p id="no-payments" class="muted">None yet. A payment you send shows here, with its progress, until a block includes it.</p>
+        <ul id="payments" class="payments"></ul>
       </div>
-      <h3 id="payments-title" hidden>Payments sent</h3>
-      <ul id="payments" class="payments"></ul>
     </section>
 
-    <section id="contacts-section">
-      <h2>Contacts</h2>
-      <p id="no-contacts" class="muted">No contacts yet. Save the people you pay, with a note if you like.</p>
-      <ul id="contacts" class="contacts"></ul>
-      <form id="contact-form">
+    <section id="view-send" class="view" hidden>
+      <h2 tabindex="-1">Send</h2>
+      <div class="card">
+        <form id="send">
+          <label for="to-pick">To</label>
+          <select id="to-pick"><option value="">Type an address below, or choose a contact or one of your accounts…</option></select>
+          <label for="receiver">Receiver address</label>
+          <input id="receiver" class="mono" required autocomplete="off" spellcheck="false">
+          <div class="grid">
+            <div><label for="amount">Amount</label><div class="row nowrap"><input id="amount" type="number" min="1" step="1" required><button id="max" type="button">Max</button></div></div>
+            <div><label for="fee">Fee</label><input id="fee" type="number" min="0" step="1" value="1" required></div>
+            <div><label for="from">From</label><select id="from"><option value="hot">Hot</option><option value="cold">Cold</option></select></div>
+          </div>
+          <div class="row gap"><button id="send-button" class="primary" type="submit">Review payment</button></div>
+        </form>
+        <div id="review" hidden>
+          <h3>Check the payment</h3>
+          <dl id="review-details" class="review"></dl>
+          <ul id="review-warnings" class="warnings"></ul>
+          <div class="row gap"><button id="confirm-send" class="primary" type="button">Sign and send</button><button id="review-back" type="button">Back</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-receive" class="view" hidden>
+      <h2 tabindex="-1">Receive</h2>
+      <div class="card">
+        <div class="addr">
+          <span class="kind">Hot</span>
+          <code id="hot-address"></code>
+          <button type="button" data-copy="hot-address">Copy</button>
+        </div>
+        <div class="addr">
+          <span class="kind">Cold</span>
+          <code id="cold-address">deriving…</code>
+          <button type="button" data-copy="cold-address">Copy</button>
+        </div>
+        <p class="muted">Hot (<code>01</code>): hybrid ECDSA + ML-DSA-65, fast to sign. Cold (<code>02</code>): SLH-DSA, hash-only security, a few seconds to sign.
+        Each address is for one payment: once it is paid, the wallet shows a new one, and change goes to a new one too.</p>
+      </div>
+    </section>
+
+    <section id="view-contacts" class="view" hidden>
+      <h2 tabindex="-1">Contacts</h2>
+      <div class="card">
+        <p id="no-contacts" class="muted">No contacts yet. Save the people you pay, with a note if you like.</p>
+        <ul id="contacts" class="list contacts"></ul>
+      </div>
+      <form id="contact-form" class="card">
         <h3 id="contact-form-title">Add a contact</h3>
         <div class="grid3">
           <div><label for="contact-name">Name</label><input id="contact-name" maxlength="40" required autocomplete="off"></div>
@@ -197,27 +245,55 @@
       once it has been paid, ask them for a fresh one and update the contact.</p>
     </section>
 
-    <section id="settings">
-      <h2>Wallet</h2>
-      <div class="row gap">
-        <button id="export" type="button">Export wallet file</button>
-        <button id="show-phrase" type="button">Show recovery phrase</button>
-        <button id="change-password" type="button">Change password</button>
-        <button id="forget" class="danger" type="button">Remove from this browser</button>
+    <section id="view-accounts" class="view" hidden>
+      <h2 tabindex="-1">Accounts</h2>
+      <div class="card">
+        <ul id="account-list" class="list"></ul>
+        <div class="row gap">
+          <button id="add-account" type="button">New account</button>
+          <button id="rename-account" type="button">Rename this account</button>
+        </div>
       </div>
-      <form id="reauth-form" hidden>
+      <p class="muted">Each account has its own addresses and balance. All of them come from your one recovery phrase.</p>
+    </section>
+
+    <section id="view-security" class="view" hidden>
+      <h2 tabindex="-1">Backup &amp; security</h2>
+      <!-- Showing the phrase and changing the password ask for the password first, here. -->
+      <form id="reauth-form" class="card" hidden>
+        <h3>Confirm it's you</h3>
         <label for="reauth-password">Your password</label>
         <input id="reauth-password" type="password" autocomplete="current-password" required>
         <div class="row gap"><button class="primary" type="submit">Continue</button><button id="reauth-cancel" type="button">Cancel</button></div>
       </form>
-      <ol id="settings-words" class="words" hidden></ol>
-      <p class="muted">The wallet is encrypted and kept by this browser for <code id="origin"></code> only. It locks itself after
-      10 minutes without activity. The exported file is encrypted with your password; your recovery phrase restores
-      everything too.</p>
+      <div class="card">
+        <h3>Back up</h3>
+        <p class="muted">The wallet file holds everything (accounts, contacts), encrypted with your password. The recovery
+        phrase brings back your coins and accounts, but not contacts.</p>
+        <div class="row">
+          <button id="export" type="button">Export wallet file</button>
+          <button id="show-phrase" type="button">Show recovery phrase</button>
+        </div>
+        <ol id="settings-words" class="words" hidden></ol>
+      </div>
+      <div class="card">
+        <h3>Password</h3>
+        <p class="muted">The wallet locks itself after 10 minutes without activity. Wallet files exported before a change
+        still open with the old password.</p>
+        <button id="change-password" type="button">Change password</button>
+      </div>
+      <div class="card">
+        <h3>This browser</h3>
+        <p class="muted">The wallet is encrypted and kept by this browser for <code id="origin"></code> only. Removing it
+        leaves your coins on the chain: your recovery phrase or a wallet file brings them back.</p>
+        <button id="forget" class="danger" type="button">Remove from this browser</button>
+      </div>
     </section>
   </div>
-
-  <p id="status" role="status"></p>
 </main>
+</div>
+
+<!-- What just happened, kept in view. Errors stay until the next message; the others fade. -->
+<div id="toast" class="toast faded"><p id="status" role="status"></p></div>
 </body>
 </html>
