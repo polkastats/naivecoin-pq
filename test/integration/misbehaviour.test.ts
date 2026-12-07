@@ -6,6 +6,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
+import { Block, calculateHash, getDifficulty } from '../../src/blockchain.js';
+import { addressFromSeed, newSeed } from '../../src/crypto.js';
+import { getCoinbaseTransaction } from '../../src/transaction.js';
+import { hexToBinary } from '../../src/util.js';
 import {
     get, makeNode, RawPeer, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, sleep, startNode, stopNode, waitFor,
 } from './helpers.js';
@@ -75,6 +79,27 @@ test('a peer serving invalid blocks during sync is banned', async (t) => {
     await waitFor('ban logged', async () => /Peer misbehaved .*reason="invalid block during sync" points=50 score=100/.test(A.log));
     assert.equal(await handshakes(lan), false);
     await sleep(3200);
+});
+
+test('a block with real proof of work but invalid transactions costs its sender 50 points, and a replay costs us nothing', async (t) => {
+    if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
+    const chain: Block[] = await get(A, '/blocks');
+    const prev = chain.at(-1)!, index = prev.index + 1, difficulty = getDifficulty(chain);
+    const ts = Math.max(Math.round(Date.now() / 1000), prev.timestamp);
+    const data = [getCoinbaseTransaction(addressFromSeed(newSeed()), index, 1)]; // claims a fee no transaction paid
+    let nonce = 0;
+    while (!hexToBinary(calculateHash(index, prev.hash, ts, data, difficulty, nonce)).startsWith('0'.repeat(difficulty))) { nonce++; }
+    const block = new Block(index, calculateHash(index, prev.hash, ts, data, difficulty, nonce), prev.hash, ts, data, difficulty, nonce);
+
+    const ws = await rawPeer(A, {}, lan);
+    await greeted(ws);
+    sendBlocks(ws, RESPONSE_BLOCKCHAIN, [block]);
+    await waitFor('penalty logged', async () => /Peer misbehaved .*reason="invalid block" points=50 score=50/.test(A.log));
+    sendBlocks(ws, RESPONSE_BLOCKCHAIN, [block]); // the same block again: a lookup, then the ban
+    await closed(ws);
+    assert.match(A.log, /Rejected block: already known to be invalid/);
+    assert.equal((await get(A, '/blocks')).length, chain.length);
+    await sleep(3200); // the ban expires before the next test
 });
 
 test('at most 4 inbound connections per IP', async (t) => {

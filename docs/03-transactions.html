@@ -201,8 +201,10 @@ at 32 zero bytes too.
 
 <h2>Validating a transaction</h2>
 <p>
-Every other transaction goes through <code>validateTransaction</code>. The order matters: cheap checks run first,
-so a garbage transaction is rejected before any expensive signature verification.
+Every other transaction goes through <code>validateTransaction</code>. The order matters: every cheap check runs
+first, and the signatures, the one expensive check, run last. An attacker can sign a transaction that breaks some other
+rule (one that spends a coin twice over, or pays out more than it holds) as often as they like. Each one must be
+rejected before its signatures are checked.
 </p>
 <pre><code>const validateTransaction = (transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean =&gt; {
     if (!isValidTransactionStructure(transaction)) {          // 1. shape, types, amounts, addresses, no input twice
@@ -214,10 +216,9 @@ so a garbage transaction is rejected before any expensive signature verification
     if (getTransactionId(transaction) !== transaction.id) {    // 3. id matches contents
         return false;
     }
-    const hasValidTxIns: boolean = transaction.txIns           // 4. each input: UTXO exists, witness verifies
-        .map((txIn) =&gt; validateTxIn(txIn, transaction, aUnspentTxOuts))
-        .reduce((a, b) =&gt; a &amp;&amp; b, true);
-    if (!hasValidTxIns) {
+    const missing = transaction.txIns.find((txIn) =&gt;         // 4. every input spends an unspent output
+        findUnspentTxOut(txIn.txOutId, txIn.txOutIndex, aUnspentTxOuts) === undefined);
+    if (missing !== undefined) {
         return false;
     }
     const totalTxInValues: number = transaction.txIns          // 5. coins out &lt;= coins in
@@ -226,10 +227,23 @@ so a garbage transaction is rejected before any expensive signature verification
     const totalTxOutValues: number = transaction.txOuts
         .map((txOut) =&gt; txOut.amount)
         .reduce((a, b) =&gt; (a + b), 0);
-    return totalTxOutValues &lt;= totalTxInValues;              // the difference is the fee
+    if (totalTxOutValues &gt; totalTxInValues) {                 // the difference is the fee
+        return false;
+    }
+    // 6. each input's witness verifies; every(), so the first bad one ends the work
+    return transaction.txIns.every((txIn) =&gt; validateTxIn(txIn, transaction, aUnspentTxOuts));
 };</code></pre>
+<div class="callout bug"><span class="callout-title">Upstream bug: rejected transactions were fully verified</span>
 <p>
-Step 4 is where the post-quantum work lives. <code>validateTxIn</code> finds the referenced UTXO and hands its
+Upstream checked the inputs with <code>map(validateTxIn)</code> and then <code>reduce(a &amp;&amp; b)</code>, before the
+amounts. <code>map</code> runs every input, so a transaction whose first input was bad still had all its signatures
+verified, and so did one whose signatures were fine but whose outputs paid too much. That was harmless with ECDSA. With
+hybrid inputs, each check costs milliseconds, and a block's transactions were checked the same way. Now the amounts come
+first, and <code>every</code> stops at the first failure.
+</p>
+</div>
+<p>
+Step 6 is where the post-quantum work lives. <code>validateTxIn</code> finds the referenced UTXO and hands its
 address, the transaction id and the witness to <code>verifyHybrid</code>, covered in the next chapter:
 </p>
 <pre><code>const validateTxIn = (txIn: TxIn, transaction: Transaction, aUnspentTxOuts: UnspentTxOut[]): boolean =&gt; {

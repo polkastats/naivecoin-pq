@@ -464,11 +464,25 @@ const validateChain = (blocks: Block[]): {utxos: UnspentTxOut[], undo: UnspentTx
 
 const isValidChain = (blockchainToValidate: Block[]): UnspentTxOut[] => validateChain(blockchainToValidate)?.utxos ?? null;
 
+// Blocks with real proof of work whose transactions failed. A block's verdict depends only on the chain before it, which
+// its previousHash fixes, so it stays invalid for good: a peer replaying one costs a lookup, not a verification of every
+// signature in it. Only hashes that matched their block's contents get here, so no one can list a valid block.
+const invalidBlocks = new Set<string>();
+const isKnownInvalidBlock = (hash: string): boolean => invalidBlocks.has(hash);
+
 const addBlockToChain = (newBlock: Block): boolean => {
+    if (isKnownInvalidBlock(newBlock?.hash)) {
+        log.debug('Rejected block: already known to be invalid', {number: newBlock.index, hash: short(newBlock.hash)});
+        return false;
+    }
     if (isValidNewBlock(newBlock, getLatestBlock()) && followsChainRules(newBlock, getBlockchain())) {
         const retVal: UnspentTxOut[] = processTransactions(newBlock.data, getUnspentTxOuts(), newBlock.index);
         if (retVal === null) {
             log.debug('Invalid block: bad transactions', {number: newBlock.index});
+            if (invalidBlocks.size >= 10000) {
+                invalidBlocks.clear(); // crude, but memory stays bounded
+            }
+            invalidBlocks.add(newBlock.hash);
             return false;
         } else {
             undoData.push(spentOutputs(newBlock, getUnspentTxOuts()));
@@ -559,8 +573,8 @@ const returnToPool = (abandoned: Block[]): void => {
     }
 };
 
-const handleReceivedTransaction = (transaction: Transaction) => {
-    addToTransactionPool(transaction, getUnspentTxOuts());
+const handleReceivedTransaction = (transaction: Transaction, mayVerify?: (inputs: number) => boolean) => {
+    addToTransactionPool(transaction, getUnspentTxOuts(), mayVerify);
 };
 
 export {
@@ -568,6 +582,6 @@ export {
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs, addressUsed, receiveAddress,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,
-    undoBlock, isValidNewBlock, hasRequiredDifficulty, followsChainRules, medianTimePast, replaceChain, addBlockToChain,
+    undoBlock, isValidNewBlock, isKnownInvalidBlock, hasRequiredDifficulty, followsChainRules, medianTimePast, replaceChain, addBlockToChain,
     calculateHash, getDifficulty, isValidChain, MAX_BLOCK_BYTES
 };

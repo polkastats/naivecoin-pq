@@ -2,7 +2,7 @@ import {randomBytes} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {
     addBlockToChain, Block, followsChainRules, getBlockchain, getLatestBlock, handleReceivedTransaction,
-    isValidBlockStructure, isValidNewBlock, replaceChain
+    isKnownInvalidBlock, isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
 import {decodeBlocks, decodeTransactions, encodeBlock, encodeBlocks, encodeTransactions} from './encoding.js';
 import {logger, short} from './log.js';
@@ -182,7 +182,7 @@ const banned = new Map<string, number>(); // IP -> banned until (ms)
 interface PeerLimits {
     ip: string;
     messages: () => boolean;  // 100 at once, 20 per second
-    txs: () => boolean;       // transactions verified: 500 at once, 50 per second
+    inputs: (count: number) => boolean;  // transaction inputs whose signatures we check: 500 at once, 50 per second
     score: number;
 }
 const limits = new Map<WebSocket, PeerLimits>();
@@ -258,7 +258,7 @@ const peerName = (ws: WebSocket): string =>
 const handshakenPeers = (): number => ready.size;
 
 const initConnection = (ws: WebSocket) => {
-    limits.set(ws, {ip: remoteIp(ws), messages: tokenBucket(100, 20), txs: tokenBucket(500, 50), score: 0});
+    limits.set(ws, {ip: remoteIp(ws), messages: tokenBucket(100, 20), inputs: tokenBucket(500, 50), score: 0});
     sockets.push(ws);
     initMessageHandler(ws);
     initErrorHandler(ws);
@@ -450,13 +450,16 @@ const initMessageHandler = (ws: WebSocket) => {
                     const receivedTransactions: Transaction[] = message.data;
                     let added = false;
                     let overBudget = 0;
+                    // Charged per input, and only for transactions that get as far as their signatures. Over budget:
+                    // not verified, and no points (gossip will offer it again).
+                    const mayVerify = (inputs: number): boolean => {
+                        const ok = limits.get(ws)?.inputs(inputs) ?? false;
+                        overBudget += ok ? 0 : 1;
+                        return ok;
+                    };
                     receivedTransactions.forEach((transaction: Transaction) => {
-                        if (!limits.get(ws)?.txs()) {
-                            overBudget++; // not verified, and no points: gossip will offer it again
-                            return;
-                        }
                         try {
-                            handleReceivedTransaction(transaction); // throws if not added to the pool
+                            handleReceivedTransaction(transaction, mayVerify); // throws if not added to the pool
                             added = true;
                         } catch (e) {
                             log.trace('Transaction from peer not added', {peer: peerName(ws), id: short(transaction.id), reason: e.message});
@@ -595,6 +598,10 @@ const handleBlockchainResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
             } else {
                 logger('chain').debug('Rejected new block from peer', {number: latestBlockReceived.index,
                     hash: short(latestBlockReceived.hash), peer: peerName(ws)});
+                // Real proof of work but invalid transactions: no honest node relays that (each validates first).
+                if (isKnownInvalidBlock(latestBlockReceived.hash)) {
+                    penalize(ws, 50, 'invalid block');
+                }
             }
         } else {
             requestChain(ws, latestBlockReceived.index);
