@@ -34,8 +34,9 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
     const ones: UnspentTxOut[] = (await get(A, '/unspentTransactionOutputs')).filter((u: UnspentTxOut) => u.address === A.address && u.amount === 1);
     assert.equal(ones.length, 800);
 
-    // 800 payments (5,444 bytes each, ~4.4 MB) sent by a raw peer in 8 batches: more than the pool may hold. One batch
-    // at a time, so the peer stays within its budget of transactions to verify (500 at once, then 50 per second).
+    // 800 payments (5,444 bytes each, ~4.4 MB) sent by a raw peer in 8 batches: more than the pool may hold. The peer
+    // must stay within its budget of inputs to verify (500 at once, then 50 per second): the first five batches spend
+    // it, and each later one waits 2 s for 100 more. (A fast machine verifies a batch in well under 2 s.)
     const payments: Transaction[] = ones.map((u) => txFrom(A.seed, u, [new TxOut(payee, 1)]));
     assert.equal(bytes(payments[0]), 8 + 5395 + 41);
     assert.ok(bytes(payments) > MAX_POOL_BYTES);
@@ -43,12 +44,14 @@ test('the pool is capped at MAX_POOL_BYTES and mined empty in blocks of at most 
     let poolBroadcasts = 0;
     ws.on('message', (raw: Buffer, isBinary) => { if (isBinary && raw[0] === 4) { poolBroadcasts++; } });
     for (let i = 0; i < 8; i++) {
+        if (i >= 5) { await sleep(2000); }
         sendTransactions(ws, payments.slice(i * 100, (i + 1) * 100));
         await waitFor(`batch ${i + 1} handled`, async () => poolBroadcasts > i, 60000);
     }
     await waitFor('pool full', async () => (A.log.match(/Refused transaction: pool full/g) || []).length > 0, 60000);
     await sleep(500);
-    assert.equal(poolBroadcasts, 8, 'the pool is re-broadcast once per batch, not once per transaction');
+    assert.equal(poolBroadcasts, 8, 'the new transactions of each batch are relayed in one message, not one per transaction');
+    assert.doesNotMatch(A.log, /Skipped transactions over the peer's verification budget/);
     const pool: Transaction[] = await get(A, '/transactionPool');
     assert.ok(bytes(pool) <= MAX_POOL_BYTES, `pool holds ${bytes(pool)} bytes`);
     assert.ok(pool.length > 700 && pool.length < 800, `pool holds ${pool.length} txs`);
