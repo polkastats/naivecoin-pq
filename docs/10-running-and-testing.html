@@ -62,6 +62,7 @@ npm start          # compiles to dist/ and starts: HTTP on :3001, P2P on :6001</
 <tbody>
 <tr><td><code>HTTP_PORT</code></td><td>3001</td><td>Port of the HTTP API</td></tr>
 <tr><td><code>HTTP_HOST</code></td><td><code>127.0.0.1</code></td><td>Interface the HTTP API listens on. Only this machine can call it unless you change this (see <a href="#the-http-api">below</a>)</td></tr>
+<tr><td><code>HTTP_ALLOWED_HOSTS</code></td><td><code>localhost,127.0.0.1,::1</code></td><td>Host names the admin API answers for (comma-separated, <code>*</code> for any). Stops DNS rebinding (<a href="#the-http-api">below</a>)</td></tr>
 <tr><td><code>P2P_PORT</code></td><td>6001</td><td>Port peers connect to (WebSocket)</td></tr>
 <tr><td><code>SEED_FILE</code></td><td><code>node/wallet/seed</code></td><td>Where the wallet seed lives (created if missing). The addresses derived from it are cached beside it, in <code>&lt;SEED_FILE&gt;.addresses</code></td></tr>
 <tr><td><code>PUBLIC_HTTP_PORT</code></td><td>unset</td><td>Port of the optional public API (<a href="#public-and-admin-apis">below</a>)</td></tr>
@@ -244,6 +245,15 @@ every interface: peers must be able to reach it, and it carries only public data
 <code>HTTP_HOST=0.0.0.0</code> only behind a reverse proxy that adds authentication. To serve others, use the public
 API instead.
 </p>
+<p>
+Listening on loopback doesn't stop a web page. A page you visit can rebind its own host name to <code>127.0.0.1</code>
+(<em>DNS rebinding</em>) and then send requests to <code>http://evil.example:3001/sendTransaction</code> from your browser:
+the browser treats it as the page's own origin, and the request lands on your node. The one thing that gives it away is
+the <code>Host</code> header, which still says <code>evil.example</code>. So the admin API answers only requests for the
+names in <code>HTTP_ALLOWED_HOSTS</code> (<code>localhost</code>, <code>127.0.0.1</code> and <code>::1</code>) and
+refuses every other with 403. geth's <code>--http.vhosts</code> exists for the same reason. The public API skips the
+check: it has nothing to spend, and anyone may call it under any name.
+</p>
 </div>
 
 <h2>Project layout</h2>
@@ -370,7 +380,7 @@ ones.
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a block from the future: each sync aborted, chain untouched</td></tr>
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer and a peer serving invalid blocks: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick API requests but never for the wallet's and explorer's files (all through the LAN address)</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
-<tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback</td></tr>
+<tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback; the admin API refuses other host names (DNS rebinding), the public API doesn't</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code></td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>

@@ -19,6 +19,11 @@ const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
 // The admin API is unauthenticated and can spend this node's coins, so by default only this machine may call it.
 // Set HTTP_HOST=0.0.0.0 to listen on every interface (only behind authentication or a proxy).
 const httpHost: string = process.env.HTTP_HOST || '127.0.0.1';
+// Listening on loopback isn't enough: a web page can rebind its own hostname to 127.0.0.1 (DNS rebinding) and then
+// call the admin API from the user's browser. A rebound request still names the attacker's hostname in its Host header,
+// so the admin API answers only the names given here (comma-separated; "*" for any, behind a proxy that authenticates).
+const httpAllowedHosts: string[] = (process.env.HTTP_ALLOWED_HOSTS || 'localhost,127.0.0.1,::1')
+    .split(',').map((h) => h.trim().toLowerCase()).filter((h) => h !== '');
 // The optional public API: read-only routes, transaction submission and the browser wallet, nothing that spends,
 // mines or reconfigures the node. Off unless PUBLIC_HTTP_PORT is set; listens on every interface by default.
 const publicHttpPort: number = parseInt(process.env.PUBLIC_HTTP_PORT) || 0;
@@ -271,11 +276,27 @@ const adminRoutes = (): express.Router => {
 
 const isStaticPath = (path: string): boolean => /^\/(wallet|explorer|vendor)(\/|$)/.test(path);
 
-// One HTTP server: an optional per-client rate limit, a JSON body limit, its routers, then plain-text 404s and errors.
+// The host name a request asked for, without its port or IPv6 brackets: "[::1]:3001" -> "::1".
+const requestedHost = (header: string | undefined): string =>
+    (header ?? '').toLowerCase().replace(/:\d+$/, '').replace(/^\[(.*)\]$/, '$1');
+
+// One HTTP server: an optional Host check, an optional per-client rate limit, a JSON body limit, its routers, then
+// plain-text 404s and errors.
 const startHttpServer = (name: string, port: number, host: string, bodyLimit: number, routers: express.Router[],
-                         rateLimit?: {capacity: number, perSecond: number}) => {
+                         rateLimit?: {capacity: number, perSecond: number}, allowedHosts?: string[]) => {
     const app = express();
     app.locals.name = name;
+    if (allowedHosts && !allowedHosts.includes('*')) {
+        app.use((req, res, next) => {
+            const asked = requestedHost(req.headers.host);
+            if (allowedHosts.includes(asked)) {
+                next();
+                return;
+            }
+            log.debug('Refused a request for another host name', {api: name, host: asked.slice(0, 100), path: req.path});
+            res.status(403).send('forbidden: this API answers only for ' + allowedHosts.join(', ') + ' (HTTP_ALLOWED_HOSTS)');
+        });
+    }
     if (rateLimit) {
         // API requests cost something (POST /transaction costs signature checks). The wallet's and explorer's files
         // don't: one wallet page alone is over 20 module files, which used to exhaust the limit after two reloads.
@@ -323,7 +344,7 @@ loadStoredChain();
 const publicRouter = publicRoutes();
 // /mineRawBlock carries a whole block; a public request carries at most one transaction. Limits count binary bytes,
 // and JSON spells each byte as two hex characters plus field names: allow three times as much.
-startHttpServer('admin', httpPort, httpHost, 3 * MAX_BLOCK_BYTES, [publicRouter, adminRoutes()]);
+startHttpServer('admin', httpPort, httpHost, 3 * MAX_BLOCK_BYTES, [publicRouter, adminRoutes()], undefined, httpAllowedHosts);
 if (publicHttpPort) {
     startHttpServer('public', publicHttpPort, publicHttpHost, 3 * MAX_TX_BYTES, [publicRouter], {capacity: 60, perSecond: 2});
 }

@@ -197,6 +197,7 @@ nothing to do with quantum computers, and some of them were far more urgent:
 <tr><td>Block hash ignored the transactions</td><td>Relayers could rewrite blocks</td><td><a href="01-blockchain.html#hashing-a-block">1</a></td></tr>
 <tr><td><code>splice(-1)</code> on double disconnect</td><td>One bad peer dropped an honest one</td><td><a href="07-p2p-network.html#peers-are-hostile">7</a></td></tr>
 <tr><td>HTTP API listened on every interface</td><td>Anyone on the network could spend the node's coins</td><td><a href="10-running-and-testing.html#the-http-api">10</a></td></tr>
+<tr><td>HTTP API ignored the <code>Host</code> header</td><td>Any web page could spend the node's coins (DNS rebinding)</td><td><a href="10-running-and-testing.html#the-http-api">10</a></td></tr>
 </tbody>
 </table>
 </div>
