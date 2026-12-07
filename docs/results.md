@@ -96,7 +96,7 @@ All sizes are binary bytes.
 |---|---|---|
 | `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **12 inputs** (64,830 B; 6 when it counted hex JSON). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
 | `MAX_BLOCK_BYTES` (`blockchain.ts`) | 1 MiB | 191 typical txs (1,047,781 B), ~2.2 s to validate on a laptop (191 × 11.5 ms; measured 1.1–3.1 s depending on the laptop's power state): safely under the 10 s block interval. |
-| `MAX_POOL_BYTES` (`transactionPool.ts`) | 4 MiB | About 4 blocks (~770 payments) waiting; equal to `MAX_BATCH_BYTES`, so the whole pool fits in one gossip message. A full pool evicts what pays the least per byte, or refuses. `/mineBlock` fills each block within `MAX_BLOCK_BYTES`, highest fee per byte first. |
+| `MAX_POOL_BYTES` (`transactionPool.ts`) | 4 MiB | About 4 blocks (~770 payments) waiting; equal to `MAX_BATCH_BYTES`, so the whole pool fits in one message to a peer that asks. A full pool evicts what pays the least per byte, or refuses. `/mineBlock` fills each block within `MAX_BLOCK_BYTES`, highest fee per byte first. |
 | `MAX_P2P_MESSAGE_BYTES` (`p2p.ts`, ws `maxPayload`) | 5 MiB | Hard cap on any incoming message: the biggest batch plus headroom (16 MiB with JSON, for escaping). Bigger ones close the connection (code 1009). |
 | `MAX_BATCH_BYTES` (`p2p.ts`) | 4 MiB | Budget of one `RESPONSE_BLOCKS` or `RESPONSE_TRANSACTION_POOL`: above `MAX_BLOCK_BYTES` (a batch always carries a whole block). The chain syncs in batches, so its size is unbounded. |
 
@@ -147,7 +147,8 @@ These came from the original naivecoin, not from the post-quantum change. Each f
 | `getDifficulty` indexed its argument with the global chain length | Wrong difficulty for any chain but the node's own (needed by the fix above) | Use the argument's length |
 | Non-coinbase txs with no inputs were valid | Unlimited free junk txs in every pool and block | At least one input required |
 | `/mineBlock` took the whole pool; the pool had no limit | With hybrid txs and `MAX_BLOCK_BYTES`, a pool of ~95 payments made every mined block invalid: mining stopped, and the pool never drained | Fill blocks within `MAX_BLOCK_BYTES`; `MAX_POOL_BYTES` |
-| Each accepted gossip tx re-broadcast the whole pool | Quadratic traffic: ~1.5 GB per peer for a full pool | Broadcast once per received batch |
+| Each accepted gossip tx re-broadcast the whole pool | Quadratic traffic: ~1.5 GB per peer for a full pool | Relay only the transactions new to us (#78) |
+| `getUnspentTxOuts()` deep-copied the UTXO set; inputs were found by scanning it | Every relayed tx cost a copy: 73 ms at 20,000 unspent outputs, 323 ms at 100,000 | Hand out the set itself (frozen: it is never changed in place); an outpoint index per set (#78) |
 | Timestamps only had to be within 60 s of the parent | A miner could drift timestamps backwards block by block and skew difficulty | Median time past of 11 blocks (#43) |
 | Duplicate inputs were only checked per block | The pool accepted a tx spending one UTXO twice; `/mineBlock` then built invalid blocks forever, on every node it was gossiped to | Reject duplicate inputs in `isValidTransactionStructure` |
 | The unauthenticated HTTP API listened on every interface | Anyone on the network could spend the node's coins (`/sendTransaction`) or stop it (`/stop`) | Listen on `127.0.0.1` by default; `HTTP_HOST` opts in |

@@ -356,7 +356,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change to a fresh cold address</td></tr>
 <tr><td><code>test/encoding.test.ts</code></td><td>Binary encoding: exact round trips (ids and block hashes recomputed), sizes from the layout, every malformed field refused with its name, truncated data, trailing bytes, unknown witness types, unsafe amounts, random corruption never yields a second encoding</td></tr>
 <tr><td><code>test/log.test.ts</code></td><td>The logger: level specs (global and per module, unknown values refused), filtering, the line format, field quoting and truncation</td></tr>
-<tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens</td></tr>
+<tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed</td></tr>
 <tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read</td></tr>
 </tbody>
 </table>
@@ -378,6 +378,7 @@ ones.
 <tr><td>Loopback-only API</td><td>The HTTP API refuses connections on the machine's network address; P2P accepts them</td></tr>
 <tr><td>Tampered transactions over P2P</td><td>Each signature half alone, foreign keys, one output spent twice: rejected; the honest transaction is accepted and gossiped</td></tr>
 <tr><td>Malformed and oversized messages</td><td>Binary frames that don't decode exactly and JSON junk are dropped (and blocks sent as JSON), 5&nbsp;MiB + 1 closes the connection with 1009, honest peers stay connected</td></tr>
+<tr><td>Gossip</td><td>Each new payment reaches a peer as a message with just that transaction, never the whole pool</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with a batch beyond the node's chain, an unlinked block, a block from the future: each sync aborted, chain untouched</td></tr>
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer, a peer serving invalid blocks and a peer replaying a mined but invalid block: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick API requests but never for the wallet's and explorer's files (all through the LAN address)</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>

@@ -9,7 +9,7 @@ import {
 import {decodeTransaction, encodeTransaction} from './encoding.js';
 import {faucetInfo, payFromFaucet} from './faucet.js';
 import {logConfigProblem, logger, short} from './log.js';
-import {broadCastTransactionPool, connectToPeers, getSockets, handshakenPeers, initP2PServer, isSyncing} from './p2p.js';
+import {broadcastTransactions, connectToPeers, getSockets, handshakenPeers, initP2PServer, isSyncing} from './p2p.js';
 import {isValidAddress, MAX_TX_BYTES, Transaction, UnspentTxOut} from './transaction.js';
 import {getTransactionPool, minRelayFee} from './transactionPool.js';
 import {isLoopback, normalizeIp, tokenBucket} from './util.js';
@@ -136,7 +136,7 @@ const publicRoutes = (): express.Router => {
             const tx = canonicalTransaction(req.body);
             handleReceivedTransaction(tx);
             logger('txpool').info('Received transaction from a client', {id: short(tx.id), client: req.ip});
-            broadCastTransactionPool();
+            broadcastTransactions([tx]);
             res.send({'id': tx.id});
         } catch (e) {
             res.status(400).send(e.message);

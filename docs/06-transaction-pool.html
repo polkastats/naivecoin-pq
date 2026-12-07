@@ -251,7 +251,8 @@ if (poolBytes + getTxSize(tx) &gt; MAX_POOL_BYTES) {
     throw Error('transaction pool is full (' + poolBytes + ' bytes); try again after the next block');
 }</code></pre>
 <p>
-Third, a node re-broadcasts its pool once per batch it receives, not once per transaction.
+Third, gossip carries only the transactions that are new to the node, never the whole pool
+(<a href="#gossiping-the-pool">below</a>).
 <code>test/integration/mining.test.ts</code> sends a node 800 payments (4.4&nbsp;MB), then checks that the pool stops
 at 4&nbsp;MiB, that mining drains it in blocks of at most 1&nbsp;MiB, and that the refused payments are accepted
 once there's room. Reverting any of the three parts makes the test fail.
@@ -264,17 +265,35 @@ wallet, the sync responder. A node that builds what it then rejects has stalled 
 
 <h2>Gossiping the pool</h2>
 <p>
-New transactions spread by gossip. When a node accepts new transactions, it broadcasts its pool to every peer
-(<code>RESPONSE_TRANSACTION_POOL</code>), once per batch received. Each peer tries to add every transaction it
-receives, and re-broadcasts if something was new. Most of each batch is transactions the receiver already has, so the
-pool checks for those by id first. Before that change it verified every duplicate's signatures, several milliseconds per input,
-only to reject it as a conflict. A per-peer verification budget bounds the rest
-(<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>). A node also asks for its peers' pools shortly after connecting.
+New transactions spread by gossip. When a node accepts transactions, whether from a peer, from a client or from its own
+wallet, it relays <em>just those</em> to every peer (<code>RESPONSE_TRANSACTION_POOL</code>), once per batch received.
+Each peer tries to add them and relays the ones that were new to it, so a transaction crosses each link about once. The
+whole pool goes only to a peer that asks for it: shortly after connecting, and again when some of what that peer sent
+was skipped over its verification budget (<a href="07-p2p-network.html#limits-on-misbehaving-peers">Chapter 7</a>).
+</p>
+<p>
+It used to be the other way round. Each node broadcast its whole pool after every batch, so a peer received the same
+transactions over and over. For a full pool that meant up to 4&nbsp;MiB per peer for every new payment, and the receiver
+had to look up every one of them. Each lookup also deep-copied the UTXO set, which takes 73&nbsp;ms at 20,000 unspent
+outputs and 323&nbsp;ms at 100,000. A busy testnet would have spent all its time copying. Three changes fixed it:
+</p>
+<ul>
+<li><strong>Gossip only what is new</strong>, as above.</li>
+<li><strong>No copies of the UTXO set.</strong> It is never changed in place, because each block makes a new one. So
+<code>getUnspentTxOuts()</code> hands out the set itself, frozen, so that changing it by mistake fails loudly.</li>
+<li><strong>An index by outpoint.</strong> Validation looks up each input several times, and each lookup was a scan of
+the whole set (7&nbsp;ms at 300,000 outputs). Now the first lookup in a set builds a <code>Map</code> from
+<code>txOutId:txOutIndex</code> to the output, kept in a <code>WeakMap</code> keyed by the set. The build costs
+15&nbsp;ms at 20,000 outputs and 0.3&nbsp;s at 300,000, once per block. After that, each lookup takes microseconds.</li>
+</ul>
+<p>
+The pool also remembers each transaction's size and fee from when it was admitted. Recomputing them for the whole pool
+on every admission encoded every waiting transaction again: 48&nbsp;ms per admission with a full pool.
 </p>
 <p>
 With hybrid transactions, "the whole pool in one message" can get big: about 1,000 single-input transactions already
 exceed the 5&nbsp;MiB message limit. So a pool response carries at most 4&nbsp;MiB of transactions
-(<code>MAX_BATCH_BYTES</code>, <a href="07-p2p-network.html">Chapter 7</a>), and the rest follow in later gossip rounds.
+(<code>MAX_BATCH_BYTES</code>, <a href="07-p2p-network.html">Chapter 7</a>), and the rest follow as they are relayed.
 </p>
 <h2 id="fees-and-a-full-pool">Fees and a full pool</h2>
 <p>

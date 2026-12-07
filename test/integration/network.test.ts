@@ -7,10 +7,11 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import _ from 'lodash';
 import { signHybrid } from '../../src/crypto.js';
+import { decodeTransactions } from '../../src/encoding.js';
 import { getTransactionId, signTxIn, Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
 import {
-    addressAt, alive, get, getRaw, makeNode, ownerOf, post, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, sendBlocks, sendTransactions, sleep,
+    addressAt, alive, get, getRaw, makeNode, ownerOf, post, rawPeer, RESPONSE_BLOCKCHAIN, RESPONSE_BLOCKS, RESPONSE_TRANSACTION_POOL, sendBlocks, sendTransactions, sleep,
     startNode, TestNode, waitFor,
 } from './helpers.js';
 
@@ -228,5 +229,22 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
 
     assert.deepEqual(await get(A, '/blocks'), chainBefore);
     assert.equal(queries.length, 3, 'no further requests to a peer whose sync was aborted');
+    ws.close();
+});
+
+test('gossip relays only the new transaction, never the whole pool', async () => {
+    const ws = await rawPeer(A);
+    const relayed: Transaction[][] = [];
+    ws.on('message', (raw: Buffer, isBinary) => {
+        if (isBinary && raw[0] === RESPONSE_TRANSACTION_POOL) { relayed.push(decodeTransactions(raw.subarray(1))); }
+    });
+    await waitFor('handshake', async () => ws.messages.some((m) => m.type === 7));
+    const sent: Transaction[] = [];
+    for (let i = 1; i <= 2; i++) {
+        sent.push((await post(A, '/sendTransaction', { address: B.address, amount: i })).body);
+        await waitFor(`payment ${i} relayed`, async () => relayed.length === i);
+    }
+    assert.equal((await get(A, '/transactionPool')).length >= 2, true);
+    assert.deepEqual(relayed.map((txs) => txs.map((t) => t.id)), sent.map((t) => [t.id]), 'one new transaction per message');
     ws.close();
 });

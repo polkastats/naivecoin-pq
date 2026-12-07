@@ -250,7 +250,8 @@ a local attacker is outside the threat model, and on a test machine every honest
 Transactions earn <strong>no points</strong>, on purpose. An honest peer that relays its pool right after a block sends
 transactions that are now double spends for us, and banning it for that would split the network. What a peer can
 abuse with transactions is our CPU, since every input costs signature checks. So each connection gets a verification
-budget instead: 500 inputs at once, refilled at 50 per second, with the rest skipped and offered again by later gossip.
+budget instead: 500 inputs at once, refilled at 50 per second. The rest are skipped, and 10 seconds later the node
+asks that peer for its pool again: gossip carries only new transactions, so nothing else would offer them again.
 Only work is charged. The pool refuses transactions it already holds, and ones that clash with a transaction it holds,
 before asking the budget (<a href="06-transaction-pool.html#admitting-a-transaction">Chapter 6</a>). The budget counts
 inputs, not transactions, because a 12-input transaction costs 12 verifications.

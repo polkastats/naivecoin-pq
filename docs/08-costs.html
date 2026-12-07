@@ -389,7 +389,7 @@ does; and compression, which helps little on random-looking keys and signatures.
 <tr><td><code>MAX_TX_BYTES</code></td><td>64&nbsp;KiB</td><td>Twelve inputs fit (64,830&nbsp;B). Normal payments work; many small UTXOs must be consolidated first. Enforced in validation, so it binds blocks too.</td></tr>
 <tr><td><code>MAX_BLOCK_BYTES</code></td><td>1&nbsp;MiB</td><td>191 typical payments, ~2.2&nbsp;s to validate: safely under the 10&nbsp;s interval.</td></tr>
 <tr><td><code>MAX_BATCH_BYTES</code></td><td>4&nbsp;MiB</td><td>One sync batch or pool response: bigger than a block, so a batch always carries at least one.</td></tr>
-<tr><td><code>MAX_POOL_BYTES</code></td><td>4&nbsp;MiB</td><td>About 4 blocks (~770 payments) of waiting transactions. Equal to a batch, so the whole pool fits in one gossip message.</td></tr>
+<tr><td><code>MAX_POOL_BYTES</code></td><td>4&nbsp;MiB</td><td>About 4 blocks (~770 payments) of waiting transactions. Equal to a batch, so the whole pool fits in one message to a peer that asks for it.</td></tr>
 <tr><td><code>MAX_P2P_MESSAGE_BYTES</code></td><td>5&nbsp;MiB</td><td>Hard cap on any incoming WebSocket message: the biggest batch plus headroom. (With JSON it was 16&nbsp;MiB, to leave room for escaping.)</td></tr>
 </tbody>
 </table>

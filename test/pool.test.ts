@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { newSeed } from '../src/crypto.js';
 import {
-    getAddressFromSeed, getCoinbaseTransaction, processTransactions, Transaction, UnspentTxOut,
+    findUnspentTxOut, getAddressFromSeed, getCoinbaseTransaction, processTransactions, Transaction, UnspentTxOut,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
 import { tokenBucket } from '../src/util.js';
@@ -52,3 +52,14 @@ test('a token bucket can charge several tokens at once', () => {
     assert.equal(take(3), true);
     assert.equal(take(), false);
 });
+
+test('a UTXO set is looked up by outpoint, and frozen once indexed: it must never change in place', () => {
+    const set = processTransactions([getCoinbaseTransaction(payee, 9)], utxos, 9);
+    const coinbase = set.at(-1)!;
+    assert.equal(findUnspentTxOut(coinbase.txOutId, 0, set), coinbase);
+    assert.equal(findUnspentTxOut(coinbase.txOutId, 1, set), undefined);
+    assert.equal(findUnspentTxOut('00'.repeat(32), 0, set), undefined);
+    assert.ok(Object.isFrozen(set));
+    assert.throws(() => set.push(coinbase), TypeError);
+});
+
