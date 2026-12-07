@@ -18,8 +18,9 @@ chain, chapter by chapter, and what migrating it to hybrid post-quantum signatur
 - **Browser wallet** at `http://localhost:3001/wallet/`: the seed, keys and signing stay in the browser; the
   node only receives signed transactions (`POST /transaction`). Plain HTML + one ES module, no build step.
 - **Block explorer** at `/explorer/` (latest blocks, blocks, transactions, addresses, search), on the public API too.
-  `GET /info` sums up the chain; `GET /blocks?from=&limit=` pages through it (at most 100 blocks; the public API
-  serves only pages).
+  `GET /info` sums up the chain; `GET /blocks?from=&limit=` pages through it (at most 100 blocks and 4 MiB; the public
+  API serves only pages; `&summary=1` for blocks without their transactions). The public `/transactionPool` leaves out
+  witnesses.
 - **Inputs** carry `witness: {ecPub, pqPub, ecSig, pqSig}`, like Bitcoin's P2PKH.
 - **Binary encoding** (`src/encoding.ts`, protocol v2): blocks and transactions are hashed, measured, sent between
   peers and stored in one canonical binary form (fixed-width fields, no hex). The HTTP API stays JSON with hex.
