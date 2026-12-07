@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
-import { accountSeed, addressFromSeed, childSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
+import { accountSeed, addressFromSeed, checksumAddress, childSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
 import { seedToPhrase } from '../../src/keystore.js';
 import { Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { get, makeNode, post, sleep, startNode, waitFor } from '../integration/helpers.js';
@@ -95,14 +95,20 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await startNode(A);
     const page = await openPage(`http://127.0.0.1:${A.http}/wallet/`);
     const text = (id: string) => page(`document.getElementById('${id}').textContent`);
-    const send = async (receiver: string, amount: number, from: 'hot' | 'cold', fee = 0) => {
+    const addr = async (id: string): Promise<string> => (await text(id)).toLowerCase(); // shown with a checksum in its case
+    const send = async (receiver: string, amount: number, from: 'hot' | 'cold', fee = 0, warning?: RegExp) => {
         await page(`(() => {
             const $ = (id) => document.getElementById(id);
             $('receiver').value = '${receiver}'; $('amount').value = '${amount}'; $('from').value = '${from}';
             $('fee').value = '${fee}';
             $('send-button').click();
         })()`);
-        await waitFor(`payment of ${amount} from ${from}`, async () => (await page(`document.getElementById('status').className`)) !== '', 60000);
+        // Nothing is signed before the review.
+        await waitFor(`review of ${amount} from ${from}`, async () => (await page(`document.getElementById('review').hidden`)) === false, 30000);
+        if (warning) { assert.match(await text('review-warnings'), warning); }
+        await page(`document.getElementById('confirm-send').click()`);
+        await waitFor(`payment of ${amount} from ${from}`, async () => (await page(`document.getElementById('review').hidden`)) === true
+            || (await page(`document.getElementById('status').className`)) === 'bad', 60000);
         assert.equal(await page(`document.getElementById('status').className`), 'good', await text('status'));
     };
     const refresh = async (hot: string, cold: string) => {
@@ -160,7 +166,9 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     const stored: string = await page(`localStorage.getItem('naivecoin-pq-wallet')`);
     assert.equal(JSON.parse(stored).type, 'naivecoin-pq-wallet');
     assert.ok(!stored.includes(seed) && !stored.includes(phrase[0] + ' ' + phrase[1]), 'nothing in the clear');
-    const hot: string = await text('hot-address'), cold: string = await text('cold-address');
+    const hot: string = await addr('hot-address'), cold: string = await addr('cold-address');
+    assert.equal(await text('hot-address'), checksumAddress(hot), 'shown with its checksum');
+    assert.match(await text('hot-address'), /[A-F]/);
     assert.equal(hot, addressFromSeed(seed));
     assert.equal(cold, coldAddressFromSeed(seed));
     const hotAt = (i: number) => addressFromSeed(childSeed(seed, i));
@@ -169,43 +177,54 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     // Copy: to the clipboard, or (where the page may not use it) selected for Ctrl+C.
     await page(`document.querySelector('[data-copy="hot-address"]').click()`);
     await waitFor('copied', async () => (await text('status')) !== '');
-    assert.ok((await text('status')) === 'Copied.' || (await page('getSelection().toString()')) === hot, await text('status'));
+    assert.ok((await text('status')) === 'Copied.' || (await page('getSelection().toString()')) === checksumAddress(hot), await text('status'));
 
     // 2. Receive 30 from the node.
     assert.equal((await post(A, '/mineBlock')).status, 200);
     assert.equal((await post(A, '/sendTransaction', { address: hot, amount: 30 })).status, 200);
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('30', '0');
-    assert.equal(await text('hot-address'), hotAt(1), 'paid once: the wallet offers its next address');
+    assert.equal(await addr('hot-address'), hotAt(1), 'paid once: the wallet offers its next address');
 
     // 3. Pay 7 from hot with a fee of 1; the node gets only the signed transaction.
     const payee = addressFromSeed(newSeed());
     await send(payee, 7, 'hot', 1);
+    const paymentState = () => page(`document.querySelector('#payments li')?.dataset.state`);
+    assert.equal(await paymentState(), 'waiting');
     const pool: Transaction[] = await get(A, '/transactionPool');
     assert.equal(pool.length, 1);
     assert.equal(typeof (pool[0].txIns[0].witness as any).pqSig, 'string');
     assert.deepEqual(pool[0].txOuts.map((o) => [o.address, o.amount]), [[payee, 7], [hotAt(1), 22]], 'change to a fresh address');
-    await waitFor('the change took address 1', async () => (await text('hot-address')) === hotAt(2));
+    await waitFor('the change took address 1', async () => (await addr('hot-address')) === hotAt(2));
     assert.equal((await post(A, '/mineBlock')).status, 200);
+    await waitFor('the page sees it confirmed', async () => (await paymentState()) === 'confirmed', 20000);
     await refresh('22', '0');
 
     // 4. Move 10 to cold, then pay 4 from cold with an SLH-DSA signature made in the browser.
     await send(cold, 10, 'hot');
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('12', '10');
-    await send(payee, 4, 'cold');
+    await send(payee, 4, 'cold', 0, /already paid.*no fee/s);
     const coldTx: Transaction = (await get(A, '/transactionPool'))[0];
     assert.equal((coldTx.txIns[0].witness as any).slhSig.length, 7856 * 2);
     assert.equal((await post(A, '/mineBlock')).status, 200);
     await refresh('12', '6');
     assert.deepEqual(await amounts(payee), [4, 7]);
     assert.deepEqual(await amounts(coldAddressFromSeed(childSeed(seed, 1))), [6], 'cold change to a fresh cold address');
-    assert.equal(await text('cold-address'), coldAddressFromSeed(childSeed(seed, 2)));
+    assert.equal(await addr('cold-address'), coldAddressFromSeed(childSeed(seed, 2)));
 
     // 5. Bad input is caught in the page, before anything is signed.
     await page(`(() => { document.getElementById('receiver').value = 'nope'; document.getElementById('amount').value = '1';
         document.getElementById('send-button').click(); })()`);
     await waitFor('validation message', async () => /must be a 01/.test(await text('status')));
+
+    // A mistyped character in a checksummed address: its case no longer matches, and it is refused before anything else.
+    const typed = checksumAddress(payee);
+    const at = [...typed].findIndex((c, i) => i > 1 && /[a-fA-F]/.test(c));
+    const typo = typed.slice(0, at) + (typed[at] === typed[at].toUpperCase() ? typed[at].toLowerCase() : typed[at].toUpperCase()) + typed.slice(at + 1);
+    await page(`(() => { document.getElementById('receiver').value = '${typo}'; document.getElementById('amount').value = '1';
+        document.getElementById('send-button').click(); })()`);
+    await waitFor('typo caught', async () => /has a typo/.test(await text('status')));
 
     // 6. The node runs a faucet, so the page offers it; the payout arrives once mined.
     assert.equal(await page(`document.getElementById('faucet-row').hidden`), false);
@@ -224,7 +243,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await answer('Savings');
     await page(`document.getElementById('add-account').click()`);
     const savings = addressFromSeed(childSeed(accountSeed(seed, 1), 0));
-    await waitFor('the new account on screen', async () => (await text('hot-address')) === savings, 30000);
+    await waitFor('the new account on screen', async () => (await addr('hot-address')) === savings, 30000);
     assert.deepEqual(await accountNames(), ['Account 1', 'Savings']);
     assert.equal(await text('hot-balance'), '0');
     await useAccount(0);
@@ -234,6 +253,10 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await refresh('16', '6');
     await useAccount(1);
     await waitFor('the payment arrived', async () => (await text('hot-balance')) === '5', 30000);
+    await page(`(() => { document.getElementById('from').value = 'hot'; document.getElementById('fee').value = '1';
+        document.getElementById('max').click(); })()`);
+    await waitFor('max', async () => (await page(`document.getElementById('amount').value`)) === '4');
+    await page(`document.getElementById('amount').value = ''`);
     await answer('Rainy day');
     await page(`document.getElementById('rename-account').click()`);
     await waitFor('renamed', async () => (await accountNames())[1] === 'Rainy day');
@@ -291,7 +314,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await choosePassword(PASSWORD);
     await ready(); // no phrase step: it came as one
     assert.equal(await text('hot-balance'), '16');
-    assert.equal(await text('hot-address'), hotAt(5), 'the same wallet, found again from its phrase alone');
+    assert.equal(await addr('hot-address'), hotAt(5), 'the same wallet, found again from its phrase alone');
     assert.deepEqual(await accountNames(), ['Account 1', 'Account 2'], 'the used second account is found too (its name was only in the file)');
 
     // 11. The page's headers: the strictest policy, and the page above ran without a single violation of it.

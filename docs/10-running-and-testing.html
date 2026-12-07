@@ -393,7 +393,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <thead><tr><th>File</th><th>Covers</th></tr></thead>
 <tbody>
 <tr><td><code>test/wallet.test.ts</code></td><td>Fresh addresses: child seeds, the first never-paid address, the gap limit, payments from several addresses each signed with its own keys, change never to an address paid before, an address's coins spent together, the 12-input limit, coins already spent in the pool; accounts: account 0 is the seed itself, the others seeds of their own</td></tr>
-<tr><td><code>test/crypto.test.ts</code></td><td>Hybrid signatures: each half invalid alone, wrong keys, replay across transactions, every malformed field, determinism</td></tr>
+<tr><td><code>test/crypto.test.ts</code></td><td>Hybrid signatures: each half invalid alone, wrong keys, replay across transactions, every malformed field, determinism; checksummed addresses (case carries the checksum, a flipped letter is refused, lowercase and uppercase accepted)</td></tr>
 <tr><td><code>test/transaction.test.ts</code></td><td>Transaction validation, coinbase, ids pinned to the old library, negative, zero and fractional amounts, input-less transactions, duplicate inputs</td></tr>
 <tr><td><code>test/blockchain.test.ts</code></td><td>Mining yields and gives up when stale, median time past, undo data, proof of work enforcement, required difficulty, difficulty adjustment (proportional, at most 4×, never below 0), block hash commitment, genesis hash; validating a whole chain gives the UTXO set, in order, that applying its blocks one by one gives; slow-block relief (1 bit at 2 minutes, one per doubling, exact, never below 0) applies to the slow block only, also across a retarget</td></tr>
 <tr><td><code>test/cold.test.ts</code></td><td>Cold (SLH-DSA) addresses: format, valid, replayed, tampered and malformed witnesses, cross-version witnesses, spending with change to a fresh cold address</td></tr>
@@ -454,7 +454,7 @@ ones.
 DevTools protocol: create a wallet, receive, pay from hot (with a fee), pay from cold, reject bad input, get faucet
 coins. Then it opens the explorer, follows a block and finds an address by search, with no page errors. Without a
 browser it skips; CI sets <code>REQUIRE_BROWSER=1</code> and uses the Chrome that GitHub's runners come with.
- It also moves an old plaintext seed into an encrypted wallet (password, recovery phrase, word check), locks and unlocks, shows the phrase and changes the password, creates a second account and pays it from the first, exports the wallet file and imports it again, and from the phrase, which finds the used second account too; checks the security headers, and that the page ran without a single Content-Security-Policy violation.</p>
+ It also moves an old plaintext seed into an encrypted wallet (password, recovery phrase, word check), locks and unlocks, shows the phrase and changes the password, reviews each payment before signing (and warns when an address was already paid), refuses a typo in a checksummed address, fills in Max, follows a payment until it's confirmed, creates a second account and pays it from the first, exports the wallet file and imports it again, and from the phrase, which finds the used second account too; checks the security headers, and that the page ran without a single Content-Security-Policy violation.</p>
 
 <h2>Scripts</h2>
 <pre><code data-lang="bash">npx tsx scripts/measure.ts   # sizes and timings for docs/results.md and Chapter 8

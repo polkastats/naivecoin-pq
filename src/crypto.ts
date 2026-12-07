@@ -87,6 +87,25 @@ export const addressFromSeed = (seedHex: string): string => {
   return addressOf(k.ecPub, k.pqPub);
 };
 
+// Addresses as people copy and type them carry a checksum in the case of their letters, as Ethereum's EIP-55 does:
+// letter i of the 64 hex characters after the version byte is a capital if hex digit i of SHA3-256(the lowercase
+// address) is 8 or more. A wallet shows that form; a mixed-case address whose case doesn't match is refused. An address
+// has about 24 letters, so a mistyped character slips through about once in 16 million. The chain and the node's rules
+// only ever see the plain lowercase address, which is still accepted as it is: it simply has no checksum.
+export const checksumAddress = (address: string): string => {
+  const lower = address.toLowerCase(), hash = bytesToHex(sha3_256(utf8ToBytes(lower)));
+  return lower.slice(0, 2) + [...lower.slice(2)].map((c, i) => (c >= 'a' && parseInt(hash[i], 16) >= 8 ? c.toUpperCase() : c)).join('');
+};
+
+// The plain (lowercase) address an input spells, or null: a version byte 01 or 02 and 64 hex characters, in any case;
+// mixed case must carry the right checksum. Never throws.
+export const parseAddress = (input: unknown): string | null => {
+  const s = String(input ?? '').trim();
+  if (!/^0[12][0-9a-fA-F]{64}$/.test(s)) return null;
+  const lower = s.toLowerCase();
+  return s === lower || s === s.toUpperCase() || checksumAddress(lower) === s ? lower : null;
+};
+
 // Cold keys: SLH-DSA-SHA2-128s from the same seed (one backup covers both). Security rests on SHA-256 alone, no
 // lattices and no curves. The price: 7,856-byte signatures that take about a second to make.
 function coldKeysFromSeed(seedHex: string) {

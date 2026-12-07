@@ -7,7 +7,9 @@
 // The wallet is stored encrypted (the wallet file, under WALLET_KEY): the seed exists in clear only in memory, while
 // unlocked. Like the node's wallet (src/wallet.ts), it pays each address once: every payment received and every
 // change output goes to a fresh one.
-import { accountSeed, addressFromSeed, childSeed, coldAddressFromSeed, getTransactionId, newSeed, signCold, signHybrid } from './crypto.js';
+import {
+  accountSeed, addressFromSeed, checksumAddress, childSeed, coldAddressFromSeed, getTransactionId, newSeed, parseAddress, signCold, signHybrid,
+} from './crypto.js';
 import { encodeTransaction } from './encoding.js';
 import { createWallet, openWallet, passwordProblem, phraseToSeed, sealWallet, seedToPhrase } from './keystore.js';
 
@@ -25,6 +27,8 @@ let current = 0;      // the account on screen
 const derivedFor = new Map(); // per account: its addresses so far, { hot: [], cold: [] }, by index
 let derived = { hot: [], cold: [] }; // the current account's
 let wallet = null;    // { hot, cold }: per address, in index order, { address, index, used, unspentTxOuts }
+let plan = null;      // a payment chosen and on review, not signed yet
+const payments = [];  // this session's payments: { id, amount, to, state: 'waiting' | 'confirmed' | 'dropped' }
 
 const api = async (path, body) => {
   const res = await fetch(path, body === undefined ? undefined
@@ -202,6 +206,11 @@ $('unlock-form').addEventListener('submit', async (event) => {
 // Forget everything held in memory and on screen; the encrypted file stays.
 const lock = (message = '') => {
   unlocked = null;
+  plan = null;
+  payments.length = 0;
+  renderPayments();
+  $('review').hidden = true;
+  setSendForm(true);
   current = 0;
   derivedFor.clear();
   derived = { hot: [], cold: [] };
@@ -373,8 +382,8 @@ const refresh = async () => {
   if (!unlocked || account !== current) { return; } // locked, or another account chosen, meanwhile
   wallet = scanned;
   const sum = (kind) => wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
-  $('hot-address').textContent = fresh('hot');
-  $('cold-address').textContent = fresh('cold');
+  $('hot-address').textContent = checksumAddress(fresh('hot')); // as people should copy it: with its checksum
+  $('cold-address').textContent = checksumAddress(fresh('cold'));
   $('hot-balance').textContent = String(sum('hot'));
   $('cold-balance').textContent = String(sum('cold'));
 };
@@ -396,15 +405,17 @@ const openMain = async (u) => {
   if (faucet !== null) { $('faucet').textContent = `Get ${faucet.amount} test coins`; }
 };
 
-// Build and sign a payment entirely in the page, from the oldest addresses first. Coins already being spent by a pool
-// transaction are skipped. As in the node's wallet, all of an address's coins go together when they fit in one
-// transaction (spending reveals its public keys: nothing should stay behind them), and the change goes to a fresh
-// address.
-const buildPayment = async (receiver, amount, fromCold, fee) => {
+// A payment is chosen, reviewed, then signed: nothing is signed before the person has seen what will happen.
+//
+// Choosing: coins from the oldest addresses first, skipping coins a waiting transaction already spends. As in the
+// node's wallet, all of an address's coins go together when they fit in one transaction (spending reveals its public
+// keys: nothing should stay behind them), and the change goes to a fresh address.
+const spentByPool = async () => new Set((await api('/transactionPool')).flatMap((tx) => tx.txIns.map((i) => `${i.txOutId}:${i.txOutIndex}`)));
+
+const planPayment = async (receiver, amount, fromCold, fee) => {
   await refresh(); // the latest coins, and which addresses are still fresh
   const kind = fromCold ? 'cold' : 'hot';
-  const pool = await api('/transactionPool');
-  const spent = new Set(pool.flatMap((tx) => tx.txIns.map((txIn) => `${txIn.txOutId}:${txIn.txOutIndex}`)));
+  const spent = await spentByPool();
   const need = amount + fee, limit = MAX_INPUTS[kind];
   const picked = [];
   let total = 0;
@@ -419,32 +430,174 @@ const buildPayment = async (receiver, amount, fromCold, fee) => {
     }
   }
   if (total < need) { throw Error(`not enough coins: ${total} available in at most ${limit} inputs, ${need} needed with the fee`); }
+  const balance = wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
+  return { account: current, kind, receiver, amount, fee, picked, change: total - need, changeTo: fresh(kind, [receiver]), balance };
+};
 
+// Signing what was reviewed. The fee is whatever the inputs hold beyond the payment and the change.
+const signPayment = async (p) => {
   const tx = {
-    txIns: picked.map((u) => ({ txOutId: u.txOutId, txOutIndex: u.txOutIndex, witness: null })),
-    txOuts: [{ address: receiver, amount }],
+    txIns: p.picked.map((u) => ({ txOutId: u.txOutId, txOutIndex: u.txOutIndex, witness: null })),
+    txOuts: [{ address: p.receiver, amount: p.amount }],
   };
-  // Whatever the inputs hold beyond the payment and the change is the fee, for the miner.
-  if (total > need) { tx.txOuts.push({ address: fresh(kind, [receiver]), amount: total - need }); }
+  if (p.change > 0) { tx.txOuts.push({ address: p.changeTo, amount: p.change }); }
   tx.id = getTransactionId(tx);
   // Each address signs with its own keys. Its inputs all sign the same id, so one signature serves them all.
   const witnesses = new Map();
-  for (const [i, u] of picked.entries()) {
+  for (const [i, u] of p.picked.entries()) {
     if (!witnesses.has(u.index)) {
       await paint();
-      const child = childSeed(seed(), u.index);
-      witnesses.set(u.index, fromCold ? signCold(child, tx.id) : signHybrid(child, tx.id));
+      const child = childSeed(accountSeed(walletSeed(), p.account), u.index);
+      witnesses.set(u.index, p.kind === 'cold' ? signCold(child, tx.id) : signHybrid(child, tx.id));
     }
     tx.txIns[i].witness = witnesses.get(u.index);
   }
-
   const bytes = encodeTransaction(tx).length;
   if (bytes > MAX_TX_BYTES) {
-    throw Error(`this payment needs ${picked.length} inputs (${bytes} bytes), over the node's 64 KiB limit: ` +
+    throw Error(`this payment needs ${p.picked.length} inputs (${bytes} bytes), over the node's 64 KiB limit: ` +
       'send yourself smaller amounts first to consolidate');
   }
   return { tx, bytes };
 };
+
+// Which of this wallet's accounts an address belongs to, as far as they have been looked at.
+const whose = (address) => {
+  for (const [account, d] of derivedFor) {
+    if (d.hot.includes(address) || d.cold.includes(address)) { return account; }
+  }
+  return null;
+};
+
+const setSendForm = (enabled) => {
+  for (const el of $('send').elements) { el.disabled = !enabled; }
+};
+
+// The review: what leaves which account, where it goes, what is left, and anything that looks wrong.
+const showReview = async (p) => {
+  const [info] = (await api('/addresses', { addresses: [p.receiver] })).addresses;
+  const mine = whose(p.receiver);
+  const rows = [
+    ['From', `${accountName(p.account)}, ${p.kind}`],
+    ['To', checksumAddress(p.receiver) + (mine === null ? '' : ` (your account "${accountName(mine)}")`)],
+    ['Amount', String(p.amount)],
+    ['Fee', String(p.fee)],
+    ['Total', String(p.amount + p.fee)],
+    [`${p.kind === 'hot' ? 'Hot' : 'Cold'} balance after`, String(p.balance - p.amount - p.fee)],
+  ];
+  $('review-details').replaceChildren(...rows.flatMap(([k, v]) =>
+    [Object.assign(document.createElement('dt'), { textContent: k }), Object.assign(document.createElement('dd'), { textContent: v })]));
+  const warnings = [];
+  if (info.used && mine === null) {
+    warnings.push('This address was already paid. Wallets hand out a new address for every payment: ask the receiver for a fresh ' +
+      'one. Paying an address again links your payments, and if its owner has spent from it, its keys are already public.');
+  }
+  if (mine === p.account) { warnings.push('This address belongs to this same account: you would pay yourself, and only the fee would leave.'); }
+  if (p.fee > p.amount) { warnings.push('The fee is more than the amount.'); }
+  if (p.fee === 0) { warnings.push('With no fee, miners may never include this payment; it would be dropped after an hour.'); }
+  $('review-warnings').replaceChildren(...warnings.map((w) => Object.assign(document.createElement('li'), { textContent: w })));
+  plan = p;
+  setSendForm(false);
+  $('review').hidden = false;
+  $('confirm-send').focus();
+};
+
+$('send').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('receiver').value.trim();
+  const receiver = parseAddress(input);
+  const amount = Number($('amount').value);
+  const fee = Number($('fee').value);
+  if (receiver === null) {
+    setStatus(/^0[12][0-9a-fA-F]{64}$/.test(input)
+      ? 'This address has a typo: the case of its letters doesn\'t match its checksum. Copy it again from the receiver.'
+      : 'The receiver must be a 01… or 02… address (66 hex characters).', 'bad');
+    return;
+  }
+  if (!Number.isSafeInteger(fee) || fee < 0) { setStatus('The fee must be a whole number, 0 or more.', 'bad'); return; }
+  if (!Number.isSafeInteger(amount) || amount <= 0) { setStatus('The amount must be a positive whole number.', 'bad'); return; }
+  setStatus('');
+  try {
+    await showReview(await planPayment(receiver, amount, $('from').value === 'cold', fee));
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+});
+
+$('review-back').addEventListener('click', () => {
+  plan = null;
+  $('review').hidden = true;
+  setSendForm(true);
+});
+
+$('confirm-send').addEventListener('click', async () => {
+  const p = plan;
+  $('confirm-send').disabled = true;
+  setStatus(p.kind === 'cold' ? 'Signing with SLH-DSA: this takes a few seconds…' : 'Signing…');
+  await paint();
+  try {
+    const { tx, bytes } = await signPayment(p);
+    await api('/transaction', tx);
+    payments.unshift({ id: tx.id, amount: p.amount, to: p.receiver, state: 'waiting' });
+    renderPayments();
+    setStatus(`Sent ${p.amount} in transaction ${tx.id.slice(0, 16)}… (${bytes.toLocaleString()} bytes). ` +
+      'It counts once a block includes it.', 'good');
+    $('receiver').value = ''; $('amount').value = ''; // keep the fee and the source for the next payment
+    plan = null;
+    $('review').hidden = true;
+    setSendForm(true);
+    await refresh();
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  } finally {
+    $('confirm-send').disabled = false;
+  }
+});
+
+// Max: everything this kind can spend in one payment (its first coins, up to the inputs that fit), less the fee.
+$('max').addEventListener('click', async () => {
+  try {
+    await refresh();
+    const kind = $('from').value, spent = await spentByPool(), fee = Number($('fee').value) || 0;
+    const coins = wallet[kind].flatMap((a) => a.unspentTxOuts).filter((u) => !spent.has(`${u.txOutId}:${u.txOutIndex}`));
+    const max = coins.slice(0, MAX_INPUTS[kind]).reduce((s, u) => s + u.amount, 0) - fee;
+    if (max <= 0) { setStatus('Nothing to send: no coins beyond the fee.', 'bad'); return; }
+    $('amount').value = String(max);
+    setStatus(coins.length > MAX_INPUTS[kind] ? `The most one payment can carry (${MAX_INPUTS[kind]} coins).` : '');
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+});
+
+// Each payment until a block includes it: waiting in the pool, then confirmed (or dropped: not mined within the
+// hour a pool keeps it, or replaced; its coins are then free again). Asked in that order, so a payment mined between
+// the two questions still reads as confirmed.
+const STATE_TEXT = { waiting: 'waiting to be mined…', confirmed: 'confirmed', dropped: 'dropped, not mined: its coins are free again' };
+const renderPayments = () => {
+  $('payments-title').hidden = payments.length === 0;
+  $('payments').replaceChildren(...payments.map((p) => {
+    const li = document.createElement('li');
+    const link = Object.assign(document.createElement('a'), { href: `/explorer/#tx/${p.id}`, textContent: p.id.slice(0, 12) + '…' });
+    li.append(`${p.amount} to ${checksumAddress(p.to).slice(0, 12)}…: ${STATE_TEXT[p.state]} `, link);
+    li.dataset.state = p.state;
+    return li;
+  }));
+};
+const trackPayments = async () => {
+  const waiting = payments.filter((p) => p.state === 'waiting');
+  if (waiting.length === 0) { return; }
+  const pool = new Set((await api('/transactionPool')).map((t) => t.id));
+  let changed = false;
+  for (const p of waiting.filter((x) => !pool.has(x.id))) {
+    const mined = (await fetch(`/transaction/${p.id}`)).ok;
+    p.state = mined ? 'confirmed' : 'dropped';
+    changed = true;
+  }
+  if (changed) {
+    renderPayments();
+    await refresh();
+  }
+};
+setInterval(() => { if (unlocked) { trackPayments().catch(() => { /* the next round asks again */ }); } }, 5000);
 
 $('faucet').addEventListener('click', async () => {
   $('faucet').disabled = true;
@@ -477,33 +630,6 @@ const copy = async (id) => {
 for (const button of document.querySelectorAll('[data-copy]')) {
   button.addEventListener('click', () => copy(button.dataset.copy));
 }
-
-$('send').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const receiver = $('receiver').value.trim();
-  const amount = Number($('amount').value);
-  const fee = Number($('fee').value);
-  const fromCold = $('from').value === 'cold';
-  if (!Number.isSafeInteger(fee) || fee < 0) { setStatus('The fee must be a whole number, 0 or more.', 'bad'); return; }
-  if (!/^0[12][0-9a-f]{64}$/.test(receiver)) { setStatus('The receiver must be a 01… or 02… address (66 hex characters).', 'bad'); return; }
-  if (!Number.isSafeInteger(amount) || amount <= 0) { setStatus('The amount must be a positive whole number.', 'bad'); return; }
-
-  $('send-button').disabled = true;
-  setStatus(fromCold ? 'Signing with SLH-DSA: this takes a few seconds…' : 'Signing…');
-  await paint();
-  try {
-    const { tx, bytes } = await buildPayment(receiver, amount, fromCold, fee);
-    await api('/transaction', tx);
-    setStatus(`Sent ${amount} in transaction ${tx.id.slice(0, 16)}… (${bytes.toLocaleString()} bytes). ` +
-      'It counts once a block includes it.', 'good');
-    $('receiver').value = ''; $('amount').value = ''; // keep the fee and the source for the next payment
-    await refresh();
-  } catch (e) {
-    setStatus(e.message, 'bad');
-  } finally {
-    $('send-button').disabled = false;
-  }
-});
 
 // ---- start -------------------------------------------------------------------------------------------------------------
 
