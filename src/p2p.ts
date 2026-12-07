@@ -1,13 +1,13 @@
 import {randomBytes} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {
-    addBlockToChain, Block, followsChainRules, getBlockchain, getChainWork, getLatestBlock, getOurChainWork,
-    handleReceivedTransaction,
+    addBlockToChain, Block, BlockHeader, blockWork, followsChainRules, getBlockchain, getChainWork, getLatestBlock,
+    getOurChainWork, handleReceivedTransaction, isValidNextHeader,
     isKnownInvalidBlock, isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
 import {
-    Announcement, decodeAnnouncement, decodeBlocks, decodeTransactions, encodeAnnouncement, encodeBlock, encodeBlocks,
-    encodeTransactions
+    Announcement, decodeAnnouncement, decodeBlocks, decodeHeaders, decodeTransactions, encodeAnnouncement, encodeBlock,
+    encodeBlocks, encodeHeaders, encodeTransactions
 } from './encoding.js';
 import {logger, short} from './log.js';
 import {getTxSize, Transaction} from './transaction.js';
@@ -34,8 +34,8 @@ const MAX_P2P_MESSAGE_BYTES: number = MAX_BATCH_BYTES + 1024 * 1024;
 // disconnected: not banned, it may only be on a slow link.
 const MAX_SEND_BUFFER_BYTES: number = 2 * MAX_BATCH_BYTES;
 
-// Messages that carry blocks or transactions (2, 4, 6) are binary WebSocket frames: the type byte, then the list in
-// its binary encoding (encoding.ts). The others are small and stay JSON text frames: {"type": n, "data": "<json>"}.
+// Messages that carry blocks, headers or transactions (2, 4, 6, 11) are binary WebSocket frames: the type byte, then
+// the list in its binary encoding (encoding.ts). The others are small and stay JSON text frames: {"type": n, "data": "<json>"}.
 enum MessageType {
     QUERY_LATEST = 0,               // -> RESPONSE_BLOCKCHAIN
     // 1 was QUERY_ALL (whole chain in one message): removed, use QUERY_BLOCKS
@@ -47,13 +47,18 @@ enum MessageType {
     HELLO = 7,                      // data: Hello. First message on every connection, in both directions
     QUERY_PEERS = 8,                // -> RESPONSE_PEERS
     RESPONSE_PEERS = 9,             // data: string[], up to MAX_SHARED_PEERS dialable ws:// URLs
+    QUERY_HEADERS = 10,             // data: {"from": blockIndex} or {"locator": LocatorEntry[]} -> RESPONSE_HEADERS
+    RESPONSE_HEADERS = 11,          // binary: up to MAX_HEADERS 88-byte headers, from "from" or just after the fork point
 }
+
+// Headers per RESPONSE_HEADERS: 176 KB.
+const MAX_HEADERS = 2000;
 
 // The handshake. Both sides send HELLO first and process nothing else until the other's arrives: peers on another
 // protocol version or another chain (genesis) are disconnected instead of misunderstanding each other quietly.
 // 2: blocks and transactions in their binary encoding; 3: proportional difficulty retarget; 4: announcements carry the
-// chain's total work, and the chain with the most work wins.
-const PROTOCOL_VERSION = 4;
+// chain's total work, and the chain with the most work wins; 5: headers-first sync.
+const PROTOCOL_VERSION = 5;
 const HELLO_TIMEOUT_MS = 5000;
 const nodeId: string = randomBytes(16).toString('hex'); // random per run: spots a connection to ourselves
 const publicUrl: string | undefined = process.env.P2P_URL; // where other nodes can dial us, if anywhere
@@ -159,13 +164,24 @@ class Message {
     public data: any;
 }
 
-// A download of a peer's chain in progress. blocks = our own chain up to the fork point, then the peer's blocks
-// received so far, each one checked against the previous (links, hash, PoW, difficulty); full tx validation
-// runs in replaceChain at the end. null until the first batch tells us where the fork point is.
+// A sync with one peer, headers first. Phase 1 streams the peer's 88-byte headers from the last block we share (the
+// fork point), checking each one's proof of work, difficulty and timestamps as it arrives and keeping only the last 11:
+// memory stays flat however long the chain. Only if the headers carry more work than our chain does phase 2 download
+// the blocks. A chain that extends ours is added block by block, each one validated in full as it arrives, so nothing
+// piles up. A fork (it replaces some of our blocks) is held until its last block and then validated by replaceChain:
+// holding it costs memory, but its headers already proved more work than ours since the fork point, which takes real
+// hash power to fake. (Before, every block of a claimed chain was held until the end, and a fork from genesis at
+// difficulty 0 cost nothing to make: enough of it ran a node out of memory.)
 interface ChainSync {
-    claimed: bigint;  // the total work the peer announced: we download until we have it
-    work: bigint;     // the total work of `blocks`
-    blocks: Block[] | null;
+    claimed: bigint;          // the total work the peer announced
+    phase: 'headers' | 'blocks';
+    fork: number | null;      // the last block we share; null until the first headers arrive
+    forkHash: string;
+    window: BlockHeader[];    // the last 11 headers checked (ours up to the fork, then the peer's)
+    work: bigint;             // our chain's work up to the fork, plus every header checked
+    target: number;           // phase 2: the index of the last header, where the download ends
+    next: number;             // phase 2: the next block to ask for
+    blocks: Block[] | null;   // phase 2, a fork: our chain up to the fork point, then the peer's blocks so far
 }
 
 // One of our blocks, so a peer can find the last block we have in common (the fork point).
@@ -360,6 +376,7 @@ const JSONToObject = <T>(data: string): T => {
 
 const BINARY_MESSAGES = new Set<number>([
     MessageType.RESPONSE_BLOCKCHAIN, MessageType.RESPONSE_TRANSACTION_POOL, MessageType.RESPONSE_BLOCKS,
+    MessageType.RESPONSE_HEADERS,
 ]);
 
 // Untrusted input: only {type: <known MessageType that isn't binary>, data: string | null} is accepted.
@@ -378,7 +395,8 @@ const parseBinaryMessage = (bytes: Buffer): Message | null => {
     try {
         const payload = bytes.subarray(1);
         const data = type === MessageType.RESPONSE_TRANSACTION_POOL ? decodeTransactions(payload)
-            : type === MessageType.RESPONSE_BLOCKCHAIN ? decodeAnnouncement(payload) : decodeBlocks(payload);
+            : type === MessageType.RESPONSE_BLOCKCHAIN ? decodeAnnouncement(payload)
+            : type === MessageType.RESPONSE_HEADERS ? decodeHeaders(payload) : decodeBlocks(payload);
         return {type, data};
     } catch (e) {
         log.debug('Undecodable message', {type: MessageType[type], reason: e.message});
@@ -437,6 +455,19 @@ const initMessageHandler = (ws: WebSocket) => {
                 }
                 case MessageType.RESPONSE_BLOCKS:
                     handleBlocksResponse(ws, message.data);
+                    break;
+                case MessageType.QUERY_HEADERS: {
+                    const from = startOfBlocksQuery(JSONToObject(message.data));
+                    if (from === null) {
+                        log.debug('Invalid header request', {peer: peerName(ws), data: String(message.data).slice(0, 80)});
+                        penalize(ws, 10, 'invalid QUERY_HEADERS');
+                        break;
+                    }
+                    write(ws, responseHeadersMsg(from));
+                    break;
+                }
+                case MessageType.RESPONSE_HEADERS:
+                    handleHeadersResponse(ws, message.data);
                     break;
                 case MessageType.QUERY_TRANSACTION_POOL:
                     write(ws, responseTransactionPoolMsg());
@@ -524,10 +555,13 @@ const blockLocator = (chain: Block[]): LocatorEntry[] => {
     return locator;
 };
 
-const queryLocatorMsg = (): Message => ({
-    'type': MessageType.QUERY_BLOCKS,
-    'data': JSON.stringify({locator: blockLocator(getBlockchain())})
+const queryHeadersMsg = (query: {locator: LocatorEntry[]} | {from: number}): Message => ({
+    'type': MessageType.QUERY_HEADERS,
+    'data': JSON.stringify(query)
 });
+
+const responseHeadersMsg = (from: number): Uint8Array =>
+    binaryMessage(MessageType.RESPONSE_HEADERS, encodeHeaders(getBlockchain().slice(from, from + MAX_HEADERS)));
 
 // Where the answer to a QUERY_BLOCKS starts; null if the query is malformed. For a locator: right after the first
 // entry that is also in our chain (the fork point), or past our tip (nothing to send) if no entry is.
@@ -624,34 +658,126 @@ const handleBlockchainResponse = (ws: WebSocket, announcement: Announcement) => 
     }
 };
 
-// Start (or resume) downloading the peer's chain. The first request carries a locator, so the peer answers from
-// just after our last block in common; later requests continue from the first block we don't have yet.
-// Resuming re-asks for the same batch, so a lost or stalled response heals on the next announcement.
+// Start (or resume) a sync with this peer. Resuming re-asks for the same batch, so a lost or stalled response heals on
+// the peer's next announcement.
 const requestChain = (ws: WebSocket, claimedWork: bigint) => {
     let sync = syncs.get(ws);
     if (sync === undefined) {
-        sync = {claimed: claimedWork, work: 0n, blocks: null};
+        sync = {claimed: claimedWork, phase: 'headers', fork: null, forkHash: '', window: [], work: 0n, target: 0, next: 0,
+            blocks: null};
         syncs.set(ws, sync);
         syncLog.info('Syncing chain from peer', {peer: peerName(ws), ours: getLatestBlock().index,
             work: getOurChainWork().toString(), claimed: claimedWork.toString()});
     } else if (claimedWork > sync.claimed) {
         sync.claimed = claimedWork;
     }
-    write(ws, sync.blocks === null ? queryLocatorMsg() : queryBlocksMsg(sync.blocks.length));
+    askNext(ws, sync);
 };
 
-// Cheap per-block checks while downloading, so a peer can't feed us endless junk: the block must
+const askNext = (ws: WebSocket, sync: ChainSync): void => {
+    if (sync.phase === 'blocks') {
+        write(ws, queryBlocksMsg(sync.next));
+    } else if (sync.fork === null) {
+        write(ws, queryHeadersMsg({locator: blockLocator(getBlockchain())})); // the answer starts after the fork point
+    } else {
+        write(ws, queryHeadersMsg({from: sync.window[sync.window.length - 1].index + 1}));
+    }
+};
+
+// Phase 1: the peer's headers, checked as they stream in.
+const handleHeadersResponse = (ws: WebSocket, headers: BlockHeader[]) => {
+    const sync = syncs.get(ws);
+    if (sync === undefined || sync.phase !== 'headers') {
+        syncLog.debug('Ignored headers nobody asked for', {peer: peerName(ws)});
+        return;
+    }
+    if (sync.fork === null) {
+        if (headers.length === 0) {
+            headersDone(ws, sync); // nothing after the blocks we share: no more work than ours
+            return;
+        }
+        // The answer to our locator starts right after the fork point, which must be a block we hold. Our own blocks
+        // up to there (already validated) are the start of the window; that the first header really links to them is
+        // checked below, like every other header.
+        const first = headers[0], chain = getBlockchain();
+        if (first.index < 1 || first.index > chain.length) {
+            syncLog.debug('Sync aborted: the answer does not start right after a block we hold', {peer: peerName(ws), first: first.index});
+            penalize(ws, 20, 'sync answer not after a block we hold');
+            syncs.delete(ws);
+            return;
+        }
+        sync.fork = first.index - 1;
+        sync.forkHash = chain[sync.fork].hash;
+        sync.window = chain.slice(Math.max(0, sync.fork - 10), sync.fork + 1);
+        sync.work = getOurChainWork() - getChainWork(chain.slice(sync.fork + 1));
+        syncLog.debug('Found the last block in common with the peer', {peer: peerName(ws), fork: sync.fork});
+    } else if (headers.length > 0 && headers[0].index !== sync.window[sync.window.length - 1].index + 1) {
+        syncLog.debug('Ignored stale or out-of-order headers', {peer: peerName(ws)});
+        return;
+    }
+    for (const header of headers) {
+        if (!isValidNextHeader(header, sync.window)) {
+            syncLog.debug('Sync aborted: invalid header', {peer: peerName(ws), number: header.index});
+            penalize(ws, 50, 'invalid header during sync');
+            syncs.delete(ws);
+            return;
+        }
+        sync.window.push(header);
+        if (sync.window.length > 11) {
+            sync.window.shift();
+        }
+        sync.work += blockWork(header);
+    }
+    if (headers.length === MAX_HEADERS) {
+        askNext(ws, sync); // a full batch: there may be more
+    } else {
+        headersDone(ws, sync); // the peer's tip
+    }
+};
+
+// All the peer's headers are checked. More work than ours: download the blocks. Otherwise stop here, and if the peer
+// claimed more work than ours but its headers don't carry it, it pays 50 points: an honest peer never claims work it
+// doesn't have. (If our chain grew during the sync, the claim no longer beats ours, and no one is at fault.)
+const headersDone = (ws: WebSocket, sync: ChainSync): void => {
+    if (sync.fork === null || sync.work <= getOurChainWork()) {
+        syncs.delete(ws);
+        if (sync.work < sync.claimed && sync.claimed > getOurChainWork()) {
+            syncLog.debug('The peer served less work than it claimed', {peer: peerName(ws), claimed: sync.claimed.toString(),
+                served: sync.work.toString()});
+            penalize(ws, 50, 'served less work than it claimed');
+        } else {
+            syncLog.debug('The peer\'s chain has no more work than ours', {peer: peerName(ws)});
+        }
+        return;
+    }
+    const chain = getBlockchain();
+    if (chain[sync.fork]?.hash !== sync.forkHash) {
+        syncLog.debug('Sync stopped: our chain changed meanwhile', {peer: peerName(ws)}); // the next announcement restarts it
+        syncs.delete(ws);
+        return;
+    }
+    sync.phase = 'blocks';
+    sync.target = sync.window[sync.window.length - 1].index;
+    sync.next = sync.fork + 1;
+    sync.blocks = sync.fork === chain.length - 1 ? null : chain.slice(0, sync.fork + 1);
+    syncLog.info('Headers checked: downloading blocks', {peer: peerName(ws), fork: sync.fork, to: sync.target,
+        mode: sync.blocks === null ? 'extend our chain' : 'replace our blocks after the fork'});
+    askNext(ws, sync);
+};
+
+// Cheap per-block checks while downloading a fork, so a peer can't feed us endless junk: the block must
 // extend the downloaded prefix and carry real proof of work at the difficulty that prefix requires.
-const extendsSync = (sync: ChainSync, block: Block): boolean => {
-    if (!isValidBlockStructure(block) || block.index !== sync.blocks.length) {
+const extendsSync = (blocks: Block[], block: Block): boolean => {
+    if (!isValidBlockStructure(block) || block.index !== blocks.length) {
         return false;
     }
-    return isValidNewBlock(block, sync.blocks[sync.blocks.length - 1]) && followsChainRules(block, sync.blocks);
+    return isValidNewBlock(block, blocks[blocks.length - 1]) && followsChainRules(block, blocks);
 };
 
+// Phase 2: the blocks.
 const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
     const sync = syncs.get(ws);
-    if (sync === undefined) {
+    if (sync === undefined || sync.phase !== 'blocks') {
         syncLog.debug('Ignored blocks nobody asked for', {peer: peerName(ws)});
         return;
     }
@@ -660,56 +786,62 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
         finishSync(ws, sync);
         return;
     }
-    if (sync.blocks === null) {
-        // The answer to our locator starts right after the fork point, which must be a block we hold. Our own
-        // chain up to there (already fully validated) becomes the prefix; only the blocks after it are downloaded.
-        // That the first block really links to the prefix is checked below, like every other block (extendsSync).
-        const first = receivedBlocks[0], chain = getBlockchain();
-        if (first == null || !Number.isSafeInteger(first.index) || first.index < 1 || first.index > chain.length) {
-            syncLog.debug('Sync aborted: the answer does not start right after a block we hold', {peer: peerName(ws), first: first?.index});
-            penalize(ws, 20, 'sync answer not after a block we hold');
-            syncs.delete(ws);
-            return;
-        }
-        sync.blocks = chain.slice(0, first.index);
-        sync.work = getChainWork(sync.blocks);
-        syncLog.debug('Found the last block in common with the peer', {peer: peerName(ws), fork: first.index - 1});
-    }
-    if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
+    if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.next) {
         syncLog.debug('Ignored stale or out-of-order blocks', {peer: peerName(ws)});
         return;
     }
+    const from = sync.next;
     for (const block of receivedBlocks) {
-        if (!extendsSync(sync, block)) {
-            syncLog.debug('Sync aborted: invalid block', {peer: peerName(ws), number: block?.index});
-            penalize(ws, 50, 'invalid block during sync');
-            syncs.delete(ws);
-            return;
+        if (sync.next > sync.target) {
+            break; // beyond the headers we checked
         }
-        sync.blocks.push(block);
+        if (sync.blocks === null) {
+            // Extending our chain: validated in full and added at once.
+            if (!addBlockToChain(block)) {
+                syncs.delete(ws);
+                if (block.previousHash !== getLatestBlock().hash) {
+                    syncLog.debug('Sync stopped: our chain changed meanwhile', {peer: peerName(ws)});
+                } else {
+                    syncLog.debug('Sync aborted: invalid block', {peer: peerName(ws), number: block.index});
+                    penalize(ws, 50, 'invalid block during sync');
+                }
+                return;
+            }
+        } else {
+            if (!extendsSync(sync.blocks, block)) {
+                syncLog.debug('Sync aborted: invalid block', {peer: peerName(ws), number: block?.index});
+                penalize(ws, 50, 'invalid block during sync');
+                syncs.delete(ws);
+                return;
+            }
+            sync.blocks.push(block);
+        }
+        sync.next++;
     }
-    sync.work += getChainWork(receivedBlocks);
-    syncLog.info('Downloaded blocks', {peer: peerName(ws), from: receivedBlocks[0].index, to: sync.blocks.length - 1});
-    if (sync.work < sync.claimed) {
-        write(ws, queryBlocksMsg(sync.blocks.length));
+    syncLog.info('Downloaded blocks', {peer: peerName(ws), from, to: sync.next - 1, target: sync.target});
+    if (sync.next <= sync.target) {
+        askNext(ws, sync);
     } else {
         finishSync(ws, sync);
     }
 };
 
-// The download is over: the peer's chain reached the work it claimed, or it has no more blocks. Switch if that chain
-// has more work than ours (replaceChain validates it in full). A chain that turns out invalid, or that falls short of
-// the work its peer claimed while that claim beat ours, costs the peer 50 points: an honest peer never claims work it
-// doesn't have. (Our chain may have grown during the download: then the peer's is lighter, and that is no one's fault.)
+// The blocks are in (or the peer stopped sending them). Blocks that extended our chain are already ours; a fork is
+// validated in full now, and replaces our blocks after the fork point if it has more work. A fork that turns out
+// invalid costs the peer 50 points, and so does one whose blocks fall short of the work its headers carried.
 const finishSync = (ws: WebSocket, sync: ChainSync): void => {
     syncs.delete(ws);
-    const outcome = sync.blocks === null ? 'lighter' : replaceChain(sync.blocks); // full validation (txs, UTXOs)
+    if (sync.blocks === null) {
+        syncLog.info('Synced with peer', {peer: peerName(ws), number: getLatestBlock().index, hash: short(getLatestBlock().hash)});
+        broadcast(responseLatestMsg());
+        return;
+    }
+    const outcome = replaceChain(sync.blocks); // full validation (txs, UTXOs) + the most-work rule
     if (outcome === 'invalid') {
         penalize(ws, 50, 'invalid chain');
-    } else if (outcome === 'lighter' && sync.work < sync.claimed && sync.claimed > getOurChainWork()) {
-        syncLog.debug('The peer served less work than it claimed', {peer: peerName(ws), claimed: sync.claimed.toString(),
-            served: sync.work.toString()});
-        penalize(ws, 50, 'served less work than it claimed');
+    } else if (outcome === 'lighter' && getChainWork(sync.blocks) < sync.work && sync.work > getOurChainWork()) {
+        syncLog.debug('The peer\'s blocks fall short of its headers', {peer: peerName(ws)});
+        penalize(ws, 50, 'served blocks short of its headers');
     }
 };
 

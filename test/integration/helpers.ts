@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
 import { join } from 'node:path';
 import { addressFromSeed, childSeed, newSeed } from '../../src/crypto.js';
-import { encodeAnnouncement, encodeBlock, encodeBlocks, encodeTransaction, encodeTransactions } from '../../src/encoding.js';
+import { encodeAnnouncement, encodeBlock, encodeBlocks, encodeHeaders, encodeTransaction, encodeTransactions } from '../../src/encoding.js';
 import { getTransactionId, signTxIn, Transaction, TxIn, TxOut, UnspentTxOut } from '../../src/transaction.js';
 
 export interface TestNode {
@@ -57,9 +57,31 @@ export const bytes = (x: any): number =>
     Array.isArray(x) ? x.reduce((n, item) => n + bytes(item), 0) : ('data' in x ? encodeBlock(x) : encodeTransaction(x)).length;
 
 // Blocks and transactions travel between peers as binary frames: the message type, then the encoded list.
-export const RESPONSE_BLOCKCHAIN = 2, RESPONSE_TRANSACTION_POOL = 4, RESPONSE_BLOCKS = 6;
+export const RESPONSE_BLOCKCHAIN = 2, RESPONSE_TRANSACTION_POOL = 4, QUERY_BLOCKS = 5, RESPONSE_BLOCKS = 6;
+export const QUERY_HEADERS = 10, RESPONSE_HEADERS = 11;
 export const sendBlocks = (ws: WebSocket, type: number, blocks: unknown[]): void =>
     ws.send(Buffer.concat([Buffer.of(type), encodeBlocks(blocks)]));
+// The 88-byte headers of these blocks, as a RESPONSE_HEADERS.
+export const sendHeaders = (ws: WebSocket, blocks: unknown[]): void =>
+    ws.send(Buffer.concat([Buffer.of(RESPONSE_HEADERS), encodeHeaders(blocks)]));
+
+// Answer a node's QUERY_HEADERS and QUERY_BLOCKS from `chain()`, the way a node would: from the block after the first
+// locator entry it holds, or from "from". Returns the queries, as {type, ...query}, in the order they came.
+export const serveChain = (ws: WebSocket, chain: () => { hash: string }[]): { type: number, [key: string]: any }[] => {
+    const queries: { type: number, [key: string]: any }[] = [];
+    ws.on('message', (raw: Buffer, isBinary) => {
+        if (isBinary) { return; }
+        const m = JSON.parse(raw.toString());
+        if (m.type !== QUERY_HEADERS && m.type !== QUERY_BLOCKS) { return; }
+        const q = JSON.parse(m.data), blocks = chain();
+        queries.push({ type: m.type, ...q });
+        const hit = q.locator?.find((e: any) => blocks[e.index]?.hash === e.hash);
+        const from = q.locator ? (hit ? hit.index + 1 : blocks.length) : q.from;
+        if (m.type === QUERY_HEADERS) { sendHeaders(ws, blocks.slice(from, from + 2000)); }
+        else { sendBlocks(ws, RESPONSE_BLOCKS, blocks.slice(from)); }
+    });
+    return queries;
+};
 // Announce `block` as our tip, claiming a chain with `work` in total (by default far more than any test chain has).
 export const announce = (ws: WebSocket, block: unknown, work: bigint = 1n << 200n): void =>
     ws.send(Buffer.concat([Buffer.of(RESPONSE_BLOCKCHAIN), encodeAnnouncement(work, [block])]));
@@ -158,7 +180,7 @@ export const rawPeer = async (n: TestNode, hello: Record<string, unknown> | null
     ws.on('error', () => { /* expected when the node closes us */ });
     await new Promise((resolve) => ws.once('open', resolve));
     if (hello !== null) {
-        const data = { protocol: 4, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
+        const data = { protocol: 5, genesis, nodeId: randomBytes(16).toString('hex'), ...hello };
         ws.send(JSON.stringify({ type: 7, data: JSON.stringify(data) }));
     }
     return ws;

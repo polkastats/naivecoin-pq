@@ -89,6 +89,8 @@ const run = async () => {
     assert.equal(chainB[height].hash, chainA[height].hash);
     const batches = (B.log.match(/Downloaded blocks/g) || []).length;
     assert.ok(batches >= 2, `expected several batches, got ${batches}`);
+    assert.match(B.log, /Headers checked: downloading blocks .*mode="extend our chain"/, 'added as they came, none held');
+    assert.doesNotMatch(B.log, /Switched to a heavier chain/);
     assert.doesNotMatch(B.log, /connection failed/, 'no connection was dropped (e.g. 1009 message too big)');
     console.log(`chain: ${height + 1} blocks, ${bytes(chainA)} bytes, synced by B in ${batches} batches`);
 };

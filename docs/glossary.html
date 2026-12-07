@@ -107,6 +107,8 @@
 <dd>Breaking the code on purpose to confirm a test fails, proving the test actually tests something. <a href="09-migration-lessons.html#test-the-test">Ch. 9</a></dd>
 <dt>Nonce</dt>
 <dd>The number a miner increments until the block hash meets the difficulty. <a href="02-proof-of-work.html#mining">Ch. 2</a></dd>
+<dt>Headers-first sync</dt>
+<dd>Downloading a peer's block headers (88 bytes each) before its blocks: the proof of work and the total work can be checked without any transaction, so a chain with less work than ours costs no memory and no block download. <a href="07-p2p-network.html#paginated-sync">Ch. 7</a></dd>
 <dt>Paginated sync</dt>
 <dd>Downloading a peer's chain in batches of up to 4&nbsp;MiB (<code>QUERY_BLOCKS</code> / <code>RESPONSE_BLOCKS</code>), checking each block on arrival. <a href="07-p2p-network.html#paginated-sync">Ch. 7</a></dd>
 <dt>Proof of work</dt>

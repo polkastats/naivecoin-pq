@@ -14,6 +14,8 @@
 //   output      = address 33 | amount u64
 //   block       = index u32 | previousHash 32 | timestamp u64 | difficulty u32 | nonce u64 | u32 nTx | nTx x transaction
 //   announcement = work | u32 nBlocks | nBlocks x block    (protocol v4: a peer's latest block and its chain's work)
+//   header      = index u32 | previousHash 32 | timestamp u64 | dataHash 32 | difficulty u32 | nonce u64
+//                 (88 bytes: exactly what the block hash covers; protocol v5, for headers-first sync)
 //   work        = u8 n | n bytes, big-endian, no leading zero byte (0 is n = 0)
 //
 // Runs in the browser too (the wallet measures its transactions with it): noble and crypto.ts only.
@@ -31,6 +33,22 @@ export interface EncodedBlock {
   index: number; hash: string; previousHash: string; timestamp: number; data: EncodedTx[]; difficulty: number;
   nonce: number;
 }
+export interface EncodedHeader {
+  index: number; hash: string; previousHash: string; timestamp: number; dataHash: string; difficulty: number;
+  nonce: number;
+}
+
+// Each block's data hash, remembered: a header needs it, and computing it encodes every transaction of the block.
+// (Blocks are never changed once made.)
+const dataHashes = new WeakMap<object, string>();
+const dataHashOf = (block: { data: unknown }): string => {
+  let hash = dataHashes.get(block);
+  if (hash === undefined) {
+    hash = transactionsHash(block.data);
+    dataHashes.set(block, hash);
+  }
+  return hash;
+};
 
 // The witness type byte: which keys and signatures follow, and therefore how many bytes.
 const WITNESS_NONE = 0;
@@ -128,6 +146,17 @@ const putBlock = (out: Out, value: unknown, what: string): void => {
   putList(out, block.data, putTransaction, `${what}.data`);
 };
 
+const putHeader = (out: Out, value: unknown, what: string): void => {
+  const block = value as Record<string, unknown>;
+  if (block == null || typeof block !== 'object') fail(`${what}: expected a block`);
+  putInt(out, block.index, 4, `${what}.index`);
+  putHex(out, block.previousHash, 32, `${what}.previousHash`);
+  putInt(out, block.timestamp, 8, `${what}.timestamp`);
+  putHex(out, dataHashOf(block as { data: unknown }), 32, `${what}.dataHash`);
+  putInt(out, block.difficulty, 4, `${what}.difficulty`);
+  putInt(out, block.nonce, 8, `${what}.nonce`);
+};
+
 // A chain's total work: a non-negative integer of up to 64 bytes, in as few bytes as it takes.
 const MAX_WORK_BYTES = 64;
 const putWork = (out: Out, work: unknown, what: string): void => {
@@ -208,7 +237,17 @@ const getBlock = (r: Reader): EncodedBlock => {
   const data = getList(r, getTransaction);
   const dataHash = bytesToHex(sha256(r.bytes.subarray(start, r.at)));
   const hash = blockHasher(index, previousHash, timestamp, dataHash, difficulty)(nonce);
-  return { index, hash, previousHash, timestamp, data, difficulty, nonce };
+  const block = { index, hash, previousHash, timestamp, data, difficulty, nonce };
+  dataHashes.set(block, dataHash);
+  return block;
+};
+
+// The hash is SHA-256 of the 88 bytes themselves: a header can't claim another hash.
+const getHeader = (r: Reader): EncodedHeader => {
+  const start = r.at;
+  const index = getInt(r, 4, 'index'), previousHash = getHex(r, 32), timestamp = getInt(r, 8, 'timestamp');
+  const dataHash = getHex(r, 32), difficulty = getInt(r, 4, 'difficulty'), nonce = getInt(r, 8, 'nonce');
+  return { index, hash: bytesToHex(sha256(r.bytes.subarray(start, r.at))), previousHash, timestamp, dataHash, difficulty, nonce };
 };
 
 const getWork = (r: Reader): bigint => {
@@ -259,6 +298,9 @@ export const decodeTransaction = decoder(getTransaction);
 export const decodeTransactions = decoder((r) => getList(r, getTransaction));
 export const decodeBlock = decoder(getBlock);
 export const decodeBlocks = decoder((r) => getList(r, getBlock));
+
+export const encodeHeaders = encoder((out, blocks, what) => putList(out, blocks, putHeader, what), 'headers');
+export const decodeHeaders = decoder((r) => getList(r, getHeader));
 
 export interface Announcement { work: bigint; blocks: EncodedBlock[] }
 export const encodeAnnouncement = (work: bigint, blocks: unknown[]): Uint8Array => {

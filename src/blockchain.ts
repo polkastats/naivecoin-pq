@@ -50,6 +50,10 @@ const genesisTransaction = {
     }]
 };
 
+// What the chain rules (difficulty, timestamps, proof of work) look at: a block without its transactions. Headers-first
+// sync checks a peer's chain in this form before downloading any of its blocks.
+type BlockHeader = Pick<Block, 'index' | 'hash' | 'previousHash' | 'timestamp' | 'difficulty' | 'nonce'>;
+
 const genesisBlock: Block = new Block(
     0, '0c818e5fbfafda9879b8c673ff7196463b81b4f1f9ce7f13a59628171e79ffa9', '0'.repeat(64), 1796550429,
     [genesisTransaction], 0, 0
@@ -83,8 +87,8 @@ const BLOCK_GENERATION_INTERVAL: number = 10;
 // in blocks
 const DIFFICULTY_ADJUSTMENT_INTERVAL: number = 10;
 
-const getDifficulty = (aBlockchain: Block[]): number => {
-    const latestBlock: Block = aBlockchain[aBlockchain.length - 1];
+const getDifficulty = (aBlockchain: BlockHeader[]): number => {
+    const latestBlock: BlockHeader = aBlockchain[aBlockchain.length - 1];
     if (latestBlock.index % DIFFICULTY_ADJUSTMENT_INTERVAL === 0 && latestBlock.index !== 0) {
         return getAdjustedDifficulty(latestBlock, aBlockchain);
     } else {
@@ -113,8 +117,8 @@ const doublingsOff = (timeTaken: number, timeExpected: number): number => {
 // so the step is the number of whole doublings the last interval was off by. Rounding toward zero leaves a dead band:
 // within 2x of the target nothing changes, because a 10-block interval is too noisy (+-32%) to act on less. (Upstream
 // moved one bit at most, so a new chain took ~200 blocks to climb from difficulty 0 to a 10 s block time.)
-const getAdjustedDifficulty = (latestBlock: Block, aBlockchain: Block[]) => {
-    const prevAdjustmentBlock: Block = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL];
+const getAdjustedDifficulty = (latestBlock: BlockHeader, aBlockchain: BlockHeader[]) => {
+    const prevAdjustmentBlock: BlockHeader = aBlockchain[aBlockchain.length - DIFFICULTY_ADJUSTMENT_INTERVAL];
     const timeExpected: number = BLOCK_GENERATION_INTERVAL * DIFFICULTY_ADJUSTMENT_INTERVAL;
     const timeTaken: number = latestBlock.timestamp - prevAdjustmentBlock.timestamp;
     // never below 0: '0'.repeat(-1) throws, which crashed mining after slow blocks at difficulty 0
@@ -349,7 +353,7 @@ const isValidNewBlock = (newBlock: Block, previousBlock: Block): boolean => {
 
 // The difficulty a block claims must be the one the chain before it requires; otherwise a miner
 // could claim difficulty 0 and collect a coinbase reward per hash.
-const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean => {
+const hasRequiredDifficulty = (newBlock: BlockHeader, chainBefore: BlockHeader[]): boolean => {
     const required = getDifficulty(chainBefore);
     if (newBlock.difficulty !== required) {
         log.debug('Invalid block: wrong difficulty', {number: newBlock.index, claims: newBlock.difficulty, required});
@@ -360,7 +364,7 @@ const hasRequiredDifficulty = (newBlock: Block, chainBefore: Block[]): boolean =
 
 // A chain's total work: how many hashes it is expected to have taken, the sum of 2^difficulty over its blocks. The
 // chain with the most work wins, not the one with the most blocks. BigInt, so comparisons are exact at any difficulty.
-const blockWork = (block: Block): bigint => 1n << BigInt(block.difficulty);
+const blockWork = (block: BlockHeader): bigint => 1n << BigInt(block.difficulty);
 const getChainWork = (chain: Block[]): bigint => chain.reduce((work, block) => work + blockWork(block), 0n);
 
 // Our chain's work, updated as blocks are added and recomputed after a switch to another chain.
@@ -375,19 +379,19 @@ const getOurChainWork = (): bigint => {
 };
 
 // At most a minute ahead of our clock. (How far back a timestamp may go is the median-time-past rule below.)
-const isValidTimestamp = (newBlock: Block, previousBlock: Block): boolean =>
+const isValidTimestamp = (newBlock: BlockHeader, previousBlock: BlockHeader): boolean =>
     newBlock.timestamp - 60 < getCurrentTimestamp();
 
 // Median time past: the median timestamp of the last 11 blocks. A block's timestamp may not be older, so miners can't
 // drag the chain's clock backwards to skew difficulty (upstream only required "within 60 s of the parent"). Bitcoin
 // requires strictly greater; with one-second timestamps and blocks seconds apart, "not older" is the workable version,
 // and a miner freezing time at the median only makes difficulty rise.
-const medianTimePast = (chainBefore: Block[]): number => {
+const medianTimePast = (chainBefore: BlockHeader[]): number => {
     const times = chainBefore.slice(-11).map((b) => b.timestamp).sort((a, b) => a - b);
     return times[Math.floor(times.length / 2)];
 };
 
-const isAfterMedianTimePast = (newBlock: Block, chainBefore: Block[]): boolean => {
+const isAfterMedianTimePast = (newBlock: BlockHeader, chainBefore: BlockHeader[]): boolean => {
     if (newBlock.timestamp < medianTimePast(chainBefore)) {
         log.debug('Invalid block: timestamp older than the median of the last 11 blocks', {number: newBlock.index, timestamp: newBlock.timestamp});
         return false;
@@ -396,7 +400,7 @@ const isAfterMedianTimePast = (newBlock: Block, chainBefore: Block[]): boolean =
 };
 
 // The rules a block must follow given the chain before it (beyond its own validity): difficulty and median time.
-const followsChainRules = (newBlock: Block, chainBefore: Block[]): boolean =>
+const followsChainRules = (newBlock: BlockHeader, chainBefore: BlockHeader[]): boolean =>
     hasRequiredDifficulty(newBlock, chainBefore) && isAfterMedianTimePast(newBlock, chainBefore);
 
 const hasValidHash = (block: Block): boolean => {
@@ -416,6 +420,26 @@ const hasValidHash = (block: Block): boolean => {
 const hashMatchesBlockContent = (block: Block): boolean => {
     const blockHash: string = calculateHashForBlock(block);
     return blockHash === block.hash;
+};
+
+// The next header of a chain being synced: what isValidNewBlock and followsChainRules check, minus the transactions.
+// (Its hash is computed from its own bytes, so it matches its contents by construction.) `chainBefore` needs only its
+// last 11 entries: the retarget looks 10 blocks back, the median time 11.
+const isValidNextHeader = (header: BlockHeader, chainBefore: BlockHeader[]): boolean => {
+    const previous = chainBefore[chainBefore.length - 1];
+    if (header.index !== previous.index + 1 || header.previousHash !== previous.hash) {
+        log.debug('Invalid header: does not link to the previous one', {number: header.index});
+        return false;
+    }
+    if (!isValidTimestamp(header, previous)) {
+        log.debug('Invalid header: timestamp too far in the future', {number: header.index, timestamp: header.timestamp});
+        return false;
+    }
+    if (!hashMatchesDifficulty(header.hash, header.difficulty)) {
+        log.debug('Invalid header: not enough proof of work', {number: header.index, difficulty: header.difficulty});
+        return false;
+    }
+    return followsChainRules(header, chainBefore);
 };
 
 const hashMatchesDifficulty = (hash: string, difficulty: number): boolean => {
@@ -589,8 +613,9 @@ const handleReceivedTransaction = (transaction: Transaction, mayVerify?: (inputs
     addToTransactionPool(transaction, getUnspentTxOuts(), mayVerify);
 };
 
+export type {BlockHeader};
 export {
-    Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
+    blockWork, isValidNextHeader, Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs, addressUsed, receiveAddress,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,
