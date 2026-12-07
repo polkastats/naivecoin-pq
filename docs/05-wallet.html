@@ -444,6 +444,21 @@ are public), when you'd pay this same account, when the fee is more than the amo
 (<a href="06-transaction-pool.html#double-spends-inside-the-pool">Chapter 6</a>). The page asks the pool first, then the
 chain, so a payment mined between the two questions still reads as confirmed.</li>
 </ul>
+<h3 id="contacts">Contacts</h3>
+<p>
+A contact is a name, an address and an optional note, kept in the wallet file and so encrypted: a list of who you pay
+says a lot. The send form's <em>To</em> picker lists contacts, then your other accounts (picking one fills in its next
+fresh address). The review names the contact.
+</p>
+<p>
+Contacts sit uneasily with fresh addresses. Everyone's wallet hands out a new address for every payment, so a saved
+address is only the <em>last</em> one that person gave. Paying it again works, but it links their payments, and if
+they have already spent from it, its public keys are on chain. So the list marks every contact whose address was already
+paid ("ask for a fresh address"), the review says to ask that person, and <em>Edit</em> takes the new one. A contact
+can't be one of your own addresses (your accounts are listed already), and an address with a typo in its checksum is
+refused here too. Restoring from the recovery phrase alone brings back accounts but not contacts: they are only in the
+wallet file, so export it now and then.
+</p>
 <h3 id="the-pages-own-defenses">The page's own defenses</h3>
 <p>
 A wallet page holds keys, so it gets the strictest headers a page can have (<code>src/main.ts</code>):

@@ -160,6 +160,8 @@
     <section id="send-section">
       <h2>Send</h2>
       <form id="send">
+        <label for="to-pick">To</label>
+        <select id="to-pick"><option value="">Type an address below, or choose a contact or one of your accounts…</option></select>
         <div class="grid">
           <div><label for="receiver">Receiver address</label><input id="receiver" class="mono" required autocomplete="off" spellcheck="false"></div>
           <div><label for="amount">Amount</label><div class="row nowrap"><input id="amount" type="number" min="1" step="1" required><button id="max" type="button">Max</button></div></div>
@@ -176,6 +178,23 @@
       </div>
       <h3 id="payments-title" hidden>Payments sent</h3>
       <ul id="payments" class="payments"></ul>
+    </section>
+
+    <section id="contacts-section">
+      <h2>Contacts</h2>
+      <p id="no-contacts" class="muted">No contacts yet. Save the people you pay, with a note if you like.</p>
+      <ul id="contacts" class="contacts"></ul>
+      <form id="contact-form">
+        <h3 id="contact-form-title">Add a contact</h3>
+        <div class="grid3">
+          <div><label for="contact-name">Name</label><input id="contact-name" maxlength="40" required autocomplete="off"></div>
+          <div><label for="contact-address">Address</label><input id="contact-address" class="mono" required autocomplete="off" spellcheck="false"></div>
+          <div><label for="contact-note">Note (optional)</label><input id="contact-note" maxlength="200" autocomplete="off"></div>
+        </div>
+        <div class="row gap"><button class="primary" type="submit">Save contact</button><button id="contact-cancel" type="button" hidden>Cancel</button></div>
+      </form>
+      <p class="muted">Wallets give a new address for every payment. A contact's address is the last one they gave you:
+      once it has been paid, ask them for a fresh one and update the contact.</p>
     </section>
 
     <section id="settings">

@@ -263,6 +263,57 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await useAccount(0);
     await waitFor('first account again', async () => (await text('hot-balance')) === '16', 30000);
 
+    // 7b. Contacts: kept encrypted in the wallet file, picked when paying. One whose address was already paid is marked.
+    const contactNames = (): Promise<string[]> => page(`[...document.querySelectorAll('#contacts li')].map((li) => li.dataset.name)`);
+    const contactText = (name: string) => page(`document.querySelector('#contacts li[data-name="${name}"]')?.textContent ?? ''`);
+    const contactButton = (name: string, label: string) =>
+        page(`[...document.querySelectorAll('#contacts li[data-name="${name}"] button')].find((b) => b.textContent === '${label}').click()`);
+    const addContact = async (name: string, address: string, note = '') => {
+        await fill({ 'contact-name': name, 'contact-address': address, 'contact-note': note });
+        await submit('contact-form');
+    };
+    const receiverValue = async (): Promise<string> => (await page(`document.getElementById('receiver').value`)).toLowerCase();
+    await addContact('Shop', checksumAddress(payee), 'coffee');
+    await waitFor('contact saved', async () => /Contact Shop saved/.test(await text('status')));
+    await waitFor('marked: already paid', async () => /coffee.*Already paid/.test(await contactText('Shop')));
+    await addContact('shop', addressFromSeed(newSeed()));
+    await waitFor('same name refused', async () => /already a contact called/.test(await text('status')));
+    await addContact('Typo', typo);
+    await waitFor('typo refused', async () => /has a typo/.test(await text('status')));
+    await addContact('Me', checksumAddress(hot));
+    await waitFor('own address refused', async () => /in this wallet/.test(await text('status')));
+    assert.deepEqual(await contactNames(), ['Shop']);
+
+    // Pay fills in the form; the review names the contact and says to ask Shop for a fresh address.
+    await contactButton('Shop', 'Pay');
+    assert.equal(await receiverValue(), payee);
+    await fill({ amount: '1' });
+    await submit('send');
+    await waitFor('review', async () => (await page(`document.getElementById('review').hidden`)) === false, 30000);
+    assert.match(await text('review-details'), /Shop: /);
+    assert.match(await text('review-warnings'), /ask Shop for a fresh one, and update the contact/);
+    await page(`document.getElementById('review-back').click()`);
+
+    // Shop gives a fresh address: update the contact, and the mark goes.
+    await contactButton('Shop', 'Edit');
+    await fill({ 'contact-address': checksumAddress(addressFromSeed(newSeed())) });
+    await submit('contact-form');
+    await waitFor('contact updated', async () => /Contact Shop updated/.test(await text('status')));
+    await waitFor('no longer marked', async () => !/Already paid/.test(await contactText('Shop')) && /coffee/.test(await contactText('Shop')));
+
+    // The picker also lists this wallet's other accounts: their next fresh address.
+    await page(`(() => { const s = document.getElementById('to-pick'); s.value = 'account:1'; s.dispatchEvent(new Event('change')); })()`);
+    await waitFor('a fresh address of the other account', async () =>
+        (await receiverValue()) === addressFromSeed(childSeed(accountSeed(seed, 1), 1)), 30000);
+    await fill({ receiver: '', amount: '' });
+
+    // Removing asks first.
+    await addContact('Temp', checksumAddress(addressFromSeed(newSeed())));
+    await waitFor('temp saved', async () => (await contactNames()).includes('Temp'));
+    await page(`window.confirm = () => true`);
+    await contactButton('Temp', 'Remove');
+    await waitFor('temp removed', async () => !(await contactNames()).includes('Temp'));
+
     // 8. Lock and unlock: a wrong password is refused, the right one opens the same wallet.
     await page(`document.getElementById('lock').click()`);
     await waitFor('locked', () => shown('unlock'));
@@ -275,6 +326,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await ready();
     assert.equal(await text('hot-balance'), '16');
     assert.deepEqual(await accountNames(), ['Account 1', 'Rainy day'], 'accounts are in the wallet file');
+    assert.deepEqual(await contactNames(), ['Shop'], 'and contacts');
 
     // 9. Showing the recovery phrase, and changing the password, ask for the password again.
     await page(`document.getElementById('show-phrase').click()`);
@@ -305,6 +357,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await ready();
     assert.equal(await text('hot-balance'), '16');
     assert.deepEqual(await accountNames(), ['Account 1', 'Rainy day']);
+    assert.deepEqual(await contactNames(), ['Shop'], 'contacts come with the file');
 
     await page(`window.confirm = () => true; document.getElementById('forget').click()`);
     await waitFor('removed again', () => shown('welcome'));
@@ -316,6 +369,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     assert.equal(await text('hot-balance'), '16');
     assert.equal(await addr('hot-address'), hotAt(5), 'the same wallet, found again from its phrase alone');
     assert.deepEqual(await accountNames(), ['Account 1', 'Account 2'], 'the used second account is found too (its name was only in the file)');
+    assert.deepEqual(await contactNames(), [], 'contacts are in the file, not the phrase');
 
     // 11. The page's headers: the strictest policy, and the page above ran without a single violation of it.
     const headers = (await fetch(`http://127.0.0.1:${A.http}/wallet/`)).headers;
