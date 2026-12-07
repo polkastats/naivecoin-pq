@@ -138,6 +138,8 @@ td.num, th.num { text-align: right; }
 .hot { color: var(--hot); }
 .cold { color: var(--cold); }
 .badge.mine { background: var(--good); color: #fff; }
+.badge.warn { background: var(--warn); color: #fff; }
+.grow { flex: 1; min-width: 16em; }
 .pager { display: flex; justify-content: space-between; margin-top: 12px; }
 .error { color: var(--bad); }
 .error:empty { display: none; }

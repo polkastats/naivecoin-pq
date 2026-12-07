@@ -94,7 +94,7 @@ All sizes are binary bytes.
 
 | Limit | Value | Reasoning |
 |---|---|---|
-| `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **12 inputs** (64,830 B; 6 when it counted hex JSON). That covers normal payments; a wallet holding many small UTXOs must consolidate first. Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
+| `MAX_TX_BYTES` (`transaction.ts`) | 64 KiB | Fits **12 inputs** (64,830 B; 6 when it counted hex JSON). That covers normal payments; a wallet holding many small UTXOs must consolidate first, which the wallets do past 8 hot coins (#128). Enforced in `validateTransaction`, so it binds the pool **and** mined blocks. |
 | `MAX_BLOCK_BYTES` (`blockchain.ts`) | 1 MiB | 191 typical txs (1,047,781 B), ~2.2 s to validate on a laptop (191 × 11.5 ms; measured 1.1–3.1 s depending on the laptop's power state): safely under the 10 s block interval. |
 | `POOL_EXPIRY_MS` (`transactionPool.ts`) | 1 hour | A transaction waits at most this long, then is dropped and its coins are free again; before, one that no miner took waited forever (#83). A waiting transaction can also be replaced by one spending the same coins with at least its fee plus max(1, `MIN_RELAY_FEE`). |
 | `MAX_POOL_BYTES` (`transactionPool.ts`) | 4 MiB | About 4 blocks (~770 payments) waiting; equal to `MAX_BATCH_BYTES`, so the whole pool fits in one message to a peer that asks. A full pool evicts what pays the least per byte, or refuses. `/mineBlock` fills each block within `MAX_BLOCK_BYTES`, highest fee per byte first. |

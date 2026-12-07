@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { accountSeed, addressFromSeed, checksumAddress, childSeed, coldAddressFromSeed, newSeed } from '../../src/crypto.js';
 import { seedToPhrase } from '../../src/keystore.js';
-import { Transaction, UnspentTxOut } from '../../src/transaction.js';
-import { get, makeNode, post, sleep, startNode, waitFor } from '../integration/helpers.js';
+import { Transaction, TxOut, UnspentTxOut } from '../../src/transaction.js';
+import { get, makeNode, post, sleep, startNode, txFrom, waitFor } from '../integration/helpers.js';
 
 const browserPath = [
     process.env.CHROME_PATH,
@@ -468,6 +468,30 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await waitFor('own address', async () => (await view()) === 'address');
     assert.match(await text('address'), /Yours.*Account 1 · hot.*all spent/s);
     assert.deepEqual(pageErrors, [], 'no errors in the explorer');
+
+    // 12b. Many coins: nine payments of 1 to fresh addresses of this account. The overview offers to combine them, and
+    // the review says what that shows on the chain. Afterwards one coin holds them, less the fee.
+    await page(`location.hash = '#overview'`);
+    const [source] = (await get(A, '/myUnspentTransactionOutputs')).filter((u: UnspentTxOut) => u.amount >= 9);
+    const ninePayments = txFrom(A.seed, source, [...Array(9).keys()].map((i) => new TxOut(hotAt(5 + i), 1)));
+    assert.equal((await post(A, '/transaction', ninePayments)).status, 200);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    await page(`document.getElementById('refresh').click()`);
+    await waitFor('the offer to combine', () => shown('combine-row'), 30000);
+    assert.equal(await text('hot-balance'), '25');
+    const held = Number((await text('combine-text')).match(/holds (\d+) hot coins/)![1]);
+    assert.ok(held > 8, `${held} coins`);
+    await page(`document.getElementById('combine').click()`);
+    await waitFor('the combine review', async () => (await view()) === 'send' && (await page(`document.getElementById('review').hidden`)) === false, 30000);
+    assert.match(await text('review-details'), new RegExp(`Combine${Math.min(held, 12)} coins into one`));
+    assert.match(await text('review-warnings'), /belong to one wallet/);
+    await page(`document.getElementById('confirm-send').click()`);
+    await waitFor('combined', async () => /^Combined \d+ coins into \d+/.test(await status()), 30000);
+    assert.equal(await view(), 'overview');
+    await waitFor('no more offer', async () => !(await shown('combine-row')), 30000);
+    assert.equal((await post(A, '/mineBlock')).status, 200);
+    await refresh('24', await text('cold-balance'));
+    assert.deepEqual(pageErrors, [], 'no errors while combining');
 
     // 13. An old explorer link opens the same view in the wallet page: locked now (a new page), so without the names.
     await page(`location.href = '/explorer/#tx/${firstPayment}'`);

@@ -10,7 +10,7 @@ import {addToTransactionPool, getTransactionPool, minRelayFee, updateTransaction
 import {appendBlock, blocksFile, loadBlocks, saveChain, setAsideBlocks} from './storage.js';
 import {hexToBinary, takeWithinBudget} from './util.js';
 import {
-    createTransaction, findUnspentTxOuts, freshAddress, getBalance, getSeedFromWallet, Kind, UsedCheck,
+    createConsolidation, createTransaction, findUnspentTxOuts, freshAddress, getBalance, getSeedFromWallet, Kind, UsedCheck,
 } from './wallet.js';
 
 const log = logger('chain');
@@ -310,6 +310,21 @@ const findBlock = async (index: number, previousHash: string, data: Transaction[
 const getAccountBalance = (): number => getBalance(getSeedFromWallet(), 'hot', getUnspentTxOuts(), addressUsed());
 
 const getColdBalance = (): number => getBalance(getSeedFromWallet(), 'cold', getUnspentTxOuts(), addressUsed());
+
+// AUTO_CONSOLIDATE=1 (main.ts): merge the node's hot coins once they pile up (a miner's coinbases), up to 12 into one.
+// It pays at least 1, so that other miners take it too. Null when there is nothing to merge.
+const consolidateCoins = (): Transaction | null => {
+    const tx = createConsolidation(getSeedFromWallet(), getUnspentTxOuts(), getTransactionPool(), Math.max(1, minRelayFee),
+        addressUsed());
+    if (tx === null) {
+        return null;
+    }
+    addToTransactionPool(tx, getUnspentTxOuts());
+    logger('wallet').info('Combined coins', {id: short(tx.id), coins: tx.txIns.length, amount: tx.txOuts[0].amount,
+        bytes: getTxSize(tx)});
+    broadcastTransactions([tx]);
+    return tx;
+};
 
 // The node's own payments pay at least its own pool minimum, so it never refuses what it sends.
 const sendTransaction = (address: string, amount: number, fromCold = false, fee: number = minRelayFee): Transaction => {
@@ -691,7 +706,7 @@ const handleReceivedTransaction = (transaction: Transaction, mayVerify?: (inputs
 
 export type {BlockHeader};
 export {
-    blockWork, getCurrentTimestamp, isTooFarAhead, isValidNextHeader, MAX_FUTURE_SECONDS, Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
+    blockWork, consolidateCoins, getCurrentTimestamp, isTooFarAhead, isValidNextHeader, MAX_FUTURE_SECONDS, Block, getBlockchain, getUnspentTxOuts, getLatestBlock, sendTransaction,
     generateRawNextBlock, generateNextBlock, generatenextBlockWithTransaction,
     handleReceivedTransaction, getMyUnspentTransactionOutputs, addressUsed, receiveAddress,
     getAccountBalance, getColdBalance, isValidBlockStructure, loadStoredChain, findBlock, startMining, spentOutputs,

@@ -3,7 +3,7 @@ import _ from 'lodash';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {
-    addressUsed, Block, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance,
+    addressUsed, Block, consolidateCoins, generateNextBlock, generatenextBlockWithTransaction, generateRawNextBlock, getAccountBalance,
     getBlockchain, getColdBalance, getDifficulty, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction,
     loadStoredChain, MAX_BLOCK_BYTES, receiveAddress, sendTransaction, startMining
 } from './blockchain.js';
@@ -435,6 +435,17 @@ logger('wallet').info('Wallet ready', {receive: receiveAddress('hot'), cold: rec
     balance: getAccountBalance(), coldBalance: getColdBalance()});
 if (process.env.MINE === '1') {
     startMining();
+}
+// AUTO_CONSOLIDATE=1: merge the node's hot coins once it holds more than 8 (wallet.ts), checked every block interval.
+// A miner gains a coin with every block, and one payment can spend at most 12.
+if (process.env.AUTO_CONSOLIDATE === '1') {
+    setInterval(() => {
+        try {
+            consolidateCoins();
+        } catch (e) {
+            logger('wallet').warn('Could not combine coins', {error: e.message});
+        }
+    }, 10 * 1000).unref();
 }
 
 // A status line every minute, like Substrate's: enough to see that a quiet node is alive and in step.

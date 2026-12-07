@@ -135,21 +135,29 @@ const INPUT_BYTES: Record<Kind, number> = {
 };
 const maxInputs = (kind: Kind): number => Math.floor((MAX_TX_BYTES - 100) / INPUT_BYTES[kind]);
 
+// Payments merge coins (many in, one change out); receiving is what adds them, one per payment, faucet payout or mined
+// block. A wallet holding more spendable hot coins than this merges them before a payment can meet the 12-input limit
+// unawares: a payment also spends further coins (pickCoins), and a node with AUTO_CONSOLIDATE=1 merges them itself
+// (createConsolidation). The browser wallet does the same, and offers to combine. Wallet policy, not a consensus rule.
+// Cold coins are only ever spent as payments need: they're meant to stay put, and SLH-DSA signs slowly.
+const CONSOLIDATE_ABOVE = 8;
+
 // Coins covering `amount`, in the order given. Spending reveals an address's public keys, so all of an address's coins
 // go together when they fit in one transaction: none is left behind keys that are now public. (Usually an address
 // holds one coin; more only if a payer reused it, or for a wallet from before fresh addresses.) An address with more
-// coins than fit gives only as many as the amount needs.
-const pickCoins = (amount: number, coins: UnspentTxOut[], limit: number) => {
+// coins than fit gives only as many as the amount needs. With `sweep`, further whole addresses follow, oldest first,
+// as long as they fit: coins merged into the change (Bitcoin Core's coin selection does the same when fees are low).
+const pickCoins = (amount: number, coins: UnspentTxOut[], limit: number, sweep = false) => {
     const byAddress = new Map<string, UnspentTxOut[]>();
     for (const coin of coins) {
         byAddress.has(coin.address) ? byAddress.get(coin.address).push(coin) : byAddress.set(coin.address, [coin]);
     }
+    const groups = [...byAddress.values()];
     const picked: UnspentTxOut[] = [];
     let total = 0;
-    for (const group of byAddress.values()) {
-        if (total >= amount) {
-            break;
-        }
+    let next = 0;
+    for (; next < groups.length && total < amount; next++) {
+        const group = groups[next];
         const whole = picked.length + group.length <= limit;
         for (const coin of group) {
             if (picked.length === limit || (!whole && total >= amount)) {
@@ -157,6 +165,12 @@ const pickCoins = (amount: number, coins: UnspentTxOut[], limit: number) => {
             }
             picked.push(coin);
             total += coin.amount;
+        }
+    }
+    for (; sweep && total >= amount && next < groups.length; next++) {
+        if (picked.length + groups[next].length <= limit) {
+            picked.push(...groups[next]);
+            total += groups[next].reduce((sum, c) => sum + c.amount, 0);
         }
     }
     if (total < amount) {
@@ -190,31 +204,60 @@ const createTransaction = (receiverAddress: string, amount: number, seed: string
     }
 
     const kind: Kind = fromCold ? 'cold' : 'hot';
+    const {coins, indexOf} = spendableCoins(seed, kind, unspentTxOuts, txPool, used);
+    const sweep = kind === 'hot' && coins.length > CONSOLIDATE_ABOVE;
+    const {includedUnspentTxOuts, leftOverAmount} = pickCoins(amount + fee, coins, maxInputs(kind), sweep);
+    const txOuts = [new TxOut(receiverAddress, amount)];
+    if (leftOverAmount > 0) {
+        txOuts.push(new TxOut(freshAddress(seed, kind, used, [receiverAddress]), leftOverAmount));
+    }
+    return signedTransaction(seed, includedUnspentTxOuts, txOuts, indexOf, unspentTxOuts);
+};
+
+// The wallet's coins of one kind that no pool transaction spends yet, oldest address first, and each address's index.
+const spendableCoins = (seed: string, kind: Kind, unspentTxOuts: UnspentTxOut[], txPool: Transaction[], used: UsedCheck) => {
     const indexOf = new Map(walletAddresses(seed, kind, used).map((address, index) => [address, index]));
     const coins = filterTxPoolTxs(unspentTxOuts.filter((u) => indexOf.has(u.address)), txPool)
         .sort((a, b) => indexOf.get(a.address) - indexOf.get(b.address));
-    const {includedUnspentTxOuts, leftOverAmount} = pickCoins(amount + fee, coins, maxInputs(kind));
+    return {coins, indexOf};
+};
 
+const signedTransaction = (seed: string, spent: UnspentTxOut[], txOuts: TxOut[], indexOf: Map<string, number>,
+                           unspentTxOuts: UnspentTxOut[]): Transaction => {
     const tx: Transaction = new Transaction();
-    tx.txIns = includedUnspentTxOuts.map((unspentTxOut) => {
+    tx.txIns = spent.map((unspentTxOut) => {
         const txIn: TxIn = new TxIn();
         txIn.txOutId = unspentTxOut.txOutId;
         txIn.txOutIndex = unspentTxOut.txOutIndex;
         return txIn;
     });
-    tx.txOuts = [new TxOut(receiverAddress, amount)];
-    if (leftOverAmount > 0) {
-        tx.txOuts.push(new TxOut(freshAddress(seed, kind, used, [receiverAddress]), leftOverAmount));
-    }
+    tx.txOuts = txOuts;
     tx.id = getTransactionId(tx);
 
     // Each input is signed with the keys of the address it spends.
     tx.txIns.forEach((txIn: TxIn, index: number) => {
-        const owner = childSeed(seed, indexOf.get(includedUnspentTxOuts[index].address));
+        const owner = childSeed(seed, indexOf.get(spent[index].address));
         txIn.witness = signTxIn(tx, index, owner, unspentTxOuts);
     });
     return tx;
 };
 
-export {createTransaction, deleteWallet, findUnspentTxOuts, freshAddress, getBalance, getSeedFromWallet, initWallet,
+// Merge the oldest spendable hot coins, as many as fit in one transaction (whole addresses), into one coin at a fresh
+// address, less the fee. Null unless the wallet holds more than CONSOLIDATE_ABOVE of them (or they don't cover the
+// fee). It links the merged addresses on the chain as one wallet's, which spending them later would do anyway.
+const createConsolidation = (seed: string, unspentTxOuts: UnspentTxOut[], txPool: Transaction[], fee: number,
+                             used: UsedCheck = paidIn(unspentTxOuts, txPool)): Transaction | null => {
+    const {coins, indexOf} = spendableCoins(seed, 'hot', unspentTxOuts, txPool, used);
+    if (coins.length <= CONSOLIDATE_ABOVE) {
+        return null;
+    }
+    const {includedUnspentTxOuts, leftOverAmount: total} = pickCoins(0, coins, maxInputs('hot'), true);
+    if (includedUnspentTxOuts.length < 2 || total <= fee) {
+        return null;
+    }
+    return signedTransaction(seed, includedUnspentTxOuts, [new TxOut(freshAddress(seed, 'hot', used), total - fee)],
+        indexOf, unspentTxOuts);
+};
+
+export {CONSOLIDATE_ABOVE, createConsolidation, createTransaction, deleteWallet, findUnspentTxOuts, freshAddress, getBalance, getSeedFromWallet, initWallet,
     walletAddresses};
