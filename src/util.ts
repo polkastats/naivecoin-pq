@@ -70,6 +70,27 @@ const normalizeIp = (ip: string): string => ip.startsWith('::ffff:') ? ip.slice(
 
 const isLoopback = (ip: string): boolean => ip === '::1' || ip.startsWith('127.');
 
+// Whether a host (a name or an IP address, as in a URL) is on a private network: loopback, private and link-local
+// ranges, carrier-grade NAT, unique-local IPv6, and names that only resolve inside a network (localhost, *.local,
+// *.internal, and single-label names like Docker's service names). An unparsable host counts as private: refused.
+// Names that resolve publicly to a private address are not caught: this looks at the text only.
+const isPrivateHost = (host: string): boolean => {
+    const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+    if (h === '') {
+        return true;
+    }
+    const v4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (v4) {
+        const [a, b] = [Number(v4[1]), Number(v4[2])];
+        return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+            || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+    }
+    if (h.includes(':')) {
+        return h === '::1' || h === '::' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h);
+    }
+    return !h.includes('.') || /\.(localhost|local|internal|lan|home\.arpa)$/.test(h);
+};
+
 // The group an address belongs to, for per-address limits and bans: an IPv4 address itself, an IPv6 address by its /64.
 // One subscriber usually gets a whole /64, 18 quintillion addresses: counted one by one, a single home connection could
 // fill every slot and shrug off every ban. "2001:db8:0:1::5" -> "2001:db8:0:1::/64".
@@ -84,4 +105,4 @@ const ipGroup = (ip: string): string => {
     return words.slice(0, 4).map((w) => (parseInt(w, 16) || 0).toString(16)).join(':') + '::/64';
 };
 
-export {hexToBinary, ipGroup, isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket};
+export {hexToBinary, ipGroup, isLoopback, isPrivateHost, normalizeIp, sendWithin, takeWithinBudget, tokenBucket};

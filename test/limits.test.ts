@@ -8,7 +8,7 @@ import {
     Transaction, TxIn, TxOut, UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
-import { ipGroup, sendWithin, takeWithinBudget } from '../src/util.js';
+import { ipGroup, isPrivateHost, sendWithin, takeWithinBudget } from '../src/util.js';
 import { createTransaction } from '../src/wallet.js';
 
 const seedA = newSeed(), addrA = getAddressFromSeed(seedA), addrB = getAddressFromSeed(newSeed());
@@ -100,5 +100,15 @@ test('ipGroup: an IPv4 address is its own group; an IPv6 address counts by its /
     assert.notEqual(ipGroup('2001:db8:0:2::5'), ipGroup('2001:db8:0:1::5'), 'the next /64 is another group');
     assert.equal(ipGroup('2001:db8::1'), '2001:db8:0:0::/64');
     assert.equal(ipGroup('::1'), '0:0:0:0::/64');
+});
+
+test('isPrivateHost: private, loopback and local hosts are; public addresses and names are not', () => {
+    for (const host of ['localhost', 'node1', 'nas.local', 'db.internal', '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255',
+        '192.168.1.5', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', '[::1]', 'fd12::1', 'fe80::1', '::ffff:10.0.0.1', '']) {
+        assert.equal(isPrivateHost(host), true, host);
+    }
+    for (const host of ['203.0.113.9', '172.32.0.1', '8.8.8.8', 'seed.example.com', '2001:db8::1', '[2001:db8::1]']) {
+        assert.equal(isPrivateHost(host), false, host);
+    }
 });
 
