@@ -249,9 +249,27 @@ points for invalid data:
 </table>
 </div>
 <p>
-At 100 points the peer is disconnected and its IP banned for <code>BAN_SECONDS</code> (default an hour). At most 4
-inbound connections may come from one IP. Loopback peers, this machine, are disconnected but never banned or capped:
-a local attacker is outside the threat model, and on a test machine every honest node connects from localhost too.
+At 100 points the peer is disconnected and its <strong>address group</strong> banned for <code>BAN_SECONDS</code>
+(default an hour). At most 4 inbound connections may come from one group. A group is an IPv4 address, or an IPv6
+<code>/64</code>: one home connection usually gets a whole <code>/64</code>, 2<sup>64</sup> addresses, so counting IPv6
+addresses one by one let a single subscriber take every slot and shrug off every ban. Loopback peers, this machine,
+are disconnected but never banned or capped: a local attacker is outside the threat model, and on a test machine every
+honest node connects from localhost too.
+</p>
+<p id="full-slots">
+Capping each group isn't enough on its own: eight IPv4 addresses could still take all 32 inbound slots, and a full node
+used to refuse everyone else, so new users couldn't join through it. Now a full node makes room. It drops one inbound
+peer, chosen so that whoever fills the slots mostly displaces themselves:
+</p>
+<ul>
+<li>never one of the 8 peers that most recently brought a block or transaction the node accepted, nor one of the 8
+longest connected: a flood of new connections can't push out peers that have proven useful or stayed long;</li>
+<li>of the rest, the youngest connection from the address group with the most connections.</li>
+</ul>
+<p>
+Bitcoin's eviction works along the same lines, with more criteria. An attacker with many groups can still churn the
+unprotected slots, but can't keep the network's useful peers out, nor a newcomer: the newcomer always gets a slot, if
+only until the next one arrives.
 </p>
 <p>
 Transactions earn <strong>no points</strong>, on purpose. An honest peer that relays its pool right after a block sends

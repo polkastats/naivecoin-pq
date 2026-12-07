@@ -359,7 +359,7 @@ validates sets it aside and starts again from genesis (<a href="01-blockchain.ht
 <tr><td><code>test/encoding.test.ts</code></td><td>Binary encoding: exact round trips (ids and block hashes recomputed), sizes from the layout, every malformed field refused with its name, truncated data, trailing bytes, unknown witness types, unsafe amounts, random corruption never yields a second encoding; 88-byte headers whose hash is the block hash; the chain work in announcements, one encoding per value</td></tr>
 <tr><td><code>test/log.test.ts</code></td><td>The logger: level specs (global and per module, unknown values refused), filtering, the line format, field quoting and truncation</td></tr>
 <tr><td><code>test/pool.test.ts</code></td><td>Duplicates and double spends refused before any signature check; the verification budget; a token bucket charging several tokens; the outpoint index, and a UTXO set frozen once indexed</td></tr>
-<tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read</td></tr>
+<tr><td><code>test/limits.test.ts</code></td><td>Twelve vs thirteen inputs, oversized blocks, malformed blocks, filling a byte budget, dropping a peer that doesn't read, address groups (IPv6 by <code>/64</code>)</td></tr>
 </tbody>
 </table>
 </div>
@@ -383,6 +383,7 @@ ones.
 <tr><td>Gossip</td><td>Each new payment reaches a peer as a message with just that transaction, never the whole pool</td></tr>
 <tr><td>Lying peer during sync</td><td>Announces block 1000, answers with headers beyond the node's chain, an unlinked header, a header claiming difficulty 30 with no work behind it: each sync aborted, chain untouched</td></tr>
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer, a peer serving invalid headers and a peer replaying a mined but invalid block: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick API requests but never for the wallet's and explorer's files (all through the LAN address)</td></tr>
+<tr><td>Full inbound slots</td><td>32 peers take every inbound slot and the youngest brings a block; a 33rd still gets in, and only the youngest peer that brought nothing is dropped</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
 <tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback; the admin API refuses other host names (DNS rebinding), the public API doesn't</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
