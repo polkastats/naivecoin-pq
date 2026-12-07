@@ -38,7 +38,11 @@ const addressAt = (seed: string, kind: Kind, index: number): string => {
         const address = kind === 'hot' ? addressFromSeed(child) : coldAddressFromSeed(child);
         addresses.push(address);
         if (seed === cachedSeed) {
-            appendFileSync(cacheLocation, `${kind} ${address}\n`);
+            try {
+                appendFileSync(cacheLocation, `${kind} ${address}\n`);
+            } catch {
+                // only a cache (a full disk, say): derived again on the next start
+            }
         }
     }
     return addresses[index];
