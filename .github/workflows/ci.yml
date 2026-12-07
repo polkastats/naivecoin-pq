@@ -42,7 +42,7 @@ jobs:
           for i in $(seq 1 30); do curl -fsS localhost:8080/info > /dev/null 2>&1 && break; sleep 1; done
           curl -fsS localhost:8080/info | grep -q '"height":0'
           curl -fsS -o /dev/null localhost:8080/wallet/
-          curl -fsS -o /dev/null localhost:8080/explorer/
+          test "$(curl -s -o /dev/null -w '%{redirect_url}' localhost:8080/explorer/)" = http://localhost:8080/wallet/
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/balance)" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/)" = 302
           # Through Docker's port mapping every request comes from the gateway address, so the per-client limit

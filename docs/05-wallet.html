@@ -413,6 +413,9 @@ grouped into views, one on screen at a time:
 progress. <em>Send</em>: the form and its review. <em>Receive</em>: the two fresh addresses to give out.</li>
 <li><strong>Manage.</strong> <em>Contacts</em>, <em>Accounts</em>, and <em>Backup &amp; security</em>: export, the
 recovery phrase, the password, and removing the wallet from this browser.</li>
+<li><strong>Explorer.</strong> <em>Blocks</em> and a search box: the chain itself
+(<a href="10-running-and-testing.html#the-explorer">Chapter 10</a>). It is public, so it works before a wallet is
+unlocked, or exists; the other views lead to the welcome or unlock screen until then.</li>
 </ul>
 <p>
 The view is named in the URL's fragment (<code>#send</code>, <code>#receive</code>, …), so the browser's back and
@@ -422,6 +425,22 @@ while closed it is out of the keyboard's way. Messages appear at the bottom of t
 message, the others fade after a few seconds. After a payment is signed and sent, the overview opens, where its
 progress shows; a contact's <em>Pay</em> opens Send with the address filled in.
 </p>
+<h3 id="the-chain-in-context">The chain, in context</h3>
+<p>
+A node keeps no explorer database: the explorer asks the node each time, and shows that node's chain. So it lives in
+the wallet, where the chain is what the wallet's numbers mean:
+</p>
+<ul>
+<li><strong>Whose addresses.</strong> Unlocked, the explorer marks this wallet's addresses (account and kind) and its
+contacts', on outputs and on inputs. An input names no address: the explorer hashes the public keys in its witness,
+exactly as an address is made. The wallet knows the addresses of the accounts opened this session.</li>
+<li><strong>How settled.</strong> A transaction says whether it waits in the pool or is in a block, and how many blocks
+deep: its <em>confirmations</em>. The list of payments sent asks the same question, and says which block took each.</li>
+<li><strong>Where the coins are.</strong> The overview lists the account's coins, each linked to the transaction that
+paid it; Receive, the review and contacts link their addresses to the chain.</li>
+<li><strong>Is this node current?</strong> The menu shows the node's height, peers, pool and next difficulty. A node with
+no peers may be behind, and one still syncing is; the balances on screen are only as current as the node.</li>
+</ul>
 <h3 id="accounts">Accounts</h3>
 <p>
 One phrase can hold several separate wallets, <strong>accounts</strong>: savings apart from spending, say. Each has a
@@ -497,11 +516,13 @@ one in its log, and the test fails on any.
 </p>
 <p>
 <code>test/browser/wallet.test.ts</code> drives the real page in headless Chrome or Edge over the DevTools protocol. It
-moves an old plaintext seed into an encrypted wallet (password, phrase, check), finds its way with the menu (on a wide
-screen, and as a drawer on a phone-sized one), receives coins from the node, pays with
+uses the explorer before there is any wallet, moves an old plaintext seed into an encrypted wallet (password, phrase,
+check), finds its way with the menu (on a wide screen, and as a drawer on a phone-sized one), receives coins from the
+node, pays with
 hot coins, moves coins to a cold address and pays from there with an SLH-DSA signature made in the browser. Then it
 locks and unlocks, shows the phrase and changes the password, exports the file, and imports it again, and from the
-phrase. Along the way it checks that each payment received moves the page
+phrase. Last, in the explorer, it checks that a payment shows as confirmed, its sender and change named as this
+wallet's. Along the way it checks that each payment received moves the page
 to a fresh address, and that change goes to a fresh address of the kind spent. It also checks that the seed never shows
 up in the node's log.
 </p>

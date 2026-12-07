@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { sha3_256 } from '@noble/hashes/sha3.js';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils.js';
 import {
-    HybridWitness, SIZES, addressFromSeed, checksumAddress, keysFromSeed, newSeed, parseAddress, signHybrid, verifyHybrid, verifyWitness,
+    HybridWitness, SIZES, addressFromSeed, addressOfWitness, checksumAddress, coldAddressFromSeed, keysFromSeed, newSeed, parseAddress, signCold, signHybrid, verifyHybrid, verifyWitness,
 } from '../src/crypto.js';
 
 const seed = newSeed();
@@ -38,6 +38,15 @@ test('verifyWitness dispatches on the address version; unknown versions are inva
   assert.equal(verifyWitness(undefined as unknown as string, txA, w), false);
   assert.doesNotThrow(() => verifyWitness(address, txA, 'junk'));
   assert.equal(verifyWitness(address, txA, 'junk'), false);
+});
+
+test('addressOfWitness: the address an input spends from, as its public keys spell it; never throws', () => {
+  assert.equal(addressOfWitness(w), address);
+  assert.equal(addressOfWitness(signCold(seed, txA)), coldAddressFromSeed(seed));
+  assert.equal(addressOfWitness(null), null, 'a coinbase');
+  for (const bad of ['junk', {}, { ...w, ecPub: w.ecPub + '00' }, { ...w, pqPub: 'zz' }, { slhPub: 'ab' }, { slhPub: 7 }]) {
+    assert.equal(addressOfWitness(bad), null, JSON.stringify(bad).slice(0, 40));
+  }
 });
 
 test('valid hybrid signature is accepted', () => {

@@ -2,7 +2,7 @@
 // from the node's API and sends the node nothing but signed transactions. crypto.js is the node's own compiled
 // src/crypto.ts, so addresses, transaction ids and signatures are computed by exactly the code the node verifies with;
 // keystore.js (src/keystore.ts) is the encrypted wallet file; encoding.js (src/encoding.ts) measures a transaction the
-// way the node does.
+// way the node does; explorer.js shows the chain, with this wallet's names for its own and its contacts' addresses.
 //
 // The wallet is stored encrypted (the wallet file, under WALLET_KEY): the seed exists in clear only in memory, while
 // unlocked. Like the node's wallet (src/wallet.ts), it pays each address once: every payment received and every
@@ -11,6 +11,7 @@ import {
   accountSeed, addressFromSeed, checksumAddress, childSeed, coldAddressFromSeed, getTransactionId, newSeed, parseAddress, signCold, signHybrid,
 } from './crypto.js';
 import { encodeTransaction } from './encoding.js';
+import { chainInfo, EXPLORER_VIEWS, h, renderExplorer, searchTarget } from './explorer.js';
 import { createWallet, openWallet, passwordProblem, phraseToSeed, sealWallet, seedToPhrase } from './keystore.js';
 
 const WALLET_KEY = 'naivecoin-pq-wallet';  // the encrypted wallet file, as JSON
@@ -27,7 +28,7 @@ let current = 0;      // the account on screen
 const derivedFor = new Map(); // per account: its addresses so far, { hot: [], cold: [] }, by index
 let wallet = null;    // { hot, cold }: per address, in index order, { address, index, used, unspentTxOuts }
 let plan = null;      // a payment chosen and on review, not signed yet
-const payments = [];  // this session's payments: { id, amount, to, state: 'waiting' | 'confirmed' | 'dropped' }
+const payments = [];  // this session's payments: { id, amount, to, state: 'waiting' | 'confirmed' | 'dropped', block }
 
 const api = async (path, body) => {
   const res = await fetch(path, body === undefined ? undefined
@@ -51,39 +52,130 @@ const paint = () => new Promise((resolve) => setTimeout(resolve, 30)); // let th
 const walletSeed = () => unlocked.data.seed;                 // what the recovery phrase spells
 const seed = () => accountSeed(walletSeed(), current);       // the current account's: its addresses' parent
 
-// One screen at a time; the unlocked wallet is its own, with the menu.
-const SCREENS = ['insecure', 'welcome', 'migrate', 'set-password', 'phrase', 'verify', 'import', 'unlock', 'wallet-ui'];
-const show = (id) => {
-  for (const s of SCREENS) { $(s).hidden = s !== id; }
-  const open = id === 'wallet-ui';
-  document.body.classList.toggle('unlocked', open);
-  $('sidebar').hidden = !open;
-  $('menu').hidden = !open;
-  if (!open) { setMenu(false); }
-};
+// ---- what is on screen: screens, the wallet's views, the explorer ---------------------------------------------------
+// The URL's fragment names a view: a wallet view (#send, …) or an explorer view (#blocks, #tx/<id>, …), so links, back
+// and forward work. The explorer is public: it works for anyone. While the wallet is locked, its views lead to the
+// "gate": the screen of creating, importing or unlocking a wallet that is in progress.
 
-// ---- views and the menu ----------------------------------------------------------------------------------------------
-// The unlocked wallet shows one view at a time, named in the URL's fragment (#send, …): links, back and forward work.
-// On a narrow screen the menu is a drawer: it closes on a choice, on Escape and on the backdrop.
-
+const SCREENS = ['insecure', 'welcome', 'migrate', 'set-password', 'phrase', 'verify', 'import', 'unlock'];
 const VIEWS = ['overview', 'send', 'receive', 'contacts', 'accounts', 'security'];
-const viewFromHash = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview');
+let gate = 'welcome';
 
-const showView = (view, focus = false) => {
-  for (const v of VIEWS) { $(`view-${v}`).hidden = v !== view; }
-  for (const a of document.querySelectorAll('#sidebar a[data-view]')) {
-    if (a.dataset.view === view) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
-  }
-  document.body.dataset.view = view;
+const fragment = () => decodeURIComponent(location.hash.slice(1)).split('/');
+
+// One thing in the main area: a screen, a wallet view, or 'explorer'.
+const display = (id) => {
+  for (const s of SCREENS) { $(s).hidden = s !== id; }
+  $('wallet-ui').hidden = !VIEWS.includes(id);
+  for (const v of VIEWS) { $(`view-${v}`).hidden = v !== id; }
+  $('view-explorer').hidden = id !== 'explorer';
   setMenu(false);
   window.scrollTo(0, 0);
+};
+const markMenu = (item) => {
+  for (const a of document.querySelectorAll('#sidebar a[data-view]')) {
+    if (a.dataset.view === item) { a.setAttribute('aria-current', 'page'); } else { a.removeAttribute('aria-current'); }
+  }
+};
+
+// A step of creating, importing or unlocking a wallet. It becomes the gate, and the URL stops naming an explorer view.
+const show = (id) => {
+  gate = id;
+  if (EXPLORER_VIEWS.includes(fragment()[0])) { history.pushState(null, '', location.pathname); }
+  display(id);
+  markMenu(null);
+  document.body.dataset.view = id;
+};
+
+const showView = (view, focus = false) => {
+  display(view);
+  markMenu(view);
+  document.body.dataset.view = view;
   if (focus) { $(`view-${view}`).querySelector('h2').focus(); } // where a screen reader starts reading
 };
 const go = (view) => {
   if (location.hash !== `#${view}`) { history.pushState(null, '', `#${view}`); }
   showView(view);
 };
-addEventListener('hashchange', () => { if (unlocked) { showView(viewFromHash(), true); } });
+
+// The explorer's view, asked of the node each time: it keeps nothing. Only the latest request's answer is shown.
+let explorerRun = 0;
+const showExplorer = async (name, arg, focus) => {
+  display('explorer');
+  markMenu(name === 'blocks' ? 'blocks' : null);
+  delete document.body.dataset.view;
+  const run = ++explorerRun;
+  $('explorer-error').textContent = '';
+  $('explorer').replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+  try {
+    const nodes = await renderExplorer(name, arg, labelFor);
+    if (run !== explorerRun) { return; }
+    $('explorer').replaceChildren(...[nodes].flat(2));
+    document.body.dataset.view = name;
+    if (focus) { $('explorer').querySelector('h2').focus(); }
+  } catch (e) {
+    if (run !== explorerRun) { return; }
+    $('explorer').replaceChildren();
+    $('explorer-error').textContent = e.message;
+    document.body.dataset.view = 'error';
+  }
+  refreshChain();
+};
+
+const route = (focus = false) => {
+  const [name, arg] = fragment();
+  if (EXPLORER_VIEWS.includes(name)) {
+    showExplorer(name, arg, focus);
+  } else if (unlocked) {
+    showView(VIEWS.includes(name) ? name : 'overview', focus);
+  } else {
+    display(gate);
+    markMenu(null);
+    document.body.dataset.view = gate;
+  }
+};
+addEventListener('hashchange', () => route(true));
+
+// The wallet's names for an address, for the explorer: one of this wallet's (as far as it has looked: the accounts
+// opened this session) or a contact's. Null when locked.
+const labelFor = (address) => {
+  if (!unlocked) { return null; }
+  for (const [account, d] of derivedFor) {
+    if (d.hot.includes(address)) { return { mine: true, text: `${accountName(account)} · hot` }; }
+    if (d.cold.includes(address)) { return { mine: true, text: `${accountName(account)} · cold` }; }
+  }
+  const contact = contactFor(address);
+  return contact ? { mine: false, text: contact.name } : null;
+};
+
+$('search').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    location.hash = await searchTarget($('query').value);
+    $('query').value = '';
+  } catch (e) {
+    setStatus(e.message, 'bad');
+  }
+});
+
+// This node's view of the chain, in the menu: whether the balances on screen can be trusted to be current.
+const refreshChain = async () => {
+  let state = 'Node unreachable', kind = 'bad';
+  try {
+    const i = await chainInfo();
+    $('chain-height').textContent = String(i.height);
+    $('chain-peers').textContent = String(i.peers);
+    $('chain-pool').textContent = `${i.poolSize} tx${i.poolSize === 1 ? '' : 's'}`;
+    $('chain-difficulty').textContent = String(i.difficulty);
+    [state, kind] = i.syncing ? ['Syncing…', 'warn'] : i.peers === 0 ? ['No peers: may be behind', 'warn'] : ['Connected', 'good'];
+  } catch { /* shown as unreachable */ }
+  $('chain-state').textContent = state;
+  $('chain-dot').className = `dot ${kind}`;
+};
+setInterval(() => { if (document.visibilityState === 'visible') { refreshChain(); } }, 10 * 1000);
+
+// ---- the menu --------------------------------------------------------------------------------------------------------
+// On a narrow screen the menu is a drawer: it closes on a choice, on Escape and on the backdrop.
 
 const setMenu = (open) => {
   document.body.classList.toggle('menu-open', open);
@@ -93,7 +185,7 @@ const setMenu = (open) => {
 $('menu').addEventListener('click', () => {
   const open = !document.body.classList.contains('menu-open');
   setMenu(open);
-  if (open) { ($('sidebar').querySelector('[aria-current="page"]') ?? $('account')).focus(); }
+  if (open) { ($('sidebar').querySelector('[aria-current="page"]') ?? $('sidebar').querySelector('nav a')).focus(); }
 });
 $('backdrop').addEventListener('click', () => setMenu(false));
 document.addEventListener('keydown', (event) => {
@@ -256,6 +348,7 @@ $('unlock-form').addEventListener('submit', async (event) => {
 // Forget everything held in memory and on screen; the encrypted file stays.
 const lock = (message = '') => {
   unlocked = null;
+  setUnlocked(false);
   plan = null;
   payments.length = 0;
   renderPayments();
@@ -272,6 +365,8 @@ const lock = (message = '') => {
   $('settings-words').replaceChildren();
   $('settings-words').hidden = true;
   $('contacts').replaceChildren();
+  $('coins').replaceChildren();
+  $('no-coins').hidden = false;
   resetContactForm();
   $('reauth-form').hidden = true;
   $('send').reset();
@@ -455,9 +550,21 @@ const refresh = async () => {
   const sum = (kind) => wallet[kind].flatMap((a) => a.unspentTxOuts).reduce((s, u) => s + u.amount, 0);
   $('hot-address').textContent = checksumAddress(fresh('hot')); // as people should copy it: with its checksum
   $('cold-address').textContent = checksumAddress(fresh('cold'));
+  $('hot-address-link').href = `#address/${fresh('hot')}`;
+  $('cold-address-link').href = `#address/${fresh('cold')}`;
+  renderCoins();
   $('hot-balance').textContent = String(sum('hot'));
   $('cold-balance').textContent = String(sum('cold'));
   setFromBalances({ hot: sum('hot'), cold: sum('cold') });
+};
+
+// The overview's coins: each unspent output of this account, newest address first, with the transaction that paid it.
+const renderCoins = () => {
+  const coins = ['hot', 'cold'].flatMap((kind) => wallet[kind].flatMap((a) => a.unspentTxOuts.map((u) => ({ ...u, kind, index: a.index }))));
+  $('no-coins').hidden = coins.length > 0;
+  $('coins').replaceChildren(...coins.reverse().map((c) => h('li', {},
+    h('span', {}, h('b', {}, c.amount), ` ${c.kind}, address #${c.index}`),
+    h('a', { href: `#tx/${c.txOutId}` }, h('code', {}, `${c.txOutId.slice(0, 12)}…:${c.txOutIndex}`)))));
 };
 
 // The send form's "From" choice, with each kind's balance when known.
@@ -468,14 +575,22 @@ const setFromBalances = (balances) => {
   }
 };
 
+// The menu's wallet parts: the account picker and Lock.
+const setUnlocked = (open) => {
+  document.body.classList.toggle('unlocked', open);
+  $('account-pick').hidden = !open;
+  $('sidebar-foot').hidden = !open;
+};
+
 const openMain = async (u) => {
   unlocked = u;
   derivedFor.clear();
   lastActivity = Date.now();
-  show('wallet-ui');
-  showView(viewFromHash());
+  setUnlocked(true);
+  route(); // the view the URL names: the overview, unless it names another
   await useAccount(0);
   await renderContacts();
+  if (!$('view-explorer').hidden) { route(); } // again, now that the wallet knows its addresses: with its names for them
   document.body.dataset.ready = 'true';
   // Default the fee to what testnet miners ask (1), or more if this node asks more. A node that relays fee-0
   // payments may still find no miner that takes them; such a payment waits an hour in the pools, then is dropped.
@@ -567,8 +682,8 @@ const showReview = async (p) => {
     ['Total', String(p.amount + p.fee)],
     [`${p.kind === 'hot' ? 'Hot' : 'Cold'} balance after`, String(p.balance - p.amount - p.fee)],
   ];
-  $('review-details').replaceChildren(...rows.flatMap(([k, v]) =>
-    [Object.assign(document.createElement('dt'), { textContent: k }), Object.assign(document.createElement('dd'), { textContent: v })]));
+  $('review-details').replaceChildren(...rows.flatMap(([k, v]) => [h('dt', {}, k),
+    h('dd', {}, v, k === 'To' ? [' ', h('a', { href: `#address/${p.receiver}` }, 'on the chain')] : null)]));
   const warnings = [];
   if (info.used && mine === null) {
     const contact = contactFor(p.receiver);
@@ -626,7 +741,7 @@ const renderContacts = async () => {
     li.dataset.name = c.name;
     const left = document.createElement('div');
     left.append(Object.assign(document.createElement('div'), { className: 'who', textContent: c.name }),
-      Object.assign(document.createElement('code'), { textContent: checksumAddress(c.address) }));
+      h('a', { href: `#address/${c.address}` }, h('code', {}, checksumAddress(c.address))));
     if (c.note) { left.append(Object.assign(document.createElement('div'), { className: 'muted', textContent: c.note })); }
     if (paid.has(c.address)) {
       left.append(Object.assign(document.createElement('div'), { className: 'stale', textContent: 'Already paid: ask for a fresh address' }));
@@ -780,28 +895,31 @@ $('max').addEventListener('click', async () => {
 });
 
 // Each payment until a block includes it: waiting in the pool, then confirmed (or dropped: not mined within the
-// hour a pool keeps it, or replaced; its coins are then free again). Asked in that order, so a payment mined between
-// the two questions still reads as confirmed.
+// hour a pool keeps it, or replaced; its coins are then free again). The node answers both in one question.
 const STATE_TEXT = { waiting: 'waiting to be mined…', confirmed: 'confirmed', dropped: 'dropped, not mined: its coins are free again' };
+const stateText = (p) => (p.state === 'confirmed' ? `confirmed in block ${p.block}` : STATE_TEXT[p.state]);
 const renderPayments = () => {
   $('no-payments').hidden = payments.length > 0;
   $('payments').replaceChildren(...payments.map((p) => {
     const li = document.createElement('li');
-    const link = Object.assign(document.createElement('a'), { href: `/explorer/#tx/${p.id}`, textContent: p.id.slice(0, 12) + '…' });
-    li.append(`${p.amount} to ${checksumAddress(p.to).slice(0, 12)}…: ${STATE_TEXT[p.state]} `, link);
+    const link = Object.assign(document.createElement('a'), { href: `#tx/${p.id}`, textContent: p.id.slice(0, 12) + '…' });
+    const to = contactFor(p.to)?.name ?? `${checksumAddress(p.to).slice(0, 12)}…`;
+    li.append(`${p.amount} to ${to}: ${stateText(p)} `, link);
     li.dataset.state = p.state;
     return li;
   }));
 };
 const trackPayments = async () => {
-  const waiting = payments.filter((p) => p.state === 'waiting');
-  if (waiting.length === 0) { return; }
-  const pool = new Set((await api('/transactionPool')).map((t) => t.id));
   let changed = false;
-  for (const p of waiting.filter((x) => !pool.has(x.id))) {
-    const mined = (await fetch(`/transaction/${p.id}`)).ok;
-    p.state = mined ? 'confirmed' : 'dropped';
-    changed = true;
+  for (const p of payments.filter((x) => x.state === 'waiting')) {
+    const res = await fetch(`/transaction/${p.id}`); // where it stands: in the pool, in a block, or neither
+    if (res.status === 404) {
+      p.state = 'dropped';
+      changed = true;
+    } else if (res.ok) {
+      const tx = await res.json();
+      if (tx.block !== null) { Object.assign(p, { state: 'confirmed', block: tx.block.index }); changed = true; }
+    }
   }
   if (changed) {
     renderPayments();
@@ -845,12 +963,9 @@ for (const button of document.querySelectorAll('[data-copy]')) {
 // ---- start -------------------------------------------------------------------------------------------------------------
 
 $('origin').textContent = location.origin;
-if (!window.isSecureContext) {
-  show('insecure'); // creating or unlocking a wallet here would hand it to anyone on the network path
-} else if (localStorage.getItem(WALLET_KEY)) {
-  show('unlock');
-} else if (localStorage.getItem(LEGACY_KEY)) {
-  show('migrate');
-} else {
-  show('welcome');
-}
+// Creating or unlocking a wallet over an insecure page would hand it to anyone on the network path; the explorer, public,
+// works anyway.
+gate = !window.isSecureContext ? 'insecure'
+  : localStorage.getItem(WALLET_KEY) ? 'unlock' : localStorage.getItem(LEGACY_KEY) ? 'migrate' : 'welcome';
+route();
+refreshChain();
