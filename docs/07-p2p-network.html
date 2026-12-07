@@ -42,7 +42,7 @@ chapter covers the protocol, the defences, and the paginated sync that replaced 
 <li>The message types, binary frames, and how blocks are announced</li>
 <li>Handling hostile input: shape checks, size limits, no crashes</li>
 <li>Why "send me the whole chain" stopped working</li>
-<li>Paginated sync, starting at the fork point, and the per-block checks that keep it safe</li>
+<li>Paginated sync, headers first, starting at the fork point, and the checks that keep it safe</li>
 </ul>
 <ul class="files">
 <li><a href="https://github.com/polkastats/naivecoin-pq/blob/master/src/p2p.ts">src/p2p.ts</a></li>
@@ -54,8 +54,8 @@ chapter covers the protocol, the defences, and the paginated sync that replaced 
 <h2>The messages</h2>
 <p>
 The small messages are JSON text frames, <code>{"type": number, "data": string | null}</code>, with <code>data</code>
-itself a JSON string. The three that carry blocks or transactions (2, 4 and 6) are <strong>binary frames</strong>: one
-byte for the type, then the list in the binary encoding of <a href="08-costs.html#binary-encoding">Chapter 8</a> (a
+itself a JSON string. The four that carry blocks, headers or transactions (2, 4, 6 and 11) are <strong>binary
+frames</strong>: one byte for the type, then the list in the binary encoding of <a href="08-costs.html#binary-encoding">Chapter 8</a> (a
 4-byte count and the items). They're where the bytes are, and binary halves them.
 </p>
 <div class="table-wrap">
@@ -71,6 +71,8 @@ byte for the type, then the list in the binary encoding of <a href="08-costs.htm
 <tr><td>4</td><td><code>RESPONSE_TRANSACTION_POOL</code></td><td>binary: <code>Transaction[]</code></td><td>Pool gossip, up to 4&nbsp;MiB</td></tr>
 <tr><td>5</td><td><code>QUERY_BLOCKS</code></td><td><code>{"from": n}</code> or <code>{"locator": […]}</code></td><td>Ask for blocks starting at index <em>n</em>, or right after the last block we have in common</td></tr>
 <tr><td>6</td><td><code>RESPONSE_BLOCKS</code></td><td>binary: <code>[block n, n+1, …]</code></td><td>As many blocks as fit in 4&nbsp;MiB, at least one; empty if there's nothing to send</td></tr>
+<tr><td>10</td><td><code>QUERY_HEADERS</code></td><td><code>{"from": n}</code> or <code>{"locator": […]}</code></td><td>Ask for block headers, like <code>QUERY_BLOCKS</code></td></tr>
+<tr><td>11</td><td><code>RESPONSE_HEADERS</code></td><td>binary: <code>[header n, n+1, …]</code></td><td>Up to 2,000 headers of 88 bytes (176&nbsp;KB); fewer means that's the peer's tip</td></tr>
 </tbody>
 </table>
 </div>
@@ -332,11 +334,13 @@ blocks instead of never in practice. When a migration multiplies your data sizes
 would also have blocked any API call carrying a block.
 </div>
 
-<h2>Paginated sync</h2>
+<h2 id="paginated-sync">Paginated sync, headers first</h2>
 <p>
-The new protocol downloads a peer's chain in batches. The responder packs blocks into a 4&nbsp;MiB budget, always
-including at least one block (a block is at most 1&nbsp;MiB). The requester keeps per-peer state and asks for the next
-batch until it reaches the height the peer announced:
+The new protocol downloads a peer's chain in two phases. First the <strong>headers</strong>: 88 bytes per block, the
+exact bytes its hash covers, up to 2,000 per message. They are enough to check the chain's proof of work and to add up
+its work, without a single transaction. Only if that work beats ours come the <strong>blocks</strong>, in batches: the
+responder packs blocks into a 4&nbsp;MiB budget, always including at least one (a block is at most 1&nbsp;MiB), and the
+requester asks for the next batch until it reaches the last header:
 </p>
 <figure class="diagram" aria-labelledby="sync-cap">
 <svg viewBox="0 0 760 360" role="img" aria-label="Sequence diagram of paginated sync between a new node and a peer">
@@ -361,22 +365,22 @@ batch until it reaches the height the peer announced:
     <text x="380" y="73" text-anchor="middle" class="mono">QUERY_LATEST</text>
     <line x1="620" y1="112" x2="144" y2="112" class="line-pq" marker-end="url(#arr7b)"/>
     <text x="380" y="105" text-anchor="middle" class="mono">RESPONSE_BLOCKCHAIN [block 52]</text>
-    <text x="150" y="134" class="muted" font-size="11">doesn't extend my tip → start sync, target 52</text>
+    <text x="150" y="134" class="muted" font-size="11">more work than mine, doesn't extend my tip → sync</text>
     <line x1="140" y1="158" x2="616" y2="158" class="line" stroke="var(--accent)" marker-end="url(#arr7)"/>
-    <text x="380" y="151" text-anchor="middle" class="mono">QUERY_BLOCKS {locator: [block 0]}</text>
+    <text x="380" y="151" text-anchor="middle" class="mono">QUERY_HEADERS {locator: [block 0]}</text>
     <line x1="620" y1="190" x2="144" y2="190" class="line-pq" marker-end="url(#arr7b)"/>
-    <text x="380" y="183" text-anchor="middle" class="mono">RESPONSE_BLOCKS [1 … 37]  (≤ 4 MiB)</text>
-    <text x="150" y="212" class="muted" font-size="11">check each block on arrival: links, hash, PoW, difficulty</text>
+    <text x="380" y="183" text-anchor="middle" class="mono">RESPONSE_HEADERS [1 … 52]  (88 B each)</text>
+    <text x="150" y="212" class="muted" font-size="11">check each header: links, PoW, difficulty, time; add up the work: more than mine</text>
     <line x1="140" y1="236" x2="616" y2="236" class="line" stroke="var(--accent)" marker-end="url(#arr7)"/>
-    <text x="380" y="229" text-anchor="middle" class="mono">QUERY_BLOCKS {from: 38}</text>
+    <text x="380" y="229" text-anchor="middle" class="mono">QUERY_BLOCKS {from: 1}</text>
     <line x1="620" y1="268" x2="144" y2="268" class="line-pq" marker-end="url(#arr7b)"/>
-    <text x="380" y="261" text-anchor="middle" class="mono">RESPONSE_BLOCKS [38 … 41]</text>
+    <text x="380" y="261" text-anchor="middle" class="mono">RESPONSE_BLOCKS [1 … 37]  (≤ 4 MiB)</text>
     <text x="380" y="292" text-anchor="middle" class="muted">… more batches …</text>
-    <text x="150" y="322" class="muted" font-size="11">reached block 52 → replaceChain: full validation of every new transaction,</text>
-    <text x="150" y="338" class="muted" font-size="11">keep it if heavier than mine</text>
+    <text x="150" y="322" class="muted" font-size="11">it extends my chain: each block validated in full and added as it arrives,</text>
+    <text x="150" y="338" class="muted" font-size="11">so nothing piles up in memory; reached block 52 → synced</text>
   </g>
 </svg>
-<figcaption id="sync-cap">A fresh node syncs a 53-block chain. Early blocks are tiny, so the first batch holds many of them; full 1&nbsp;MiB blocks come four at a time. (Batch boundaries illustrative.)</figcaption>
+<figcaption id="sync-cap">A fresh node syncs a 53-block chain: all the headers in one message, then the blocks. Early blocks are tiny, so the first batch holds many of them; full 1&nbsp;MiB blocks come four at a time. (Batch boundaries illustrative.)</figcaption>
 </figure>
 <p>
 The responder side is a few lines: slice the chain from <code>from</code> and keep blocks while they fit. The helper
@@ -403,67 +407,51 @@ const takeWithinBudget = &lt;T&gt;(items: T[], maxBytes: number, sizeOf: (item: 
 
 const responseBlocksMsg = (from: number): Uint8Array =&gt; binaryMessage(MessageType.RESPONSE_BLOCKS,
     encodeBlocks(takeWithinBudget(getBlockchain().slice(from), MAX_BATCH_BYTES, (block) =&gt; encodeBlock(block).length)));</code></pre>
-<p>The requester tracks one download per peer:</p>
+<p>The requester tracks one sync per peer:</p>
 <pre><code>interface ChainSync {
-    claimed: bigint;        // the total work the peer announced: we download until we have it
-    work: bigint;           // the total work of `blocks`
-    blocks: Block[] | null; // our chain up to the fork point, then the peer's blocks, each checked against
-}                           // the previous one; null until the first batch tells us the fork point
+    claimed: bigint;          // the total work the peer announced
+    phase: 'headers' | 'blocks';
+    fork: number | null;      // the last block we share; null until the first headers arrive
+    forkHash: string;
+    window: BlockHeader[];    // the last 11 headers checked (ours up to the fork, then the peer's)
+    work: bigint;             // our chain's work up to the fork, plus every header checked
+    target: number;           // phase 2: the index of the last header, where the download ends
+    next: number;             // phase 2: the next block to ask for
+    blocks: Block[] | null;   // phase 2, a fork: our chain up to the fork point, then the peer's blocks so far
+}
 const syncs = new Map&lt;WebSocket, ChainSync&gt;();
 
-const requestChain = (ws: WebSocket, claimedWork: bigint) =&gt; {
-    let sync = syncs.get(ws);
-    if (sync === undefined) {
-        sync = {claimed: claimedWork, work: 0n, blocks: null};
-        syncs.set(ws, sync);
-    } else if (claimedWork &gt; sync.claimed) {
-        sync.claimed = claimedWork;
-    }
-    // first a locator, then {from}; resuming re-asks for the same batch
-    write(ws, sync.blocks === null ? queryLocatorMsg() : queryBlocksMsg(sync.blocks.length));
-};
-
-const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) =&gt; {
-    const sync = syncs.get(ws);
-    if (sync === undefined) {
-        return;                                   // unsolicited: ignore
-    }
-    if (receivedBlocks.length === 0) {
-        finishSync(ws, sync);                     // the peer has no more blocks: decide with what we have
+// Phase 1 (abridged): check each header as it streams in, keep only the last 11.
+for (const header of headers) {
+    if (!isValidNextHeader(header, sync.window)) {   // links, timestamp, PoW, difficulty, median time
+        penalize(ws, 50, 'invalid header during sync');
+        syncs.delete(ws);
         return;
     }
-    if (sync.blocks === null) {                   // answer to the locator: starts right after the fork point
-        const first = receivedBlocks[0], chain = getBlockchain();
-        if (first == null || !Number.isSafeInteger(first.index) || first.index &lt; 1 || first.index &gt; chain.length) {
-            syncs.delete(ws);                     // not right after a block we hold: abort
-            return;
-        }
-        sync.blocks = chain.slice(0, first.index); // our own, already validated, prefix
-        sync.work = getChainWork(sync.blocks);
+    sync.window.push(header);
+    if (sync.window.length &gt; 11) {
+        sync.window.shift();
     }
-    if (receivedBlocks[0] == null || receivedBlocks[0].index !== sync.blocks.length) {
-        return;                                   // stale or out of order: ignore
-    }
-    for (const block of receivedBlocks) {
-        if (!extendsSync(sync, block)) {
-            syncs.delete(ws);                     // invalid block: abort the sync with this peer
-            return;
-        }
-        sync.blocks.push(block);
-    }
-    sync.work += getChainWork(receivedBlocks);
-    if (sync.work &lt; sync.claimed) {
-        write(ws, queryBlocksMsg(sync.blocks.length));
-    } else {
-        finishSync(ws, sync);                     // replaceChain: heaviest-chain rule + full validation,
-    }                                             // and 50 points for an invalid chain or an inflated claim
-};</code></pre>
+    sync.work += blockWork(header);
+}
+if (headers.length === MAX_HEADERS) {
+    askNext(ws, sync);                        // a full batch: there may be more
+} else {
+    headersDone(ws, sync);                    // the peer's tip: more work than ours? then phase 2, else stop
+}                                             // (and 50 points if it claimed more work than its headers carry)</code></pre>
+<p>
+In phase 2, a chain that extends ours (the fork point is our tip, as for a node catching up) is added block by block:
+each one is validated in full by <code>addBlockToChain</code> as it arrives, and nothing is held. A real fork, which
+replaces some of our blocks, is collected after our own blocks up to the fork point. Each block gets the cheap checks
+as it arrives (<a href="#check-every-header-and-block-as-it-arrives">below</a>), and <code>replaceChain</code> validates
+the whole fork at the end and switches if it has more work.
+</p>
 
 <h3>Starting at the fork point</h3>
 <p>
 A node that already has most of the chain shouldn't download it again. When a peer announces a tip that doesn't
 simply extend ours, the two chains share some prefix and differ after a <em>fork point</em>. The first
-<code>QUERY_BLOCKS</code> therefore carries a <strong>block locator</strong>: a list of our own blocks, from the tip
+<code>QUERY_HEADERS</code> therefore carries a <strong>block locator</strong>: a list of our own blocks, from the tip
 backwards.
 </p>
 <pre><code>// Our blocks from the tip backwards: the last 10 one by one, then exponentially sparser, always ending at
@@ -494,37 +482,60 @@ genesis), it answers an empty list:
 }
 return chain.length;                 // nothing in common: nothing to send</code></pre>
 <p>
-Back on our side, the first block of the answer must sit right after a block we hold. Our own chain up to there,
-already fully validated, becomes the download's prefix; that the first block really links to it is checked like
-every other block, below. A fresh node's locator is just genesis, so it downloads everything, as before. The idea, and
+Back on our side, the first header of the answer must sit right after a block we hold. Our own blocks up to there,
+already fully validated, start the window of headers; that the first header really links to them is checked like
+every other header, below. A fresh node's locator is just genesis, so it downloads everything, as before. The idea, and
 the dense-then-exponential spacing, come from Bitcoin's <code>getheaders</code> locators. We send indexes along with
 the hashes so the peer can look each one up directly.
 </p>
 <p>
 <code>test/integration/fork.test.ts</code> checks it: a peer serves a fork two blocks below the node's tip, and the node
-asks once, with a locator, downloads only the blocks after block 10, and switches to the heavier fork.
+asks for headers once, with a locator, then downloads only the blocks after block 10, and switches to the heavier fork.
 </p>
 
-<h3>Check every block as it arrives</h3>
+<h3 id="check-every-header-and-block-as-it-arrives">Check every header and block as it arrives</h3>
 <p>
 Pagination removes the size cap, and that creates a new risk. The old single message was at least bounded at
 16&nbsp;MiB; a naive paginated download isn't. A malicious peer could announce block 1,000,000,000 and stream cheap
 junk forever, filling the syncing node's memory.
 </p>
 <p>So each block is checked against the downloaded prefix the moment it arrives:</p>
-<pre><code>const extendsSync = (sync: ChainSync, block: Block): boolean =&gt; {
-    if (!isValidBlockStructure(block) || block.index !== sync.blocks.length) {
+<pre><code>const extendsSync = (blocks: Block[], block: Block): boolean =&gt; {
+    if (!isValidBlockStructure(block) || block.index !== blocks.length) {
         return false;
     }
-    return isValidNewBlock(block, sync.blocks[sync.blocks.length - 1]) &amp;&amp; hasRequiredDifficulty(block, sync.blocks);
+    return isValidNewBlock(block, blocks[blocks.length - 1]) &amp;&amp; followsChainRules(block, blocks);
 };</code></pre>
 <p>
 These checks are cheap: hashing, comparisons, no signatures. But they mean every block the attacker sends must carry
 real proof of work at the difficulty the chain requires, and its timestamp can't run more than a minute ahead of the
-clock (<a href="01-blockchain.html#validating-a-new-block">Chapter 1</a>). Fake history then costs real work and real time,
-the same as honest history. The expensive part, verifying every new transaction's hybrid signatures, runs once at the end
-in <code>replaceChain</code>, and only for the blocks after the fork point
-(<a href="01-blockchain.html#choosing-between-chains">Chapter 1</a>).
+clock (<a href="01-blockchain.html#validating-a-new-block">Chapter 1</a>). The expensive part, verifying every new
+transaction's hybrid signatures, runs once at the end in <code>replaceChain</code>, and only for the blocks after the
+fork point (<a href="01-blockchain.html#choosing-between-chains">Chapter 1</a>).
+</p>
+<div class="callout bug"><span class="callout-title">Our bug: real work, but how much?</span>
+<p>
+"Every block costs real work" sounds safe, but it depends on the difficulty, and a fork from genesis starts at
+difficulty 0. Blocks there cost a single hash. With timestamps about 5.5 seconds apart, the retarget never raises the
+difficulty, and the clock allows one such block for every 5.5 seconds since genesis. Each block could carry up to
+1&nbsp;MiB of well-formed junk transactions, and the node held them all until the download ended. Only then did
+<code>replaceChain</code> find the chain lighter than its own. A few gigabytes of upload ran a node out of memory, and
+the attacker could repeat it after every restart.
+</p>
+<p>
+Headers first closes this. Headers are checked as they stream in, and only the last 11 are kept (all the difficulty
+and median-time rules need), so a fake chain of any length costs hashing and no memory. A chain whose headers don't add
+up to more work than ours never gets a block requested, and the peer that claimed otherwise loses 50 points. Blocks are
+held only for a fork whose headers proved more work than our own chain since the fork point, and producing that takes
+more hash power than the honest network spent.
+</p>
+</div>
+<p>
+The header checks are the block checks minus the transactions (<code>isValidNextHeader</code> in
+<code>src/blockchain.ts</code>): the next index, a link to the previous hash, a timestamp at most a minute ahead, proof of
+work, the difficulty the chain before it requires, and the median time past. A header's hash is computed from its own 88
+bytes, so it can't claim another. To answer a header request, a node needs each block's data hash, and computing one
+encodes the whole block. So it is remembered per block, once computed or decoded.
 </p>
 <div class="callout pq"><span class="callout-title">Post-quantum change: why the sync had to change</span>
 None of this code touches cryptography, but it exists because of it. Hybrid inputs were 43 times larger in hex JSON
@@ -536,7 +547,8 @@ for years of Naivecoin blocks broke after 17. Expect this kind of second-order c
 <ul>
 <li><strong>Undo data in memory.</strong> A fork re-validates only the blocks after the fork point, using each block's spent outputs to rewind the UTXO set (<a href="01-blockchain.html#choosing-between-chains">Chapter 1</a>). The undo data isn't stored; it's rebuilt by validating the stored chain on start.</li>
 <li><strong>One batch in flight per peer</strong>, and one peer per sync. Downloading from several peers at once is faster and harder.</li>
-<li><strong>In memory.</strong> The downloaded chain is held in memory until it's validated, like the node's own chain.</li>
+<li><strong>A fork is held in memory</strong> until it's validated, like the node's own chain. Its headers proved more work than ours since the fork point first; a chain that extends ours is never held.</li>
+<li><strong>Headers aren't kept.</strong> Blocks aren't matched against the headers they follow; each block passes the same checks on its own, and the final comparison of work decides. Keeping every header hash would cost memory for any fake chain too.</li>
 </ul>
 
 <h2>Proving it works</h2>
@@ -551,10 +563,13 @@ one message may hold.</li>
 ok 5 - a fresh node syncs a chain larger than MAX_P2P_MESSAGE_BYTES</code></pre>
 <p>
 We checked the test against the old behaviour too: with a batch budget large enough to send the whole chain in one
-message, B's connection is closed and it never syncs. A second test plays the lying peer. It announces block 1000, then
-answers the locator with a batch that starts beyond the node's chain, then with a block that doesn't link to the
-claimed fork point, then with a block dated an hour ahead. Each time the node aborts the sync and keeps its chain, and it ignores
-batches nobody asked for.
+message, B's connection is closed and it never syncs. It also checks that B added the blocks as they came
+(<code>mode="extend our chain"</code>), holding none. A second test plays the lying peer. It announces block 1000, then
+answers the locator with headers that start beyond the node's chain, then with a header that doesn't link to the
+claimed fork point, then with a header dated an hour ahead. Each time the node aborts the sync and keeps its chain, and it ignores
+headers nobody asked for. A third (<code>fork.test.ts</code>) offers a node a cheap fork from genesis: 2,100 headers at
+difficulty 0, claiming more work than the node's 50 blocks. The node checks both batches of headers, requests no block,
+and penalizes the peer.
 </p>
 </article>
 <nav id="pager" aria-label="Previous and next chapter"></nav>

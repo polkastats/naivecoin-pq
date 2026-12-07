@@ -11,7 +11,7 @@ import { decodeTransactions } from '../../src/encoding.js';
 import { getTransactionId, signTxIn, Transaction, UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
 import {
-    addressAt, alive, get, getRaw, makeNode, ownerOf, post, rawPeer, announce, RESPONSE_BLOCKS, RESPONSE_TRANSACTION_POOL, sendBlocks, sendTransactions, sleep,
+    addressAt, alive, get, getRaw, makeNode, ownerOf, post, rawPeer, announce, QUERY_HEADERS, RESPONSE_TRANSACTION_POOL, sendBlocks, sendHeaders, sendTransactions, sleep,
     startNode, TestNode, waitFor,
 } from './helpers.js';
 
@@ -195,12 +195,12 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     const queries: any[] = [];
     ws.on('message', (raw, isBinary) => {
         const m = isBinary ? {} : JSON.parse(raw.toString());
-        if (m.type === 5) { queries.push(JSON.parse(m.data)); }
+        if (m.type === QUERY_HEADERS) { queries.push(JSON.parse(m.data)); }
     });
     const now = Math.round(Date.now() / 1000);
     const fake = { index: 1000, previousHash: 'cd'.repeat(32), timestamp: now, data: [], difficulty: 0, nonce: 0 };
     const announceFake = () => announce(ws, fake); // "I'm at block 1000"
-    const serve = (blocks: unknown[]) => sendBlocks(ws, RESPONSE_BLOCKS, blocks);
+    const serve = (blocks: unknown[]) => sendHeaders(ws, blocks);
 
     // 1. The first batch must start right after a block A holds...
     announceFake();
@@ -208,13 +208,13 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     serve([{ ...fake, index: tip.index + 5 }]);
     await waitFor('sync aborted', async () => /Sync aborted: the answer does not start right after a block we hold/.test(A.log));
     serve([{ ...fake, index: tip.index + 1, previousHash: tip.hash }]); // now unsolicited: ignored, no points
-    await waitFor('unsolicited response ignored', async () => /Ignored blocks nobody asked for/.test(A.log));
+    await waitFor('unsolicited response ignored', async () => /Ignored headers nobody asked for/.test(A.log));
 
     // ...and link to it.
     announceFake();
     await waitFor('A asks again', async () => queries.length === 2);
     serve([{ ...fake, index: tip.index }]); // claims the fork is at tip - 1, but previousHash is not that block's
-    await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid block .*number=${tip.index}\\b`).test(A.log));
+    await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid header .*number=${tip.index}\\b`).test(A.log));
 
     // 2. A block that links to A's tip but is dated an hour ahead. (Its hash can't lie: blocks travel without one,
     // and the receiver computes it.)
@@ -223,7 +223,7 @@ test('a peer that announces a tall chain and then serves forged blocks cannot di
     const forged = { ...fake, index: tip.index + 1, previousHash: tip.hash, timestamp: now + 3600 };
     const cutOff = new Promise<void>((r) => ws.once('close', () => r()));
     serve([forged]);
-    await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid block .*number=${forged.index}\\b`).test(A.log));
+    await waitFor('sync aborted', async () => new RegExp(`Sync aborted: invalid header .*number=${forged.index}\\b`).test(A.log));
     // 20 + 50 + 50 points: this peer is cut off (from loopback: disconnected, not banned).
     await cutOff;
 

@@ -189,7 +189,9 @@ starting at the fork point:
    `previousHash`, size, timestamp, hash matches contents, PoW meets the difficulty the prefix requires. These
    checks are cheap. They stop a peer from streaming endless junk: every block costs real work, and timestamps
    can't run ahead of the clock.
-2. When the download reaches the work the peer announced (protocol 4, #80; or the peer has no more blocks),
+2. Headers first (protocol 5, #74): the peer's 88-byte headers are checked as they stream in, keeping only the last
+   11, and blocks are requested only if the headers carry more work than our chain (the peer announces its work,
+   protocol 4, #80). A chain that extends ours is added block by block, nothing held; for a fork,
    `replaceChain` checks the candidate is heavier, rewinds our UTXO
    set to the fork point with per-block undo data (the outputs each block spent), and fully validates only the blocks
    after the fork (#40).

@@ -9,17 +9,19 @@ import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction } from '../../src/transaction.js';
 import { hexToBinary } from '../../src/util.js';
 import {
-    announce, get, makeNode, post, rawPeer, RESPONSE_BLOCKS, sendBlocks, sleep, startNode, stopNode, waitFor,
+    announce, get, makeNode, post, QUERY_BLOCKS, QUERY_HEADERS, rawPeer, serveChain, sleep, startNode, stopNode, waitFor,
 } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-fork-'));
 const A = makeNode('A', 3601, 6601, dir);
 const B = makeNode('B', 3602, 6602, dir);
+const C = makeNode('C', 3603, 6603, dir);
 const miner = addressFromSeed(newSeed());
 
 after(async () => {
     await stopNode(A);
     await stopNode(B);
+    await stopNode(C);
     rmSync(dir, { recursive: true, force: true });
 });
 
@@ -50,18 +52,8 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     const alt: Block[] = chainA.slice(0, fork + 1);
     while (alt.length < chainA.length + 2) { alt.push(mineOn(alt)); }
 
-    // The peer answers QUERY_BLOCKS like a node: from the block after the first locator entry it holds.
     const ws = await rawPeer(A);
-    const queries: any[] = [];
-    ws.on('message', (raw, isBinary) => {
-        const m = isBinary ? {} : JSON.parse(raw.toString());
-        if (m.type !== 5) { return; }
-        const q = JSON.parse(m.data);
-        queries.push(q);
-        const hit = q.locator?.find((e: any) => alt[e.index]?.hash === e.hash);
-        const from = q.locator ? (hit ? hit.index + 1 : alt.length) : q.from;
-        sendBlocks(ws, RESPONSE_BLOCKS, alt.slice(from));
-    });
+    const queries = serveChain(ws, () => alt);
     announce(ws, alt[alt.length - 1], getChainWork(alt)); // announce the tip, and the chain's true work
 
     await waitFor('A switched to the heavier fork', async () => (await get(A, '/blocks')).length === alt.length);
@@ -72,7 +64,8 @@ test('a fork near the tip is downloaded from the fork point, not from genesis', 
     assert.deepEqual(locator[0], { index: 12, hash: chainA[12].hash }, 'locator starts at our tip');
     assert.equal(locator[locator.length - 1].index, 0, 'locator ends at genesis');
     assert.ok(locator.some((e: any) => e.index === fork), 'recent blocks are listed one by one');
-    assert.equal(queries.length, 1, 'one batch: only the blocks after the fork point were requested');
+    assert.deepEqual(queries.map((q) => q.type), [QUERY_HEADERS, QUERY_BLOCKS], 'headers, then one batch of blocks');
+    assert.equal(queries[1].from, fork + 1, 'only the blocks after the fork point were requested');
     assert.match(A.log, /Found the last block in common with the peer .*fork=10\b/);
     assert.match(A.log, /Switched to a heavier chain .*fork=10 .*validated=4\b/, 'only the blocks after the fork were validated');
     ws.close();
@@ -111,15 +104,7 @@ test('the chain with the most work wins, not the one with the most blocks', asyn
     // A raw peer serving whichever chain `serving` is, like a node would.
     let serving = longer;
     const ws = await rawPeer(B);
-    const queries: any[] = [];
-    ws.on('message', (raw, isBinary) => {
-        const m = isBinary ? {} : JSON.parse(raw.toString());
-        if (m.type !== 5) { return; }
-        const q = JSON.parse(m.data);
-        queries.push(q);
-        const hit = q.locator?.find((e: any) => serving[e.index]?.hash === e.hash);
-        sendBlocks(ws, RESPONSE_BLOCKS, serving.slice(q.locator ? (hit ? hit.index + 1 : serving.length) : q.from));
-    });
+    const queries = serveChain(ws, () => serving);
     const tipOfB = async () => (await get(B, '/blocks')).at(-1).hash;
 
     announce(ws, longer.at(-1), getChainWork(longer));
@@ -139,10 +124,32 @@ test('the chain with the most work wins, not the one with the most blocks', asyn
     await sleep(500);
     assert.equal(queries.length, asked);
 
-    // Claiming more work than it has: B downloads, finds the chain lighter, and the peer pays for the lie.
+    // Claiming more work than it has: B checks the headers, finds the chain lighter, and the peer pays for the lie.
+    const before = queries.length;
     announce(ws, longer.at(-1), getChainWork(heavier) + 1n);
     await waitFor('liar penalized', async () => /Peer misbehaved .*reason="served less work than it claimed" points=50/.test(B.log));
     assert.equal(await tipOfB(), heavier.at(-1)!.hash);
+    assert.deepEqual(queries.slice(before).map((q) => q.type), [QUERY_HEADERS], 'headers only: no block was requested');
+    ws.close();
+});
+
+test('a cheap fork from genesis claiming more work: its headers are checked as they stream, and no block is requested', async () => {
+    await startNode(C);
+    for (let i = 0; i < 50; i++) { assert.equal((await post(C, '/mineBlock')).status, 200); } // difficulty climbs to 8
+    const chainC: Block[] = await get(C, '/blocks');
+    // 2,100 blocks at difficulty 0 (20 s apart: the retarget never raises it), work 2,101: more headers than one
+    // RESPONSE_HEADERS holds, and less work than C's 50 blocks.
+    const t0 = Math.round(Date.now() / 1000) - 2100 * 20 - 60;
+    const cheap: Block[] = [chainC[0]];
+    while (cheap.length <= 2100) { cheap.push(mineOn(cheap, t0 + 20 * cheap.length)); }
+    assert.ok(getChainWork(cheap) < getChainWork(chainC), `${getChainWork(cheap)} vs ${getChainWork(chainC)}`);
+
+    const ws = await rawPeer(C);
+    const queries = serveChain(ws, () => cheap);
+    announce(ws, cheap.at(-1)); // claims far more work than it has
+    await waitFor('liar penalized', async () => /Peer misbehaved .*reason="served less work than it claimed" points=50/.test(C.log), 30000);
+    assert.deepEqual(queries.map((q) => [q.type, q.from]), [[QUERY_HEADERS, undefined], [QUERY_HEADERS, 2001]]);
+    assert.deepEqual((await get(C, '/blocks')).map((b: Block) => b.hash), chainC.map((b) => b.hash));
     ws.close();
 });
 

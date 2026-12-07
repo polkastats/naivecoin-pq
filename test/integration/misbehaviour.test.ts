@@ -11,7 +11,7 @@ import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { getCoinbaseTransaction } from '../../src/transaction.js';
 import { hexToBinary } from '../../src/util.js';
 import {
-    announce, get, makeNode, RawPeer, rawPeer, RESPONSE_BLOCKS, sendBlocks, sleep, startNode, stopNode, waitFor,
+    announce, get, makeNode, QUERY_HEADERS, RawPeer, rawPeer, sendHeaders, sleep, startNode, stopNode, waitFor,
 } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-misbehaviour-'));
@@ -60,12 +60,12 @@ test('a flooding peer is banned for BAN_SECONDS; loopback peers are unaffected',
     assert.equal(await handshakes(lan), true, 'welcome again after the ban');
 });
 
-test('a peer serving invalid blocks during sync is banned', async (t) => {
+test('a peer serving invalid headers during sync is banned', async (t) => {
     if (!lan) { t.skip('no non-loopback IPv4 interface'); return; }
     const tip = (await get(A, '/blocks')).at(-1);
     const ws = await rawPeer(A, {}, lan);
     let queries = 0;
-    ws.on('message', (raw, isBinary) => { if (!isBinary && JSON.parse(raw.toString()).type === 5) { queries++; } });
+    ws.on('message', (raw, isBinary) => { if (!isBinary && JSON.parse(raw.toString()).type === QUERY_HEADERS) { queries++; } });
     const now = Math.round(Date.now() / 1000);
     const fake = { index: 1000, previousHash: 'cd'.repeat(32), timestamp: now, data: [], difficulty: 0, nonce: 0 };
     // (A hash in the message couldn't lie: blocks travel without one, the receiver computes it.)
@@ -73,10 +73,10 @@ test('a peer serving invalid blocks during sync is banned', async (t) => {
     for (let round = 1; round <= 2; round++) {
         announce(ws, fake); // "I'm at block 1000"
         await waitFor(`query ${round}`, async () => queries === round);
-        sendBlocks(ws, RESPONSE_BLOCKS, [forged]);
+        sendHeaders(ws, [forged]);
     }
     await closed(ws); // 50 + 50 points
-    await waitFor('ban logged', async () => /Peer misbehaved .*reason="invalid block during sync" points=50 score=100/.test(A.log));
+    await waitFor('ban logged', async () => /Peer misbehaved .*reason="invalid header during sync" points=50 score=100/.test(A.log));
     assert.equal(await handshakes(lan), false);
     await sleep(3200);
 });

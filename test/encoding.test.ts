@@ -7,8 +7,8 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { coldAddressFromSeed, newSeed } from '../src/crypto.js';
 import { Block, calculateHash, getLatestBlock } from '../src/blockchain.js';
 import {
-    decodeBlock, decodeBlocks, decodeTransaction, decodeTransactions, encodeBlock, encodeBlocks, encodeTransaction,
-    encodeTransactions,
+    decodeAnnouncement, decodeBlock, decodeBlocks, decodeHeaders, decodeTransaction, decodeTransactions, encodeAnnouncement,
+    encodeBlock, encodeBlocks, encodeHeaders, encodeTransaction, encodeTransactions, transactionsHash,
 } from '../src/encoding.js';
 import { getAddressFromSeed, getCoinbaseTransaction, processTransactions, Transaction, UnspentTxOut } from '../src/transaction.js';
 import { createTransaction } from '../src/wallet.js';
@@ -114,3 +114,28 @@ test('random corruption either fails to decode or decodes to something that enco
     }
     assert.ok(decoded > 0, 'most single-byte changes hit a key or signature and still decode');
 });
+
+test('a header is the 88 bytes the block hash covers: its hash is the block hash', () => {
+    const prev = getLatestBlock(), ts = 1800000000, data = [coinbase, hot];
+    const block = new Block(1, calculateHash(1, prev.hash, ts, data, 3, 42), prev.hash, ts, data, 3, 42);
+    const bytes = encodeHeaders([block, prev]);
+    assert.equal(bytes.length, 4 + 2 * 88);
+    const [header] = decodeHeaders(bytes);
+    assert.deepEqual(header, { index: 1, hash: block.hash, previousHash: prev.hash, timestamp: ts,
+        dataHash: transactionsHash(data), difficulty: 3, nonce: 42 });
+    assert.throws(() => decodeHeaders(bytes.subarray(0, bytes.length - 1)), /unexpected end/);
+});
+
+test('an announcement carries the chain work in as few bytes as it takes, one encoding per value', () => {
+    const tip = getLatestBlock();
+    for (const work of [0n, 1n, 255n, 256n, (1n << 300n) + 7n]) {
+        const decoded = decodeAnnouncement(encodeAnnouncement(work, [tip]));
+        assert.equal(decoded.work, work);
+        assert.equal(decoded.blocks[0].hash, tip.hash);
+    }
+    assert.equal(encodeAnnouncement(256n, [])[0], 2, 'two bytes for 256');
+    assert.throws(() => decodeAnnouncement(Uint8Array.of(2, 0, 1, 0, 0, 0, 0)), /leading zero/);
+    assert.throws(() => decodeAnnouncement(Uint8Array.of(65, ...new Uint8Array(65).fill(1), 0, 0, 0, 0)), /over 64 bytes/);
+    assert.throws(() => encodeAnnouncement(-1n, []), /non-negative/);
+});
+

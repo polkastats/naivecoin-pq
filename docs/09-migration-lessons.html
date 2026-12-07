@@ -64,6 +64,7 @@ chain, toy or not.
 <tr><td>+</td><td>Binary encoding (protocol 2)</td><td>Half of every transaction was hex; the encoding was inside the block hash, so removing it was a hard fork</td></tr>
 <tr><td>+</td><td>Proportional difficulty retarget (protocol 3)</td><td>A new chain took ~200 instant blocks to reach its block time; consensus code must avoid floating point</td></tr>
 <tr><td>+</td><td>Announcements carry chain work (protocol 4)</td><td>Syncing by block number could leave a network split for good</td></tr>
+<tr><td>+</td><td>Headers-first sync (protocol 5)</td><td>"Every block costs real work" means little at difficulty 0: a fork from genesis could fill a node's memory</td></tr>
 </tbody>
 </table>
 </div>
