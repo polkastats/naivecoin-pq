@@ -1,8 +1,8 @@
 import {randomBytes} from 'node:crypto';
 import WebSocket, {WebSocketServer} from 'ws';
 import {
-    addBlockToChain, Block, BlockHeader, blockWork, followsChainRules, getBlockchain, getChainWork, getLatestBlock,
-    getOurChainWork, handleReceivedTransaction, isValidNextHeader,
+    addBlockToChain, Block, BlockHeader, blockWork, followsChainRules, getBlockchain, getChainWork, getCurrentTimestamp,
+    getLatestBlock, getOurChainWork, handleReceivedTransaction, isTooFarAhead, isValidNextHeader, MAX_FUTURE_SECONDS,
     isKnownInvalidBlock, isValidBlockStructure, isValidNewBlock, replaceChain
 } from './blockchain.js';
 import {
@@ -68,6 +68,7 @@ interface Hello {
     genesis: string;
     nodeId: string;
     url?: string;     // the sender's dialable P2P address (for peer discovery)
+    time?: number;    // the sender's clock, in Unix seconds: spots clock skew at the handshake
 }
 
 // Connections whose HELLO checked out. Nothing but HELLO is processed from any other connection.
@@ -297,7 +298,7 @@ const initConnection = (ws: WebSocket) => {
 const helloMsg = (): Message => ({
     'type': MessageType.HELLO,
     'data': JSON.stringify({protocol: PROTOCOL_VERSION, genesis: getBlockchain()[0].hash, nodeId,
-        ...(publicUrl ? {url: publicUrl} : {})})
+        time: getCurrentTimestamp(), ...(publicUrl ? {url: publicUrl} : {})})
 });
 
 // Why this HELLO is unacceptable, or null if it's fine.
@@ -319,6 +320,9 @@ const helloProblem = (hello: any): string | null => {
     }
     if (hello.url !== undefined && (typeof hello.url !== 'string' || hello.url.length > 200 || !/^wss?:\/\/\S+$/.test(hello.url))) {
         return 'malformed url';
+    }
+    if (hello.time !== undefined && !Number.isSafeInteger(hello.time)) {
+        return 'malformed time';
     }
     return null;
 };
@@ -360,9 +364,37 @@ const handleHello = (ws: WebSocket, hello: Hello) => {
     }
     log.info('Peer connected', {peer: peerName(ws), node: hello.nodeId.slice(0, 8), inbound: inbound.has(ws),
         peers: ready.size});
+    if (hello.time !== undefined) {
+        checkClock(ws, hello.time - getCurrentTimestamp());
+    }
     write(ws, queryChainLengthMsg());
     write(ws, queryTransactionPoolMsg());
     write(ws, {'type': MessageType.QUERY_PEERS, 'data': null});
+};
+
+// Clock skew. A block more than MAX_FUTURE_SECONDS ahead of a node's clock is refused, so a clock off by about a minute
+// keeps a node from following the chain (behind), or makes every other node refuse the blocks it mines (ahead). Neither
+// side can tell whose clock is wrong; the operator can, so the node says so, plainly: at the handshake, when a peer's
+// clock differs from ours by more than half the limit, and when a block from a peer is too far ahead.
+const checkClock = (ws: WebSocket, peerAhead: number): void => {
+    if (Math.abs(peerAhead) > MAX_FUTURE_SECONDS / 2) {
+        log.warn('Clock differs from a peer\'s: blocks more than a minute ahead of a node\'s clock are refused; '
+            + 'sync this machine\'s clock (NTP) if it is the one that is off', {peer: peerName(ws), peerAhead: `${peerAhead}s`});
+    }
+};
+
+// A block too far ahead of our clock isn't invalid, only early, or our clock is behind. It costs the peer no points:
+// a node whose clock runs slow would otherwise ban every honest peer. The sync stops; the next announcement retries it.
+// Warned at most once a minute: with a slow clock, every block looks early.
+let lastClockWarning = 0;
+const refuseEarlyBlock = (ws: WebSocket, block: BlockHeader): void => {
+    const ahead = block.timestamp - getCurrentTimestamp();
+    const level = Date.now() - lastClockWarning > 60 * 1000 ? 'warn' : 'debug';
+    if (level === 'warn') {
+        lastClockWarning = Date.now();
+    }
+    syncLog[level]('Refused a block too far ahead of this machine\'s clock: if this keeps happening, sync the clock (NTP)',
+        {peer: peerName(ws), number: block.index, ahead: `${ahead}s`, max: `${MAX_FUTURE_SECONDS}s`});
 };
 
 const JSONToObject = <T>(data: string): T => {
@@ -648,6 +680,8 @@ const handleBlockchainResponse = (ws: WebSocket, announcement: Announcement) => 
         logger('chain').info('Imported new block', {number: latestBlockReceived.index, hash: short(latestBlockReceived.hash),
             txs: latestBlockReceived.data.length, peer: peerName(ws)});
         broadcast(responseLatestMsg());
+    } else if (isTooFarAhead(latestBlockReceived.timestamp)) {
+        refuseEarlyBlock(ws, latestBlockReceived);
     } else {
         logger('chain').debug('Rejected new block from peer', {number: latestBlockReceived.index,
             hash: short(latestBlockReceived.hash), peer: peerName(ws)});
@@ -716,6 +750,11 @@ const handleHeadersResponse = (ws: WebSocket, headers: BlockHeader[]) => {
         return;
     }
     for (const header of headers) {
+        if (isTooFarAhead(header.timestamp)) {
+            refuseEarlyBlock(ws, header);
+            syncs.delete(ws);
+            return;
+        }
         if (!isValidNextHeader(header, sync.window)) {
             syncLog.debug('Sync aborted: invalid header', {peer: peerName(ws), number: header.index});
             penalize(ws, 50, 'invalid header during sync');
@@ -794,6 +833,11 @@ const handleBlocksResponse = (ws: WebSocket, receivedBlocks: Block[]) => {
     for (const block of receivedBlocks) {
         if (sync.next > sync.target) {
             break; // beyond the headers we checked
+        }
+        if (block != null && isTooFarAhead(block.timestamp)) {
+            refuseEarlyBlock(ws, block);
+            syncs.delete(ws);
+            return;
         }
         if (sync.blocks === null) {
             // Extending our chain: validated in full and added at once.

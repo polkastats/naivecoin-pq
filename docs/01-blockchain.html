@@ -250,8 +250,10 @@ bound turns out to matter for chain sync in <a href="07-p2p-network.html">Chapte
 the <strong>median time past</strong>: the median timestamp of the previous 11 blocks.
 </p>
 <pre><code>// At most a minute ahead of our clock.
-const isValidTimestamp = (newBlock: Block, previousBlock: Block): boolean =&gt;
-    newBlock.timestamp - 60 &lt; getCurrentTimestamp();
+const MAX_FUTURE_SECONDS = 60;
+const isTooFarAhead = (timestamp: number): boolean =&gt; timestamp - MAX_FUTURE_SECONDS &gt;= getCurrentTimestamp();
+const isValidTimestamp = (newBlock: BlockHeader, previousBlock: BlockHeader): boolean =&gt;
+    !isTooFarAhead(newBlock.timestamp);
 
 // Median time past: the median timestamp of the last 11 blocks. A block's timestamp may not be older.
 const medianTimePast = (chainBefore: Block[]): number =&gt; {
@@ -268,6 +270,21 @@ older": a strict rule would push fast miners' timestamps ahead of the clock and 
 at the median gains an attacker nothing, since it makes blocks look faster and difficulty go up. The miner itself
 uses the later of its clock and the median, so a node with a slow clock still mines valid blocks.
 </p>
+<p id="clock-skew">
+The one-minute bound assumes the nodes' clocks agree to within a minute. One that doesn't, such as a laptop whose
+Docker Desktop or WSL2 clock drifted while it slept, can't follow the chain if it's behind, because every new block
+looks early. If it's ahead, every other node refuses the blocks it mines. Bitcoin allows two hours, but its difficulty
+looks at two weeks of blocks; ours looks at 10 blocks, 100 seconds, so a timestamp minutes ahead would let one miner
+cut the difficulty for everyone. So the limit stays, and the node makes the problem visible instead:
+</p>
+<ul>
+<li>A block refused only for being early isn't held against the peer. It isn't invalid: it may be acceptable a few
+seconds later, or our own clock may be the wrong one. Before, it cost the peer 50 points during a sync, so a node with
+a slow clock banned every honest peer it had.</li>
+<li><code>HELLO</code> carries the sender's clock. A node logs a warning when a peer's differs from its own by more than
+30 seconds, and whenever it refuses an early block (at most once a minute). Both tell the operator to sync the clock
+(NTP), which no node can do for them.</li>
+</ul>
 <div class="callout lesson"><span class="callout-title">Lesson: validation returns false, it never throws</span>
 Every check on peer data returns <code>false</code> and logs, instead of throwing. The original code mostly did
 this, but several paths threw on odd input: a negative difficulty made <code>'0'.repeat()</code> throw, and a
