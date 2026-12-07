@@ -49,9 +49,25 @@ const tokenBucket = (capacity: number, perSecond: number): (() => boolean) => {
     };
 };
 
+// A connection that doesn't read makes everything sent to it wait in our memory (WebSocket.bufferedAmount). Sends
+// only while at most `limit` bytes wait; past that, drops the connection at once instead and returns false.
+interface Sendable {
+    bufferedAmount: number;
+    send(data: string | Uint8Array): void;
+    terminate(): void;
+}
+const sendWithin = (ws: Sendable, data: string | Uint8Array, limit: number): boolean => {
+    if (ws.bufferedAmount > limit) {
+        ws.terminate();
+        return false;
+    }
+    ws.send(data);
+    return true;
+};
+
 // "::ffff:1.2.3.4" (an IPv4 client on an IPv6 socket) -> "1.2.3.4".
 const normalizeIp = (ip: string): string => ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 
 const isLoopback = (ip: string): boolean => ip === '::1' || ip.startsWith('127.');
 
-export {hexToBinary, isLoopback, normalizeIp, takeWithinBudget, tokenBucket};
+export {hexToBinary, isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket};

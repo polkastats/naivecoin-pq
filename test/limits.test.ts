@@ -8,7 +8,7 @@ import {
     Transaction, TxIn, TxOut, UnspentTxOut, validateTransaction,
 } from '../src/transaction.js';
 import { addToTransactionPool, getTransactionPool } from '../src/transactionPool.js';
-import { takeWithinBudget } from '../src/util.js';
+import { sendWithin, takeWithinBudget } from '../src/util.js';
 import { createTransaction } from '../src/wallet.js';
 
 const seedA = newSeed(), addrA = getAddressFromSeed(seedA), addrB = getAddressFromSeed(newSeed());
@@ -77,4 +77,17 @@ test('takeWithinBudget takes the longest prefix that fits, and never nothing', (
     assert.deepEqual(takeWithinBudget(items, 299, sizeOf), items.slice(0, 2));
     assert.deepEqual(takeWithinBudget(items, 1, sizeOf), items.slice(0, 1)); // a block always gets its coinbase
     assert.deepEqual(takeWithinBudget([], 100, sizeOf), []);
+});
+
+test('sendWithin sends while the peer reads, and drops a peer with too much waiting', () => {
+    const peer = { bufferedAmount: 0, sent: 0, terminated: false,
+        send(data: string | Uint8Array) { this.sent++; this.bufferedAmount += data.length; },
+        terminate() { this.terminated = true; } };
+    const chunk = new Uint8Array(400);
+    assert.equal(sendWithin(peer, chunk, 1000), true);
+    assert.equal(sendWithin(peer, chunk, 1000), true);
+    assert.equal(sendWithin(peer, chunk, 1000), true); // 800 waiting: still within the limit
+    assert.equal(peer.terminated, false);
+    assert.equal(sendWithin(peer, chunk, 1000), false); // 1200 waiting: it isn't reading
+    assert.deepEqual([peer.sent, peer.terminated], [3, true]);
 });

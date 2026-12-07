@@ -124,6 +124,23 @@ const MAX_P2P_MESSAGE_BYTES: number = MAX_BATCH_BYTES + 1024 * 1024;   // 5 MiB
 
 const server = new WebSocketServer({port: p2pPort, maxPayload: MAX_P2P_MESSAGE_BYTES});
 const ws = new WebSocket(newPeer, {maxPayload: MAX_P2P_MESSAGE_BYTES});  // outgoing connections too</code></pre>
+<p>
+That limits what comes in. What goes out needs a limit too: a message we send waits in our memory until the peer reads
+it. A peer could ask for blocks from 0 twenty times a second and never read, and every answer (up to 4&nbsp;MiB) would
+pile up until the node ran out of memory. So before sending, <code>write</code> looks at how much is still waiting for
+that peer (<code>ws.bufferedAmount</code>). Past two batches it disconnects the peer instead of queueing more. It doesn't
+ban the peer: it may just be on a slow link.
+</p>
+<pre><code>const MAX_SEND_BUFFER_BYTES: number = 2 * MAX_BATCH_BYTES;   // 8 MiB
+
+const sendWithin = (ws: Sendable, data: string | Uint8Array, limit: number): boolean =&gt; {
+    if (ws.bufferedAmount &gt; limit) {
+        ws.terminate();   // drop it now: close() would wait for the queue to drain
+        return false;
+    }
+    ws.send(data);
+    return true;
+};</code></pre>
 <h3>Shape check before anything else</h3>
 <pre><code>// Untrusted input: only {type: &lt;known MessageType that isn't binary&gt;, data: string | null} is accepted.
 const isValidMessage = (m: any): m is Message =&gt;

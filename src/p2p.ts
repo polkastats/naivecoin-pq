@@ -9,7 +9,7 @@ import {logger, short} from './log.js';
 import {getTxSize, Transaction} from './transaction.js';
 import {loadPeers, savePeers} from './storage.js';
 import {getTransactionPool} from './transactionPool.js';
-import {isLoopback, normalizeIp, takeWithinBudget, tokenBucket} from './util.js';
+import {isLoopback, normalizeIp, sendWithin, takeWithinBudget, tokenBucket} from './util.js';
 
 const log = logger('p2p');
 const syncLog = logger('sync');
@@ -24,6 +24,11 @@ const MAX_BATCH_BYTES: number = 4 * 1024 * 1024;
 // Largest WebSocket message we accept (ws closes the connection with code 1009 above this): the biggest batch plus
 // headroom. Binary frames have no escaping to allow for (JSON needed 16 MiB).
 const MAX_P2P_MESSAGE_BYTES: number = MAX_BATCH_BYTES + 1024 * 1024;
+
+// What we send a peer waits in our memory until it reads it. A peer that asks for blocks or the pool and never reads
+// would make that grow without limit (each answer is up to MAX_BATCH_BYTES). Past two batches waiting, it is
+// disconnected: not banned, it may only be on a slow link.
+const MAX_SEND_BUFFER_BYTES: number = 2 * MAX_BATCH_BYTES;
 
 // Messages that carry blocks or transactions (2, 4, 6) are binary WebSocket frames: the type byte, then the list in
 // its binary encoding (encoding.ts). The others are small and stay JSON text frames: {"type": n, "data": "<json>"}.
@@ -474,8 +479,12 @@ const initMessageHandler = (ws: WebSocket) => {
 };
 
 // A Message goes out as JSON text; a Uint8Array is an already built binary frame.
-const write = (ws: WebSocket, message: Message | Uint8Array): void =>
-    ws.send(message instanceof Uint8Array ? message : JSON.stringify(message));
+const write = (ws: WebSocket, message: Message | Uint8Array): void => {
+    const queued = ws.bufferedAmount;
+    if (!sendWithin(ws, message instanceof Uint8Array ? message : JSON.stringify(message), MAX_SEND_BUFFER_BYTES)) {
+        log.debug('Disconnected a peer that is not reading what we send', {peer: peerName(ws), queued});
+    }
+};
 const broadcast = (message: Message | Uint8Array): void => sockets.filter((s) => ready.has(s)).forEach((s) => write(s, message));
 
 const queryChainLengthMsg = (): Message => ({'type': MessageType.QUERY_LATEST, 'data': null});
