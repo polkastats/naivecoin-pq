@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { addressFromSeed, newSeed } from '../../src/crypto.js';
 import { UnspentTxOut } from '../../src/transaction.js';
 import { createTransaction } from '../../src/wallet.js';
-import { alive, get, getRaw, makeNode, post, startNode, stopNode, TestNode, waitFor } from './helpers.js';
+import { alive, bytes, get, getRaw, makeNode, post, startNode, stopNode, TestNode, waitFor } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'naivecoin-pq-public-'));
 const A = makeNode('A', 3151, 6151, dir);
@@ -39,7 +39,9 @@ test('the public API serves chain reads, the wallet and transaction submission',
     const tx = createTransaction(addressFromSeed(newSeed()), 5, seed, utxos, []);
     const res = await post(P, '/transaction', tx);
     assert.equal(res.status, 200, String(res.body));
-    assert.equal((await get(P, '/transactionPool')).length, 1);
+    const [waiting] = await get(P, '/transactionPool');
+    assert.deepEqual(waiting.txIns, tx.txIns.map((i) => ({ txOutId: i.txOutId, txOutIndex: i.txOutIndex })), 'public: no witnesses');
+    assert.ok((await get(A, '/transactionPool'))[0].txIns[0].witness, 'admin: the whole transaction');
 });
 
 test('the public API refuses every route that spends, mines, lists everything or reconfigures', async () => {
@@ -108,9 +110,13 @@ test('blocks come a page at a time, /info sums up the chain, and the explorer is
     const latest = await get(P, '/blocks');
     assert.equal(latest.length, Math.min(20, chain.length), 'the public default is the latest 20');
     assert.equal(latest.at(-1).hash, info.tip);
-    for (const bad of ['?from=-1', '?limit=0', '?limit=101', '?from=x']) {
+    for (const bad of ['?from=-1', '?limit=0', '?limit=101', '?from=x', '?summary=yes']) {
         assert.equal((await getRaw(P, `/blocks${bad}`)).status, 400, bad);
     }
+    // Summaries: the blocks without their transactions, with their count and size.
+    const summaries = await get(P, '/blocks?from=0&limit=3&summary=1');
+    assert.deepEqual(summaries, chain.slice(0, 3).map((b: any) => ({ index: b.index, hash: b.hash, previousHash: b.previousHash,
+        timestamp: b.timestamp, difficulty: b.difficulty, nonce: b.nonce, txs: b.data.length, bytes: bytes(b) })));
     assert.equal((await getRaw(P, '/explorer/')).status, 200);
     const root = await getRaw(P, '/');
     assert.equal(root.status, 302, 'a bare address redirects');

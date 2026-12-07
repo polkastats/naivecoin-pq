@@ -153,7 +153,7 @@ they need, and fields like <code>number=215 peer=…</code> keep the lines short
 <table>
 <thead><tr><th>Method</th><th>Path</th><th>Does</th><th>Public</th></tr></thead>
 <tbody>
-<tr><td>GET</td><td><code>/blocks</code></td><td>The whole chain (admin); <code>?from=&amp;limit=</code> for a page of up to 100 blocks (public default: the latest 20)</td><td>yes, paged</td></tr>
+<tr><td>GET</td><td><code>/blocks</code></td><td>The whole chain (admin); <code>?from=&amp;limit=</code> for a page of up to 100 blocks (public default: the latest 20), at most 4&nbsp;MiB of blocks; <code>&amp;summary=1</code> for blocks without their transactions (count and size instead)</td><td>yes, paged</td></tr>
 <tr><td>GET</td><td><code>/info</code></td><td>Height, tip, genesis, next difficulty, pool size, peers</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/explorer/</code></td><td>The block explorer (<a href="#the-explorer">below</a>)</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/block/:hash</code></td><td>One block by hash</td><td>yes</td></tr>
@@ -164,7 +164,7 @@ they need, and fields like <code>number=215 peer=…</code> keep the lines short
 <tr><td>GET</td><td><code>/balance</code></td><td>This node's balances over all its addresses: <code>{"balance", "coldBalance"}</code></td><td></td></tr>
 <tr><td>GET</td><td><code>/unspentTransactionOutputs</code></td><td>The whole UTXO set</td><td></td></tr>
 <tr><td>GET</td><td><code>/myUnspentTransactionOutputs</code></td><td>This node's UTXOs, hot and cold, at all its addresses</td><td></td></tr>
-<tr><td>GET</td><td><code>/transactionPool</code></td><td>Transactions waiting to be mined</td><td>yes</td></tr>
+<tr><td>GET</td><td><code>/transactionPool</code></td><td>Transactions waiting to be mined (public: without witnesses)</td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/fees</code></td><td>The smallest fee this node accepts: <code>{"minRelayFee"}</code></td><td>yes</td></tr>
 <tr><td>GET</td><td><code>/faucet</code></td><td>The faucet's payout and interval, or 404 if this node has none</td><td>yes</td></tr>
 <tr><td>POST</td><td><code>/faucet</code></td><td><code>{"address"}</code>: send it test coins (<a href="#a-faucet">below</a>)</td><td>yes</td></tr>
@@ -252,6 +252,15 @@ It relies on two new routes. <code>GET /info</code> sums up the chain. <code>GET
 blocks a page at a time, because sending the whole chain, as <code>/blocks</code> did, stops working once a chain
 holds megabytes of hybrid signatures. The public API only serves pages; the admin API still answers a bare
 <code>/blocks</code> with everything.
+</p>
+<p>
+Pages turned out not to be small enough. A full block is up to 1&nbsp;MiB of binary, about 2&nbsp;MB of JSON, since hex
+doubles every byte. So a page of 100 full blocks was some 200&nbsp;MB, and the explorer's front page, 20 blocks, about
+40&nbsp;MB. That was cheap amplification against a public node (a short request, a huge answer), and a slow explorer.
+Now the explorer lists <strong>summaries</strong> (<code>&amp;summary=1</code>): each block without its transactions,
+with their count and the block's size, about 200 bytes. A page of full blocks stops at 4&nbsp;MiB of blocks; the
+client asks again from the index after the last one. The public pool comes without witnesses, which are 98% of a
+transaction's bytes: the browser wallet needs only the outputs each waiting transaction spends.
 </p>
 
 <div class="callout bug"><span class="callout-title">Upstream bug: the API listened on every interface</span>
@@ -407,7 +416,7 @@ ones.
 <tr><td>Misbehaviour</td><td>Loopback junk: disconnected, not banned; a flooding peer, a peer serving invalid headers and a peer replaying a mined but invalid block: banned, then let back in; a fifth connection from one IP refused; the public API answers 429 after 60 quick API requests but never for the wallet's and explorer's files (all through the LAN address)</td></tr>
 <tr><td>Full inbound slots</td><td>32 peers take every inbound slot and the youngest brings a block; a 33rd still gets in, and only the youngest peer that brought nothing is dropped</td></tr>
 <tr><td>Faucet</td><td>No faucet: 404; no coins yet: 503; a payout is mined; a second request from the same address or client within the interval: 429; when every confirmed coin is spent by waiting payouts: 503, until the next block; with <code>MIN_RELAY_FEE=1</code> fee-free transactions are refused and the faucet pays its fee itself</td></tr>
-<tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback; the admin API refuses other host names (DNS rebinding), the public API doesn't; behind a trusted proxy each client is rate-limited by its own address</td></tr>
+<tr><td>Public API</td><td>Reads, the wallet, the explorer and transaction submission work; <code>/blocks</code> pages (bad pages: 400) and <code>/info</code>; every admin route answers 404 (and <code>/stop</code> does nothing); bodies over 192&nbsp;KiB refused; public on every interface, admin on loopback; summaries and the 4&nbsp;MiB page limit; the public pool without witnesses; the admin API refuses other host names (DNS rebinding), the public API doesn't; behind a trusted proxy each client is rate-limited by its own address</td></tr>
 <tr><td>Peer discovery</td><td>C finds B through their bootstrap peer A; B and C redial A after it restarts; C restarted without <code>PEERS</code> reconnects from <code>peers.json</code></td></tr>
 <tr><td>Handshake</td><td>Valid <code>HELLO</code> answered; another genesis or protocol, a malformed one, silence for 5 s, or a connection to ourselves: disconnected; nothing processed before <code>HELLO</code>; a peer whose clock is an hour ahead is warned about, and its early blocks, announced or met during a sync, are refused without points</td></tr>
 <tr><td>Continuous mining</td><td><code>MINE=1</code>: the node mines on its own, answers HTTP while it does, and a peer follows its chain</td></tr>

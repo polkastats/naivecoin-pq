@@ -78,6 +78,9 @@ const run = async () => {
     }
     const chainA = await get(A, '/blocks');
     assert.ok(bytes(chainA) > MAX_P2P_MESSAGE_BYTES, `chain is ${bytes(chainA)} bytes`);
+    // A page of full blocks stops at 4 MiB of blocks, however many were asked for.
+    const page = await get(A, '/blocks?from=0&limit=100');
+    assert.ok(page.length < chainA.length && bytes(page) <= 4 * 1024 * 1024, `${page.length} blocks, ${bytes(page)} bytes`);
 
     // 4. A fresh node joins and must end up with the whole chain.
     await startNode(B);
