@@ -403,6 +403,22 @@ password, or with the recovery phrase alone, the wallet comes back in any browse
 Local storage belongs to one origin: scheme, host name and port. The same node opened under another name shows no
 wallet; import it there. The page names its origin in the wallet section.
 </p>
+<h3 id="accounts">Accounts</h3>
+<p>
+One phrase can hold several separate wallets, <strong>accounts</strong>: savings apart from spending, say. Each has a
+name, its own addresses and its own balance. Account <em>a</em> uses its own seed in place of the wallet's, and numbers
+its addresses from 0 with <code>childSeed</code> as usual:
+</p>
+<pre><code>// Account 0 is the wallet seed itself: a wallet from before accounts is its account 0.
+export const accountSeed = (seedHex: string, index: number): string =&gt;
+  index === 0 ? seedHex : bytesToHex(sha3_256(concatBytes(hexToBytes(seedHex), utf8ToBytes('naivecoin-pq-account'), u32be(index))));</code></pre>
+<p>
+The domain tag differs from the addresses' (<code>naivecoin-pq-address</code>), so no account's seed is ever some
+address's child seed. Names live in the wallet file. Restoring from the phrase alone looks at accounts in order and
+keeps each one whose first five hot or cold addresses were ever paid, stopping at the first that never was, as BIP44
+wallets do; their names come back as "Account 2", "Account 3", …. Moving coins between accounts is a payment like any
+other, to the other account's receive address.
+</p>
 <h3 id="the-pages-own-defenses">The page's own defenses</h3>
 <p>
 A wallet page holds keys, so it gets the strictest headers a page can have (<code>src/main.ts</code>):

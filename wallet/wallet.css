@@ -26,6 +26,8 @@ button:disabled { opacity: .6; cursor: wait; }
 input, select, textarea { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
 input[type="file"] { padding: 4px 0; border: 0; background: none; }
 label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+label.inline { display: inline; margin: 0; }
+select.narrow { width: auto; min-width: 12em; }
 details { margin: 16px 0 0; }
 summary { cursor: pointer; font-size: 14px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

@@ -45,6 +45,17 @@ export const childSeed = (seedHex: string, index: number): string => {
   return bytesToHex(sha3_256(concatBytes(hexToBytes(seedHex), utf8ToBytes('naivecoin-pq-address'), i)));
 };
 
+// One wallet seed, many accounts: account `index` uses this seed in place of the wallet's, and numbers its addresses
+// from 0 with childSeed as usual. Account 0 is the wallet seed itself (a wallet from before accounts is its account 0);
+// every other hashes it with a domain tag of its own, so no account's seed is any address's child seed.
+export const accountSeed = (seedHex: string, index: number): string => {
+  if (!Number.isSafeInteger(index) || index < 0 || index > 0xffffffff) throw Error('account index must be a u32');
+  if (index === 0) return seedHex;
+  const i = new Uint8Array(4);
+  new DataView(i.buffer).setUint32(0, index);
+  return bytesToHex(sha3_256(concatBytes(hexToBytes(seedHex), utf8ToBytes('naivecoin-pq-account'), i)));
+};
+
 // One 32-byte seed drives both key pairs.
 export function keysFromSeed(seedHex: string) {
   const seed = hexToBytes(seedHex);

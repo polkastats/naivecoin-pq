@@ -1,7 +1,7 @@
 // The wallet's addresses: many from one seed, each paid once, found again from the seed alone.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressFromSeed, childSeed, newSeed } from '../src/crypto.js';
+import { accountSeed, addressFromSeed, childSeed, newSeed } from '../src/crypto.js';
 import { Transaction, UnspentTxOut, validateTransaction } from '../src/transaction.js';
 import { createTransaction, freshAddress, getBalance, walletAddresses } from '../src/wallet.js';
 
@@ -84,3 +84,16 @@ test('coins a pool transaction already spends are left alone; its change address
     assert.equal(second.txIns[0].txOutId, utxos[1].txOutId);
     assert.equal(second.txOuts[1].address, at(3), 'not the pool transaction\'s change address');
 });
+
+test('accounts: account 0 is the wallet seed itself; the others are seeds of their own, unlike any address\'s', () => {
+    const seed = newSeed();
+    assert.equal(accountSeed(seed, 0), seed, 'a wallet from before accounts is its account 0');
+    assert.match(accountSeed(seed, 1), /^[0-9a-f]{64}$/);
+    assert.equal(accountSeed(seed, 1), accountSeed(seed, 1));
+    assert.notEqual(accountSeed(seed, 1), accountSeed(seed, 2));
+    assert.notEqual(accountSeed(seed, 1), childSeed(seed, 1), 'another domain than the addresses');
+    assert.notEqual(accountSeed(newSeed(), 1), accountSeed(seed, 1));
+    assert.throws(() => accountSeed(seed, -1), /u32/);
+    assert.throws(() => accountSeed(seed, 2 ** 32), /u32/);
+});
+
