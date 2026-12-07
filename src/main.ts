@@ -6,13 +6,13 @@ import {
     getBlockchain, getColdBalance, getDifficulty, getMyUnspentTransactionOutputs, getUnspentTxOuts, handleReceivedTransaction,
     loadStoredChain, MAX_BLOCK_BYTES, receiveAddress, sendTransaction, startMining
 } from './blockchain.js';
-import {decodeTransaction, encodeTransaction} from './encoding.js';
+import {decodeTransaction, encodeBlock, encodeTransaction} from './encoding.js';
 import {faucetInfo, payFromFaucet} from './faucet.js';
 import {logConfigProblem, logger, short} from './log.js';
 import {broadcastTransactions, connectToPeers, getSockets, handshakenPeers, initP2PServer, isSyncing} from './p2p.js';
 import {isValidAddress, MAX_TX_BYTES, Transaction, UnspentTxOut} from './transaction.js';
 import {getTransactionPool, minRelayFee} from './transactionPool.js';
-import {ipGroup, isLoopback, normalizeIp, tokenBucket} from './util.js';
+import {ipGroup, isLoopback, normalizeIp, takeWithinBudget, tokenBucket} from './util.js';
 import {initWallet} from './wallet.js';
 
 const httpPort: number = parseInt(process.env.HTTP_PORT) || 3001;
@@ -43,6 +43,30 @@ const log = logger('http');
 // what its byte count says (no padding riding along in memory).
 const canonicalTransaction = (json: unknown): Transaction => decodeTransaction(encodeTransaction(json));
 
+// Answers sized for strangers. A full block is up to 1 MiB of binary, about 2 MB of JSON (hex doubles every byte), so a
+// page of 100 full blocks was some 200 MB, and the explorer's front page 40 MB: cheap amplification against a public
+// node, and a slow explorer. Lists come as summaries, full pages stop at MAX_PAGE_BYTES, and the public pool comes
+// without witnesses, which are 98% of a transaction's bytes.
+const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+
+// Each block's size in bytes of its binary encoding, remembered: a block in the chain never changes, and summaries
+// would otherwise encode every block they list.
+const blockSizes = new WeakMap<Block, number>();
+const blockSize = (block: Block): number => {
+    if (!blockSizes.has(block)) {
+        blockSizes.set(block, encodeBlock(block).length);
+    }
+    return blockSizes.get(block);
+};
+
+// A block without its transactions: what a list of blocks needs.
+const blockSummary = (b: Block) => ({index: b.index, hash: b.hash, previousHash: b.previousHash, timestamp: b.timestamp,
+    difficulty: b.difficulty, nonce: b.nonce, txs: b.data.length, bytes: blockSize(b)});
+
+// A transaction without its witnesses: who pays whom, and which outputs it spends.
+const withoutWitnesses = (tx: Transaction) => ({id: tx.id,
+    txIns: tx.txIns.map((txIn) => ({txOutId: txIn.txOutId, txOutIndex: txIn.txOutIndex})), txOuts: tx.txOuts});
+
 // Routes safe for anyone: they read public chain data, or accept a transaction signed elsewhere.
 const publicRoutes = (): express.Router => {
     const router = express.Router();
@@ -64,8 +88,9 @@ const publicRoutes = (): express.Router => {
             'difficulty': getDifficulty(chain), 'poolSize': getTransactionPool().length, 'peers': getSockets().length});
     });
 
-    // Blocks a page at a time: ?from=<index>&limit=<1..100> (default the latest 20). Without a query the admin API
-    // falls through to the whole chain (adminRoutes); the public API never sends it.
+    // Blocks a page at a time: ?from=<index>&limit=<1..100> (default the latest 20), and &summary=1 for no transactions.
+    // A page of full blocks stops at MAX_PAGE_BYTES (at least one block): ask again from the index after its last.
+    // Without a query the admin API falls through to the whole chain (adminRoutes); the public API never sends it.
     router.get('/blocks', (req, res, next) => {
         if (req.query.from === undefined && req.query.limit === undefined && req.app.locals.name === 'admin') {
             next();
@@ -74,11 +99,14 @@ const publicRoutes = (): express.Router => {
         const chain = getBlockchain();
         const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
         const from = req.query.from === undefined ? Math.max(0, chain.length - limit) : Number(req.query.from);
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(from) || from < 0) {
-            res.status(400).send('use ?from=<block index>&limit=<1..100>');
+        const summary = req.query.summary;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(from) || from < 0
+                || (summary !== undefined && summary !== '1')) {
+            res.status(400).send('use ?from=<block index>&limit=<1..100>, and &summary=1 for blocks without transactions');
             return;
         }
-        res.send(chain.slice(from, from + limit));
+        const page = chain.slice(from, from + limit);
+        res.send(summary === '1' ? page.map(blockSummary) : takeWithinBudget(page, MAX_PAGE_BYTES, blockSize));
     });
 
     router.get('/block/:hash', (req, res) => {
@@ -128,8 +156,11 @@ const publicRoutes = (): express.Router => {
         res.send({'addresses': addresses.map((a) => ({'address': a, 'used': used(a), 'unspentTxOuts': unspent.get(a)}))});
     });
 
+    // The public API sends the pool without witnesses (the browser wallet needs only the outputs it spends): 4 MiB of
+    // waiting transactions would be some 9 MB of JSON. /transaction/:id has a whole one.
     router.get('/transactionPool', (req, res) => {
-        res.send(getTransactionPool());
+        const pool = getTransactionPool();
+        res.send(req.app.locals.name === 'public' ? pool.map(withoutWitnesses) : pool);
     });
 
     // The smallest fee this node accepts (MIN_RELAY_FEE), so wallets can pay at least that.

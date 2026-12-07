@@ -39,9 +39,9 @@ const views = {
   async blocks(fromText) {
     const info = await api('/info');
     const from = fromText === undefined ? Math.max(0, info.height - PAGE + 1) : Number(fromText);
-    const blocks = await api(`/blocks?from=${from}&limit=${PAGE}`);
+    const blocks = await api(`/blocks?from=${from}&limit=${PAGE}&summary=1`); // no transactions: a few KB, not 40 MB
     const rows = blocks.slice().reverse().map((b) => `<tr><td class="num">${link('block', b.hash, String(b.index))}</td>
-      <td>${time(b.timestamp)}</td><td class="num">${b.data.length}</td><td class="num">${bytes(b)}</td>
+      <td>${time(b.timestamp)}</td><td class="num">${b.txs}</td><td class="num">${b.bytes.toLocaleString()}</td>
       <td class="num">${b.difficulty}</td><td>${link('block', b.hash)}</td></tr>`).join('');
     const newer = from + PAGE <= info.height ? `<a href="#blocks/${Math.min(from + PAGE, info.height - PAGE + 1)}">← Newer</a>` : '<span></span>';
     const older = from > 0 ? `<a href="#blocks/${Math.max(0, from - PAGE)}">Older →</a>` : '<span></span>';
