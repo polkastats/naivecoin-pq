@@ -401,7 +401,26 @@ password, or with the recovery phrase alone, the wallet comes back in any browse
 </ul>
 <p>
 Local storage belongs to one origin: scheme, host name and port. The same node opened under another name shows no
-wallet; import it there. The page names its origin in the wallet section.
+wallet; import it there. The page names its origin under <em>Backup &amp; security</em>.
+</p>
+<h3 id="finding-your-way">Finding your way</h3>
+<p>
+Once unlocked, the page has a menu on its left. The account on screen is chosen at its top. Below that, the actions are
+grouped into views, one on screen at a time:
+</p>
+<ul>
+<li><strong>Money.</strong> <em>Overview</em>: the hot and cold balances, the faucet, and the payments sent with their
+progress. <em>Send</em>: the form and its review. <em>Receive</em>: the two fresh addresses to give out.</li>
+<li><strong>Manage.</strong> <em>Contacts</em>, <em>Accounts</em>, and <em>Backup &amp; security</em>: export, the
+recovery phrase, the password, and removing the wallet from this browser.</li>
+</ul>
+<p>
+The view is named in the URL's fragment (<code>#send</code>, <code>#receive</code>, …), so the browser's back and
+forward buttons move between views, and a bookmark opens one once the wallet is unlocked. On a screen narrower than
+860 pixels, the menu becomes a drawer behind a menu button. It closes on a choice, on Escape and on a tap beside it, and
+while closed it is out of the keyboard's way. Messages appear at the bottom of the screen: errors stay until the next
+message, the others fade after a few seconds. After a payment is signed and sent, the overview opens, where its
+progress shows; a contact's <em>Pay</em> opens Send with the address filled in.
 </p>
 <h3 id="accounts">Accounts</h3>
 <p>
@@ -478,7 +497,8 @@ one in its log, and the test fails on any.
 </p>
 <p>
 <code>test/browser/wallet.test.ts</code> drives the real page in headless Chrome or Edge over the DevTools protocol. It
-moves an old plaintext seed into an encrypted wallet (password, phrase, check), receives coins from the node, pays with
+moves an old plaintext seed into an encrypted wallet (password, phrase, check), finds its way with the menu (on a wide
+screen, and as a drawer on a phone-sized one), receives coins from the node, pays with
 hot coins, moves coins to a cold address and pays from there with an SLH-DSA signature made in the browser. Then it
 locks and unlocks, shows the phrase and changes the password, exports the file, and imports it again, and from the
 phrase. Along the way it checks that each payment received moves the page

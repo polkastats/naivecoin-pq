@@ -35,7 +35,8 @@ after(async () => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
-// A minimal DevTools protocol client: one page, evaluate JavaScript in it, collect page errors.
+// A minimal DevTools protocol client: one page, evaluate JavaScript in it (and send it other DevTools commands, such as
+// a phone-sized viewport), collect page errors.
 const pageErrors: string[] = [];
 const openPage = async (url: string) => {
     const profile = join(dir, 'profile');
@@ -76,11 +77,12 @@ const openPage = async (url: string) => {
     await send('Log.enable', {}, sessionId);
     await send('Page.enable', {}, sessionId);
     await send('Page.navigate', { url }, sessionId);
-    return async (expression: string): Promise<any> => {
+    const evaluate = async (expression: string): Promise<any> => {
         const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
         if (r.exceptionDetails) { throw Error(`page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); }
         return r.result.value;
     };
+    return Object.assign(evaluate, { command: (method: string, params: object = {}) => send(method, params, sessionId) });
 };
 
 const amounts = async (address: string) =>
@@ -174,7 +176,51 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     const hotAt = (i: number) => addressFromSeed(childSeed(seed, i));
     assert.equal(await page(`document.getElementById('insecure').hidden`), true, 'http://127.0.0.1 is a secure context');
     assert.equal(await text('origin'), `http://127.0.0.1:${A.http}`);
-    // Copy: to the clipboard, or (where the page may not use it) selected for Ctrl+C.
+
+    // The menu: one view at a time, named in the URL's fragment; the overview comes first. On a wide screen it sits beside
+    // the page. (Headless, the window is 800 px wide: the narrow layout. Set the width each way.)
+    const viewport = (width: number, mobile = false) =>
+        page.command('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: mobile ? 2 : 1, mobile });
+    const style = (id: string, property: string) => page(`getComputedStyle(document.getElementById('${id}')).${property}`);
+    const wide = async () => (await style('menu', 'display')) === 'none' && (await style('sidebar', 'visibility')) === 'visible';
+    await viewport(1280);
+    await waitFor('wide layout', wide);
+    const view = (): Promise<string> => page('document.body.dataset.view');
+    const visibleViews = (): Promise<string[]> => page(`[...document.querySelectorAll('.view')].filter((v) => !v.hidden).map((v) => v.id)`);
+    const menuItem = (name: string) => page(`document.querySelector('#sidebar a[data-view="${name}"]').click()`);
+    const current = (): Promise<string> => page(`document.querySelector('#sidebar [aria-current="page"]').dataset.view`);
+    assert.equal(await view(), 'overview');
+    assert.deepEqual(await visibleViews(), ['view-overview']);
+    assert.equal(await shown('sidebar'), true);
+    await menuItem('send');
+    await waitFor('send view', async () => (await view()) === 'send');
+    assert.deepEqual(await visibleViews(), ['view-send']);
+    assert.equal(await current(), 'send');
+    assert.equal(await page('location.hash'), '#send');
+    await page('history.back()');
+    await waitFor('back to the overview', async () => (await view()) === 'overview' && (await current()) === 'overview');
+
+    // On a phone the menu is a drawer: out of sight (and of the tab order) until the menu button opens it.
+    await viewport(390, true);
+    const expanded = () => page(`document.getElementById('menu').getAttribute('aria-expanded')`);
+    await waitFor('narrow layout', async () => (await style('menu', 'display')) !== 'none');
+    await waitFor('drawer closed', async () => (await style('sidebar', 'visibility')) === 'hidden');
+    await page(`document.getElementById('menu').click()`);
+    assert.equal(await expanded(), 'true');
+    assert.equal(await style('sidebar', 'visibility'), 'visible');
+    assert.equal(await shown('backdrop'), true);
+    await page(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+    assert.equal(await expanded(), 'false', 'Escape closes it');
+    await page(`document.getElementById('menu').click()`);
+    await menuItem('receive');
+    await waitFor('receive view', async () => (await view()) === 'receive');
+    assert.equal(await expanded(), 'false', 'a choice closes it');
+    assert.equal(await shown('backdrop'), false);
+    await waitFor('drawer gone', async () => (await style('sidebar', 'visibility')) === 'hidden');
+    await viewport(1280);
+    await waitFor('wide again', wide);
+
+    // Copy, from the Receive view: to the clipboard, or (where the page may not use it) selected for Ctrl+C.
     await page(`document.querySelector('[data-copy="hot-address"]').click()`);
     await waitFor('copied', async () => (await text('status')) !== '');
     assert.ok((await text('status')) === 'Copied.' || (await page('getSelection().toString()')) === checksumAddress(hot), await text('status'));
@@ -197,6 +243,7 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     assert.deepEqual(pool[0].txOuts.map((o) => [o.address, o.amount]), [[payee, 7], [hotAt(1), 22]], 'change to a fresh address');
     await waitFor('the change took address 1', async () => (await addr('hot-address')) === hotAt(2));
     assert.equal((await post(A, '/mineBlock')).status, 200);
+    assert.equal(await view(), 'overview', 'sent: the overview shows its progress');
     await waitFor('the page sees it confirmed', async () => (await paymentState()) === 'confirmed', 20000);
     await refresh('22', '0');
 
@@ -284,8 +331,9 @@ test('the browser wallet creates keys, receives at fresh addresses, and pays fro
     await waitFor('own address refused', async () => /in this wallet/.test(await text('status')));
     assert.deepEqual(await contactNames(), ['Shop']);
 
-    // Pay fills in the form; the review names the contact and says to ask Shop for a fresh address.
+    // Pay opens Send and fills in the form; the review names the contact and says to ask Shop for a fresh address.
     await contactButton('Shop', 'Pay');
+    assert.equal(await view(), 'send');
     assert.equal(await receiverValue(), payee);
     await fill({ amount: '1' });
     await submit('send');
